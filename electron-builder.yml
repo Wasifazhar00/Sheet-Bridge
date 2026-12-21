@@ -1,0 +1,21 @@
+appId: com.sheetbridge.desktop
+productName: SheetBridge
+npmRebuild: false
+compression: normal
+directories:
+  output: release
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+asar: true
+win:
+  icon: public/pwa-512x512.png
+  executableName: SheetBridge
+  target:
+    - target: portable
+      arch:
+        - x64
+portable:
+  artifactName: SheetBridge-Portable-${version}-x64.exe
+  requestExecutionLevel: user

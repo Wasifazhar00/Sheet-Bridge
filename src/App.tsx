@@ -1,0 +1,1676 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  FileSpreadsheet,
+  FileText,
+  Globe,
+  Layers,
+  ListChecks,
+  Menu,
+  Monitor,
+  SlidersHorizontal,
+  WifiOff,
+  X,
+} from "lucide-react";
+import { DEFAULT_TEMPLATES } from "./data/templates";
+import { useOnlineStatus } from "./hooks/useOnlineStatus";
+import type {
+  ActivityLogEntry,
+  AiAuditResult,
+  ApplicantRole,
+  AppView,
+  BatchQueueItem,
+  ExtractedFieldValue,
+  ExtractionResult,
+  LearnedRule,
+  MasterRow,
+  ParsedPdfDocument,
+  ProgressState,
+  RawTextLogEntry,
+  SheetTemplate,
+  WorkbookProfile,
+} from "./types";
+import { appendActivity, loadActivityLog, saveActivityLog } from "./utils/activityLog";
+import { offlineAuditRecord, offlineSmartExtract, offlineSmartMapWorkbook } from "./utils/offlineAi";
+import { computeAverageConfidence, validateExtractedFields } from "./utils/validation";
+import { exportMasterWorkbook, importExistingMasterSheet } from "./utils/excelEngine";
+import { detectBestTemplate, extractFieldsFromDocument } from "./utils/extractor";
+import { loadLearnedRules, saveLearnedRules, upsertLearnedRule } from "./utils/learningEngine";
+import { createSampleFlatInvoicePdf, parseFlatPdf } from "./utils/pdfEngine";
+import { analyzeExcelWorkbook, reanalyzeWorkbookWithOptions } from "./utils/workbookAnalyzer";
+import { createSampleBankingWorkbook } from "./utils/workbookDemo";
+import {
+  deleteWorkbookBuffer,
+  loadActiveWorkbookId,
+  loadWorkbookBuffer,
+  loadWorkbookProfiles,
+  saveActiveWorkbookId,
+  saveWorkbookBuffer,
+  saveWorkbookProfiles,
+} from "./utils/workbookStorage";
+import { downloadExcelBuffer, fillWorkbookSurgically } from "./utils/workbookSurgicalFill";
+import {
+  exportPortableBackup,
+  loadActiveTemplateId,
+  loadAutoAppend,
+  loadRawLogs,
+  loadRows,
+  loadTemplates,
+  parseAndVerifyPortableBackup,
+  saveActiveTemplateId,
+  saveAutoAppend,
+  saveRawLogs,
+  saveRows,
+  saveTemplates,
+} from "./utils/storage";
+import { BatchHistoryView } from "./components/BatchHistoryView";
+import { ExtractView } from "./components/ExtractView";
+import { FieldRulesView } from "./components/FieldRulesView";
+import { MasterSheetView } from "./components/MasterSheetView";
+import { OnlineLookupView } from "./components/OnlineLookupView";
+import { PortableWindowsView } from "./components/PortableWindowsView";
+import { PWAInstallButton } from "./components/PWAInstallButton";
+import { StartupSplash } from "./components/StartupSplash";
+import { TaskProgressOverlay } from "./components/TaskProgressOverlay";
+import { WorkbookView } from "./components/WorkbookView";
+
+const NAV_ITEMS: { id: AppView; label: string; icon: typeof FileText }[] = [
+  { id: "extract", label: "Extract PDF", icon: FileText },
+  { id: "batch", label: "Batch & Log", icon: ListChecks },
+  { id: "workbook", label: "Workbook (.xlsx)", icon: Layers },
+  { id: "sheet", label: "Master Sheet", icon: FileSpreadsheet },
+  { id: "rules", label: "Rules & Memory", icon: SlidersHorizontal },
+  { id: "lookup", label: "Online Lookup", icon: Globe },
+  { id: "portable", label: "Windows & Offline", icon: Monitor },
+];
+
+const VIEW_TITLES: Record<AppView, string> = {
+  extract: "Extract PDF",
+  batch: "Batch Register & History",
+  workbook: "Excel Workbook Automation",
+  sheet: "Master Sheet",
+  rules: "Rules & Memory",
+  lookup: "Online Lookup",
+  portable: "Windows & Offline",
+};
+
+const SAMPLE_NBP_URL = "assets/aistudio/AccountOpeningForm_-_4520105044_aec1fc0c.pdf";
+
+export default function App() {
+  const isOnline = useOnlineStatus();
+
+  const [view, setView] = useState<AppView>("extract");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const [templates, setTemplates] = useState<SheetTemplate[]>(() => loadTemplates());
+  const [activeTemplateId, setActiveTemplateId] = useState<string>(() => {
+    const initial = loadTemplates();
+    const saved = loadActiveTemplateId(initial[0]?.id || DEFAULT_TEMPLATES[0].id);
+    return initial.some((t) => t.id === saved) ? saved : initial[0]?.id || DEFAULT_TEMPLATES[0].id;
+  });
+  const [rows, setRows] = useState<MasterRow[]>(() => loadRows());
+  const [rawLogs, setRawLogs] = useState<RawTextLogEntry[]>(() => loadRawLogs());
+  const [learnedRules, setLearnedRules] = useState<LearnedRule[]>(() => loadLearnedRules());
+  const [autoDetectTemplate, setAutoDetectTemplate] = useState(true);
+  const [autoAppendRows, setAutoAppendRows] = useState<boolean>(() => loadAutoAppend());
+
+  const [currentPdf, setCurrentPdf] = useState<ParsedPdfDocument | null>(null);
+  const [currentExtraction, setCurrentExtraction] = useState<ExtractionResult | null>(null);
+  const [selectedFieldKeys, setSelectedFieldKeys] = useState<Set<string>>(new Set());
+  const [applicantRole, setApplicantRole] = useState<ApplicantRole>("Primary Applicant");
+  const [currentBatchItemId, setCurrentBatchItemId] = useState<string | null>(null);
+  const [batchItems, setBatchItems] = useState<BatchQueueItem[]>([]);
+  const [activityLog, setActivityLog] = useState<ActivityLogEntry[]>(() => loadActivityLog());
+  const [isTransferringBatch, setIsTransferringBatch] = useState(false);
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [batchNotice, setBatchNotice] = useState<string | null>(null);
+  const [lastError, setLastError] = useState<string | null>(null);
+
+  // Offline multi-sheet Excel Workbook automation state
+  const [workbookProfiles, setWorkbookProfiles] = useState<WorkbookProfile[]>(() =>
+    loadWorkbookProfiles()
+  );
+  const [activeWorkbookId, setActiveWorkbookId] = useState<string | null>(() => {
+    const list = loadWorkbookProfiles();
+    const saved = loadActiveWorkbookId();
+    if (saved && list.some((w) => w.id === saved)) return saved;
+    return list[0]?.id || null;
+  });
+  const [isStudyingWorkbook, setIsStudyingWorkbook] = useState(false);
+  const [isFillingWorkbook, setIsFillingWorkbook] = useState(false);
+  const [workbookError, setWorkbookError] = useState<string | null>(null);
+  const [workbookNotice, setWorkbookNotice] = useState<string | null>(null);
+
+  // Opt-in human-like AI state (strictly button-triggered when online)
+  const [isAiReading, setIsAiReading] = useState(false);
+  const [isAiAuditing, setIsAiAuditing] = useState(false);
+  const [isAiMapping, setIsAiMapping] = useState(false);
+  const [aiAuditResult, setAiAuditResult] = useState<AiAuditResult | null>(null);
+
+  // Real startup hydration splash & active task progress bar state
+  const [bootState, setBootState] = useState({ visible: true, percent: 25, stage: "Loading local templates & rules..." });
+  const [taskProgress, setTaskProgress] = useState<ProgressState | null>(null);
+
+  const [lookupSeed, setLookupSeed] = useState<{ query: string; context: string }>({
+    query: "",
+    context: "",
+  });
+
+  useEffect(() => {
+    let alive = true;
+    const t1 = window.setTimeout(() => {
+      if (alive) setBootState({ visible: true, percent: 65, stage: "Preparing offline Excel workbook index..." });
+    }, 60);
+    const t2 = window.setTimeout(() => {
+      if (alive) setBootState({ visible: true, percent: 94, stage: "Initializing offline PDF & Mini AI engine..." });
+    }, 130);
+    const t3 = window.setTimeout(() => {
+      if (alive) setBootState({ visible: false, percent: 100, stage: "Ready" });
+    }, 220);
+    return () => {
+      alive = false;
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
+    };
+  }, []);
+
+  useEffect(() => saveTemplates(templates), [templates]);
+  useEffect(() => saveRows(rows), [rows]);
+  useEffect(() => saveRawLogs(rawLogs), [rawLogs]);
+  useEffect(() => saveLearnedRules(learnedRules), [learnedRules]);
+  useEffect(() => saveActiveTemplateId(activeTemplateId), [activeTemplateId]);
+  useEffect(() => saveAutoAppend(autoAppendRows), [autoAppendRows]);
+  useEffect(() => saveWorkbookProfiles(workbookProfiles), [workbookProfiles]);
+  useEffect(() => saveActiveWorkbookId(activeWorkbookId), [activeWorkbookId]);
+  useEffect(() => saveActivityLog(activityLog), [activityLog]);
+
+  const currentBatchItem = useMemo(
+    () => batchItems.find((b) => b.id === currentBatchItemId) || null,
+    [batchItems, currentBatchItemId]
+  );
+
+  const isCurrentApproved = Boolean(
+    currentBatchItem &&
+      (currentBatchItem.status === "approved" || currentBatchItem.status === "transferred")
+  );
+
+  const activeWorkbook = useMemo(
+    () => workbookProfiles.find((w) => w.id === activeWorkbookId) || workbookProfiles[0] || null,
+    [workbookProfiles, activeWorkbookId]
+  );
+
+  const activeTemplate = useMemo(
+    () => templates.find((t) => t.id === activeTemplateId) || templates[0] || DEFAULT_TEMPLATES[0],
+    [templates, activeTemplateId]
+  );
+
+  const activeTemplateRows = useMemo(
+    () => rows.filter((r) => r.templateId === activeTemplate.id),
+    [rows, activeTemplate.id]
+  );
+
+  const activeLearnedCount = useMemo(
+    () => learnedRules.filter((r) => r.templateId === activeTemplate.id).length,
+    [learnedRules, activeTemplate.id]
+  );
+
+  const handleSelectTemplate = useCallback(
+    (nextId: string) => {
+      setActiveTemplateId(nextId);
+      setAiAuditResult(null);
+      const nextTpl = templates.find((t) => t.id === nextId);
+      if (currentPdf && nextTpl) {
+        const nextExt = extractFieldsFromDocument(currentPdf, nextTpl, learnedRules);
+        setCurrentExtraction(nextExt);
+        setSelectedFieldKeys(
+          new Set(nextExt.fields.filter((f) => f.value.trim() !== "").map((f) => f.key))
+        );
+      }
+    },
+    [templates, currentPdf, learnedRules]
+  );
+
+  const processPdfFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const files = Array.from(fileList).filter(
+        (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")
+      );
+      if (files.length === 0) {
+        setLastError("Please select one or more .pdf files.");
+        return;
+      }
+
+      setIsProcessing(true);
+      setLastError(null);
+      setBatchNotice(null);
+      setTaskProgress({
+        active: true,
+        label: files.length === 1 ? "Extracting PDF form" : `Processing ${files.length} PDF forms`,
+        detail: files[0].name,
+        percent: 2,
+        current: 1,
+        total: files.length,
+      });
+
+      const newRows: MasterRow[] = [];
+      const newLogs: RawTextLogEntry[] = [];
+      let lastDoc: ParsedPdfDocument | null = null;
+      let lastResult: ExtractionResult | null = null;
+      let lastTplId = activeTemplateId;
+
+      const newBatchEntries: BatchQueueItem[] = [];
+      try {
+        for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
+          const file = files[fileIdx];
+          const parsed = await parseFlatPdf(file, (p) => {
+            const overall = Math.round(((fileIdx + p.percent / 100) / files.length) * 96);
+            setTaskProgress({
+              active: true,
+              label:
+                files.length === 1
+                  ? "Extracting PDF form"
+                  : `Processing PDF ${fileIdx + 1} of ${files.length}`,
+              detail: p.detail,
+              percent: Math.max(2, Math.min(96, overall)),
+              current: fileIdx + 1,
+              total: files.length,
+            });
+          });
+          setTaskProgress({
+            active: true,
+            label:
+              files.length === 1
+                ? "Extracting PDF form"
+                : `Processing PDF ${fileIdx + 1} of ${files.length}`,
+            detail: `Validating extracted fields for ${parsed.fileName}...`,
+            percent: Math.round(((fileIdx + 0.98) / files.length) * 96),
+            current: fileIdx + 1,
+            total: files.length,
+          });
+          const matchedTpl = autoDetectTemplate
+            ? detectBestTemplate(parsed, templates, activeTemplateId)
+            : activeTemplate;
+
+          const result = extractFieldsFromDocument(parsed, matchedTpl, learnedRules);
+          const issues = validateExtractedFields(result.fields, matchedTpl, parsed.hasTextLayer);
+          const errorCount = issues.filter((i) => i.severity === "error").length;
+          const warningCount = issues.filter((i) => i.severity === "warning").length;
+          const avgConfidence = computeAverageConfidence(result.fields);
+          const filledCount = result.fields.filter((f) => f.value.trim() !== "").length;
+
+          const batchItem: BatchQueueItem = {
+            id: `bqi-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            fileName: parsed.fileName,
+            templateId: matchedTpl.id,
+            templateName: matchedTpl.name,
+            applicantRole,
+            pageCount: parsed.pageCount,
+            hasTextLayer: parsed.hasTextLayer,
+            filledCount,
+            totalFields: result.fields.length,
+            avgConfidence,
+            errorCount,
+            warningCount,
+            status: parsed.hasTextLayer ? "pending" : "needs-ocr",
+            addedAt: new Date().toISOString(),
+            extractedValues: { ...result.rowValues },
+            pdfDoc: parsed,
+            extraction: result,
+          };
+          newBatchEntries.push(batchItem);
+
+          lastDoc = parsed;
+          lastResult = result;
+          lastTplId = matchedTpl.id;
+
+          newLogs.push({
+            id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            sourceFile: parsed.fileName,
+            templateName: matchedTpl.name,
+            pageCount: parsed.pageCount,
+            extractedAt: parsed.extractedAt,
+            textPreview: parsed.fullText.slice(0, 2000),
+            charCount: parsed.fullText.length,
+          });
+
+          if (autoAppendRows && parsed.hasTextLayer) {
+            newRows.push({
+              id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              templateId: matchedTpl.id,
+              sourceFile: parsed.fileName,
+              addedAt: new Date().toISOString(),
+              pageCount: parsed.pageCount,
+              applicantRole,
+              values: { ...result.rowValues },
+            });
+          }
+        }
+
+        if (newBatchEntries.length > 0) {
+          setBatchItems((prev) => [...newBatchEntries, ...prev]);
+          const lastEntry = newBatchEntries[newBatchEntries.length - 1];
+          setCurrentBatchItemId(lastEntry.id);
+          setActivityLog((prev) =>
+            appendActivity(
+              prev,
+              "pdf-imported",
+              newBatchEntries.length === 1
+                ? `Imported "${lastEntry.fileName}" (${lastEntry.filledCount}/${lastEntry.totalFields} fields, ${lastEntry.avgConfidence}% avg confidence)`
+                : `Imported batch of ${newBatchEntries.length} PDF forms`,
+              lastEntry.fileName
+            )
+          );
+        }
+
+        if (lastDoc && lastResult) {
+          setCurrentPdf(lastDoc);
+          setCurrentExtraction(lastResult);
+          setAiAuditResult(null);
+          setSelectedFieldKeys(
+            new Set(lastResult.fields.filter((f) => f.value.trim() !== "").map((f) => f.key))
+          );
+          setActiveTemplateId(lastTplId);
+        }
+
+        if (newLogs.length > 0) {
+          setRawLogs((prev) => [...newLogs, ...prev]);
+        }
+
+        if (newRows.length > 0) {
+          setRows((prev) => [...prev, ...newRows]);
+          setBatchNotice(
+            newRows.length === 1
+              ? `Extracted ${newRows[0].sourceFile} and added 1 row.`
+              : `Processed ${newRows.length} PDF files and added ${newRows.length} rows.`
+          );
+        } else if (newBatchEntries.length > 1) {
+          setBatchNotice(
+            `Added ${newBatchEntries.length} PDFs to the Batch Register for review & approval.`
+          );
+        }
+      } catch (err) {
+        setLastError(
+          err instanceof Error
+            ? `Failed to read PDF: ${err.message}`
+            : "Failed to parse the selected PDF file."
+        );
+      } finally {
+        setTaskProgress({
+          active: true,
+          label: "Complete",
+          detail: "Finished extracting PDF",
+          percent: 100,
+        });
+        window.setTimeout(() => setTaskProgress(null), 160);
+        setIsProcessing(false);
+      }
+    },
+    [templates, activeTemplate, activeTemplateId, autoDetectTemplate, autoAppendRows, learnedRules, applicantRole]
+  );
+
+  const handleLoadSampleNbpForm = useCallback(async () => {
+    setIsProcessing(true);
+    setLastError(null);
+    setTaskProgress({
+      active: true,
+      label: "Loading sample NBP form",
+      detail: "Reading bundled Account Opening Form...",
+      percent: 8,
+    });
+    try {
+      const resp = await fetch(`${import.meta.env.BASE_URL}${SAMPLE_NBP_URL}`);
+      if (!resp.ok) throw new Error("Sample NBP form PDF could not be loaded.");
+      const blob = await resp.blob();
+      const file = new File([blob], "AccountOpeningForm_-_4520105044.pdf", {
+        type: "application/pdf",
+      });
+      await processPdfFiles([file]);
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : "Could not load sample PDF.");
+      setTaskProgress(null);
+      setIsProcessing(false);
+    }
+  }, [processPdfFiles]);
+
+  const handleGenerateSamplePdf = useCallback(() => {
+    const sampleFile = createSampleFlatInvoicePdf();
+    processPdfFiles([sampleFile]);
+  }, [processPdfFiles]);
+
+  const handleUpdateFieldValue = (
+    fieldKey: string,
+    value: string,
+    meta?: {
+      sourceLabel?: string;
+      section?: string;
+      occurrence?: number;
+      page?: number;
+      normX?: number;
+      normY?: number;
+      matchedLine?: string;
+    }
+  ) => {
+    if (!currentExtraction) return;
+    setCurrentExtraction({
+      ...currentExtraction,
+      rowValues: { ...currentExtraction.rowValues, [fieldKey]: value },
+      fields: currentExtraction.fields.map((f) =>
+        f.key === fieldKey
+          ? {
+              ...f,
+              value,
+              source: value.trim() ? "manual" : "missing",
+              sourceLabel: meta?.sourceLabel ?? f.sourceLabel,
+              section: meta?.section ?? f.section,
+              occurrence: meta?.occurrence ?? f.occurrence,
+              page: meta?.page ?? f.page,
+              normX: meta?.normX ?? f.normX,
+              normY: meta?.normY ?? f.normY,
+              matchedLine: meta?.matchedLine ?? f.matchedLine,
+            }
+          : f
+      ),
+    });
+  };
+
+  const handleTeachField = (field: ExtractedFieldValue) => {
+    if (!field.sourceLabel && typeof field.normY !== "number") return;
+    setLearnedRules((prev) =>
+      upsertLearnedRule(prev, {
+        templateId: activeTemplate.id,
+        fieldKey: field.key,
+        fieldLabel: field.label,
+        sourceLabel: field.sourceLabel || "",
+        section: field.section || "",
+        occurrence: field.occurrence,
+        page: field.page,
+        normX: field.normX,
+        normY: field.normY,
+        sampleValue: field.value,
+      })
+    );
+    setBatchNotice(
+      `Remembered mapping: "${field.label}" will read from "${field.sourceLabel || "saved position"}" on future PDFs.`
+    );
+  };
+
+  // --- 100% Offline Embedded Mini AI Features (zero internet, zero cloud calls) ---
+  const handleAiReadForm = () => {
+    if (!currentPdf || !currentExtraction) return;
+    setIsAiReading(true);
+    setLastError(null);
+    setBatchNotice(null);
+    try {
+      const result = offlineSmartExtract(currentPdf, activeTemplate, currentExtraction.fields);
+      const aiByKey = new Map(
+        result.fields
+          .filter((item) => item && typeof item.key === "string" && item.value?.trim())
+          .map((item) => [item.key, item])
+      );
+
+      let updatedCount = 0;
+      const nextRowValues = { ...currentExtraction.rowValues };
+      const nextFields = currentExtraction.fields.map((field) => {
+        const hit = aiByKey.get(field.key);
+        if (!hit) return field;
+        const val = hit.value.trim();
+        if (!val) return field;
+        if ((field.source === "manual" || field.source === "learned") && field.value.trim()) {
+          return field;
+        }
+        updatedCount += 1;
+        nextRowValues[field.key] = val;
+        return {
+          ...field,
+          value: val,
+          source: "mini-ai" as const,
+          confidence: Math.round(Math.max(1, Math.min(100, hit.confidence || 85))),
+          page: hit.page ?? field.page,
+          normX: hit.normX ?? field.normX,
+          normY: hit.normY ?? field.normY,
+          sourceLabel: hit.sourceLabel ?? field.sourceLabel,
+        };
+      });
+
+      const nextExtraction: ExtractionResult = {
+        ...currentExtraction,
+        rowValues: nextRowValues,
+        fields: nextFields,
+      };
+      setCurrentExtraction(nextExtraction);
+      setAiAuditResult(null);
+      setSelectedFieldKeys(
+        new Set(nextFields.filter((f) => f.value.trim() !== "").map((f) => f.key))
+      );
+
+      if (currentBatchItemId) {
+        const filledCount = nextFields.filter((f) => f.value.trim() !== "").length;
+        const avgConfidence = computeAverageConfidence(nextFields);
+        const issues = validateExtractedFields(nextFields, activeTemplate, currentPdf.hasTextLayer);
+        setBatchItems((prev) =>
+          prev.map((item) =>
+            item.id === currentBatchItemId
+              ? {
+                  ...item,
+                  filledCount,
+                  avgConfidence,
+                  errorCount: issues.filter((i) => i.severity === "error").length,
+                  warningCount: issues.filter((i) => i.severity === "warning").length,
+                  extractedValues: { ...nextRowValues },
+                  extraction: nextExtraction,
+                }
+              : item
+          )
+        );
+      }
+
+      setActivityLog((prev) =>
+        appendActivity(
+          prev,
+          "ai-read",
+          `Offline Mini AI read "${currentPdf.fileName}" (${updatedCount} fields updated)`,
+          currentPdf.fileName
+        )
+      );
+      setBatchNotice(
+        `Offline Mini AI updated ${updatedCount} ${updatedCount === 1 ? "field" : "fields"}${
+          result.summary ? ` — ${result.summary}` : "."
+        }`
+      );
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : "Offline Mini AI read failed.");
+    } finally {
+      setIsAiReading(false);
+    }
+  };
+
+  const handleAiAuditRecord = () => {
+    if (!currentPdf || !currentExtraction) return;
+    setIsAiAuditing(true);
+    setLastError(null);
+    try {
+      const audit = offlineAuditRecord(activeTemplate.name, currentExtraction.rowValues);
+      setAiAuditResult(audit);
+      setActivityLog((prev) =>
+        appendActivity(
+          prev,
+          "ai-audit",
+          `Offline AI Check reviewed "${currentPdf.fileName}" (${audit.findings.length} ${
+            audit.findings.length === 1 ? "finding" : "findings"
+          })`,
+          currentPdf.fileName
+        )
+      );
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : "Offline AI Check failed.");
+    } finally {
+      setIsAiAuditing(false);
+    }
+  };
+
+  const handleApplyAiSuggestion = (fieldKey: string, suggestedValue: string) => {
+    handleUpdateFieldValue(fieldKey, suggestedValue);
+    setAiAuditResult((prev) =>
+      prev
+        ? {
+            ...prev,
+            findings: prev.findings.filter(
+              (f) => !(f.fieldKey === fieldKey && f.suggestedValue === suggestedValue)
+            ),
+          }
+        : null
+    );
+    setBatchNotice(`Applied offline AI suggestion for "${fieldKey}".`);
+  };
+
+  const handleAiMapColumns = () => {
+    if (!activeWorkbook) return;
+    const masterSheet = activeWorkbook.sheets.find(
+      (s) => s.name === activeWorkbook.masterSheetName
+    );
+    if (!masterSheet) return;
+    setIsAiMapping(true);
+    setWorkbookError(null);
+    setWorkbookNotice(null);
+    try {
+      const mappings = offlineSmartMapWorkbook(masterSheet.columns, activeTemplate);
+      const validKeys = new Set(activeTemplate.fields.map((f) => f.key));
+      const mapByLetter = new Map(
+        mappings
+          .filter((m) => m.letter && m.fieldKey && validKeys.has(m.fieldKey))
+          .map((m) => [m.letter.toUpperCase(), m])
+      );
+
+      let mappedCount = 0;
+      const updatedProfile: WorkbookProfile = {
+        ...activeWorkbook,
+        sheets: activeWorkbook.sheets.map((s) =>
+          s.name !== masterSheet.name
+            ? s
+            : {
+                ...s,
+                columns: s.columns.map((c) => {
+                  if (c.isFormulaColumn) return c;
+                  const hit = mapByLetter.get(c.letter.toUpperCase());
+                  if (!hit) return c;
+                  mappedCount += 1;
+                  return {
+                    ...c,
+                    mappedFieldKey: hit.fieldKey,
+                    confidence: Math.round(Math.max(1, Math.min(100, hit.confidence || 85))),
+                  };
+                }),
+              }
+        ),
+      };
+      handleUpdateWorkbookProfile(updatedProfile);
+      setActivityLog((prev) =>
+        appendActivity(
+          prev,
+          "ai-mapped",
+          `Offline Mini AI studied "${masterSheet.name}" in "${activeWorkbook.fileName}" (${mappedCount} columns mapped)`,
+          activeWorkbook.fileName
+        )
+      );
+      setWorkbookNotice(
+        `Offline Mini AI mapped ${mappedCount} ${mappedCount === 1 ? "column" : "columns"} in "${masterSheet.name}". Formula columns remained locked.`
+      );
+    } catch (err) {
+      setWorkbookError(err instanceof Error ? err.message : "Offline AI Study Columns failed.");
+    } finally {
+      setIsAiMapping(false);
+    }
+  };
+
+  const handleCommitCurrentRow = () => {
+    if (!currentExtraction || !currentPdf) return;
+    const filteredValues: Record<string, string> = {};
+    for (const f of activeTemplate.fields) {
+      filteredValues[f.key] = selectedFieldKeys.has(f.key)
+        ? currentExtraction.rowValues[f.key] ?? ""
+        : "";
+    }
+    const newRow: MasterRow = {
+      id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      templateId: activeTemplate.id,
+      sourceFile: currentPdf.fileName,
+      addedAt: new Date().toISOString(),
+      pageCount: currentPdf.pageCount,
+      values: filteredValues,
+    };
+    setRows((prev) => [...prev, newRow]);
+    setBatchNotice(`Added row (${selectedFieldKeys.size} selected fields) from ${currentPdf.fileName}.`);
+  };
+
+  // --- Offline Excel Workbook Study & Surgical Fill Handlers ---
+  const handleUploadWorkbook = useCallback(
+    async (file: File) => {
+      if (!file.name.toLowerCase().endsWith(".xlsx")) {
+        setWorkbookError("Please select an .xlsx Excel workbook (modern format preserves all sheets & styles).");
+        return;
+      }
+      setIsStudyingWorkbook(true);
+      setWorkbookError(null);
+      setWorkbookNotice(null);
+      setTaskProgress({
+        active: true,
+        label: "Studying Excel workbook",
+        detail: `Reading ${file.name}...`,
+        percent: 5,
+      });
+      try {
+        const buffer = await file.arrayBuffer();
+        const profile = await analyzeExcelWorkbook(
+          file.name,
+          buffer,
+          activeTemplate,
+          undefined,
+          undefined,
+          (p) => {
+            setTaskProgress({
+              active: true,
+              label: "Studying Excel workbook",
+              detail: p.detail,
+              percent: p.percent,
+              current: p.current,
+              total: p.total,
+            });
+          }
+        );
+        await saveWorkbookBuffer(profile.id, buffer);
+        setWorkbookProfiles((prev) => [profile, ...prev]);
+        setActiveWorkbookId(profile.id);
+        const otherCount = Math.max(0, profile.sheets.length - 1);
+        setWorkbookNotice(
+          `Studied "${file.name}": Master sheet "${profile.masterSheetName}" ready, ${otherCount} other ${otherCount === 1 ? "sheet" : "sheets"} protected.`
+        );
+      } catch (err) {
+        setWorkbookError(
+          err instanceof Error ? err.message : "Could not study the selected Excel workbook."
+        );
+      } finally {
+        window.setTimeout(() => setTaskProgress(null), 160);
+        setIsStudyingWorkbook(false);
+      }
+    },
+    [activeTemplate]
+  );
+
+  const handleLoadSampleWorkbook = useCallback(async () => {
+    const sample = createSampleBankingWorkbook();
+    await handleUploadWorkbook(sample);
+  }, [handleUploadWorkbook]);
+
+  const handleDeleteWorkbook = async (id: string) => {
+    await deleteWorkbookBuffer(id);
+    setWorkbookProfiles((prev) => {
+      const remaining = prev.filter((p) => p.id !== id);
+      if (activeWorkbookId === id) {
+        setActiveWorkbookId(remaining[0]?.id || null);
+      }
+      return remaining;
+    });
+  };
+
+  const handleUpdateWorkbookProfile = (next: WorkbookProfile) => {
+    setWorkbookProfiles((prev) => prev.map((p) => (p.id === next.id ? next : p)));
+  };
+
+  const handleChangeMasterSheet = async (sheetName: string) => {
+    if (!activeWorkbook) return;
+    setIsStudyingWorkbook(true);
+    setWorkbookError(null);
+    setTaskProgress({
+      active: true,
+      label: "Re-studying Master Sheet",
+      detail: `Switching to "${sheetName}"...`,
+      percent: 6,
+    });
+    try {
+      const buffer = await loadWorkbookBuffer(activeWorkbook.id);
+      if (!buffer) throw new Error("Stored workbook file is missing. Please upload it again.");
+      const updated = await reanalyzeWorkbookWithOptions(
+        activeWorkbook,
+        buffer,
+        activeTemplate,
+        sheetName,
+        (p) => {
+          setTaskProgress({
+            active: true,
+            label: "Re-studying Master Sheet",
+            detail: p.detail,
+            percent: p.percent,
+            current: p.current,
+            total: p.total,
+          });
+        }
+      );
+      handleUpdateWorkbookProfile(updated);
+      setWorkbookNotice(`Switched Master Sheet to "${sheetName}" and re-studied column mappings.`);
+    } catch (err) {
+      setWorkbookError(err instanceof Error ? err.message : "Could not switch Master Sheet.");
+    } finally {
+      window.setTimeout(() => setTaskProgress(null), 160);
+      setIsStudyingWorkbook(false);
+    }
+  };
+
+  const handleRestudyWorkbook = async () => {
+    if (!activeWorkbook) return;
+    setIsStudyingWorkbook(true);
+    setWorkbookError(null);
+    setTaskProgress({
+      active: true,
+      label: "Re-studying Excel workbook",
+      detail: activeWorkbook.fileName,
+      percent: 6,
+    });
+    try {
+      const buffer = await loadWorkbookBuffer(activeWorkbook.id);
+      if (!buffer) throw new Error("Stored workbook file is missing. Please upload it again.");
+      const updated = await reanalyzeWorkbookWithOptions(
+        activeWorkbook,
+        buffer,
+        activeTemplate,
+        undefined,
+        (p) => {
+          setTaskProgress({
+            active: true,
+            label: "Re-studying Excel workbook",
+            detail: p.detail,
+            percent: p.percent,
+            current: p.current,
+            total: p.total,
+          });
+        }
+      );
+      handleUpdateWorkbookProfile(updated);
+      setWorkbookNotice(`Re-studied "${activeWorkbook.fileName}" against "${activeTemplate.name}".`);
+    } catch (err) {
+      setWorkbookError(err instanceof Error ? err.message : "Could not re-study workbook.");
+    } finally {
+      window.setTimeout(() => setTaskProgress(null), 160);
+      setIsStudyingWorkbook(false);
+    }
+  };
+
+  const handleFillWorkbook = async (opts: {
+    mode: "auto" | "append";
+    keepUpdatingWorkbook: boolean;
+  }) => {
+    if (!activeWorkbook || !currentExtraction) return;
+    setIsFillingWorkbook(true);
+    setWorkbookError(null);
+    setWorkbookNotice(null);
+    setLastError(null);
+    setTaskProgress({
+      active: true,
+      label: "Filling Excel workbook",
+      detail: `Preparing ${activeWorkbook.fileName}...`,
+      percent: 4,
+    });
+    try {
+      const buffer = await loadWorkbookBuffer(activeWorkbook.id);
+      if (!buffer) throw new Error("Stored workbook file is missing. Please re-upload your .xlsx file.");
+      const res = await fillWorkbookSurgically(
+        {
+          profile: activeWorkbook,
+          sourceBuffer: buffer,
+          extractedValues: currentExtraction.rowValues,
+          selectedFieldKeys,
+          mode: opts.mode,
+        },
+        (p) => {
+          setTaskProgress({
+            active: true,
+            label: "Filling Excel workbook",
+            detail: p.detail,
+            percent: p.percent,
+            current: p.current,
+            total: p.total,
+          });
+        }
+      );
+
+      if (opts.keepUpdatingWorkbook) {
+        await saveWorkbookBuffer(activeWorkbook.id, res.buffer);
+      }
+
+      const logEntry = {
+        id: `wfl-${Date.now()}`,
+        pdfName: currentExtraction.fileName,
+        mode: res.mode,
+        sheetName: res.sheetName,
+        rowNumber: res.rowNumber,
+        updatedCells: res.updatedCells,
+        formCellsUpdated: res.formCellsUpdated,
+        filledAt: new Date().toISOString(),
+      };
+      handleUpdateWorkbookProfile({
+        ...activeWorkbook,
+        lastUpdatedAt: logEntry.filledAt,
+        fillHistory: [logEntry, ...activeWorkbook.fillHistory].slice(0, 30),
+      });
+
+      downloadExcelBuffer(res.buffer, activeWorkbook.fileName);
+
+      const summary = `${res.mode === "update" ? "Updated" : "Added"} row ${res.rowNumber} in "${res.sheetName}" (${res.updatedCells} cells) — ${res.untouchedSheets.length} other ${res.untouchedSheets.length === 1 ? "sheet" : "sheets"} kept untouched.`;
+      setWorkbookNotice(summary);
+      setBatchNotice(summary);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not fill Excel workbook.";
+      setWorkbookError(msg);
+      setLastError(msg);
+    } finally {
+      window.setTimeout(() => setTaskProgress(null), 160);
+      setIsFillingWorkbook(false);
+    }
+  };
+
+  const handleUpdateExistingRow = (rowId: string, selectedKeys: string[]) => {
+    if (!currentExtraction || !currentPdf) return;
+    const allowed = new Set(selectedKeys);
+    setRows((prev) =>
+      prev.map((row) => {
+        if (row.id !== rowId) return row;
+        const nextValues = { ...row.values };
+        for (const k of allowed) {
+          nextValues[k] = currentExtraction.rowValues[k] ?? "";
+        }
+        return {
+          ...row,
+          values: nextValues,
+          sourceFile: currentPdf.fileName,
+          updatedAt: new Date().toISOString(),
+        };
+      })
+    );
+    setBatchNotice(
+      `Updated ${selectedKeys.length} selected ${selectedKeys.length === 1 ? "field" : "fields"} in existing Master Sheet row.`
+    );
+  };
+
+  const handleUpdateCell = (rowId: string, fieldKey: string, value: string) => {
+    setRows((prev) =>
+      prev.map((row) =>
+        row.id === rowId
+          ? { ...row, values: { ...row.values, [fieldKey]: value } }
+          : row
+      )
+    );
+  };
+
+  const handleAddBlankRow = () => {
+    const emptyValues: Record<string, string> = {};
+    for (const f of activeTemplate.fields) {
+      emptyValues[f.key] = "";
+    }
+    setRows((prev) => [
+      ...prev,
+      {
+        id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        templateId: activeTemplate.id,
+        sourceFile: "Manual entry",
+        addedAt: new Date().toISOString(),
+        pageCount: 0,
+        values: emptyValues,
+      },
+    ]);
+  };
+
+  const handleDeleteRow = (rowId: string) => {
+    setRows((prev) => prev.filter((r) => r.id !== rowId));
+  };
+
+  const handleClearSheet = () => {
+    setRows((prev) => prev.filter((r) => r.templateId !== activeTemplate.id));
+  };
+
+  const handleExportExcel = () => {
+    exportMasterWorkbook(activeTemplate, activeTemplateRows, rawLogs);
+  };
+
+  const handleImportExcel = async (file: File) => {
+    setLastError(null);
+    try {
+      const imported = await importExistingMasterSheet(file);
+      setTemplates((prev) => [...prev, imported.template]);
+      setRows((prev) => [...prev, ...imported.rows]);
+      setActiveTemplateId(imported.template.id);
+      setView("sheet");
+      setBatchNotice(
+        `Imported "${imported.sheetName}" from ${file.name} (${imported.template.fields.length} columns, ${imported.rows.length} rows).`
+      );
+    } catch (err) {
+      setLastError(
+        err instanceof Error ? err.message : "Could not read the selected Excel file."
+      );
+    }
+  };
+
+  const handleUpdateTemplate = (updated: SheetTemplate) => {
+    setTemplates((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    if (currentPdf && updated.id === activeTemplateId) {
+      setCurrentExtraction(extractFieldsFromDocument(currentPdf, updated, learnedRules));
+    }
+  };
+
+  const handleCreateTemplate = () => {
+    const id = `tpl-custom-${Date.now()}`;
+    const newTpl: SheetTemplate = {
+      id,
+      name: `Custom Sheet ${templates.length + 1}`,
+      sheetName: `Custom_${templates.length + 1}`,
+      description: "Custom PDF extraction schema.",
+      detectKeywords: [],
+      isCustom: true,
+      fields: [
+        { id: `${id}-f1`, key: "document_no", label: "Document #", type: "text", required: true, anchors: ["document no", "reference", "ref #"], regex: "" },
+        { id: `${id}-f2`, key: "date", label: "Date", type: "date", required: false, anchors: ["date"], regex: "" },
+        { id: `${id}-f3`, key: "total", label: "Total", type: "currency", required: false, anchors: ["total", "amount"], regex: "" },
+      ],
+    };
+    setTemplates((prev) => [...prev, newTpl]);
+    setActiveTemplateId(id);
+  };
+
+  const handleDeleteTemplate = (id: string) => {
+    if (templates.length <= 1) return;
+    const remaining = templates.filter((t) => t.id !== id);
+    setTemplates(remaining);
+    setRows((prev) => prev.filter((r) => r.templateId !== id));
+    if (activeTemplateId === id) {
+      setActiveTemplateId(remaining[0].id);
+    }
+  };
+
+  const handleResetDefaults = () => {
+    setTemplates(DEFAULT_TEMPLATES);
+    setActiveTemplateId(DEFAULT_TEMPLATES[0].id);
+    if (currentPdf) {
+      setCurrentExtraction(extractFieldsFromDocument(currentPdf, DEFAULT_TEMPLATES[0], learnedRules));
+    }
+  };
+
+  const handleDeleteLearnedRule = (id: string) => {
+    setLearnedRules((prev) => prev.filter((r) => r.id !== id));
+  };
+
+  const handleClearLearnedRules = () => {
+    setLearnedRules((prev) => prev.filter((r) => r.templateId !== activeTemplate.id));
+  };
+
+  const handleApproveCurrentRecord = () => {
+    if (!currentPdf || !currentExtraction) return;
+    const now = new Date().toISOString();
+    setBatchItems((prev) => {
+      if (currentBatchItemId) {
+        return prev.map((item) =>
+          item.id === currentBatchItemId
+            ? {
+                ...item,
+                status: "approved",
+                approvedAt: now,
+                applicantRole,
+                extractedValues: { ...currentExtraction.rowValues },
+                extraction: currentExtraction,
+              }
+            : item
+        );
+      }
+      return prev;
+    });
+    setActivityLog((prev) =>
+      appendActivity(
+        prev,
+        "record-approved",
+        `Approved "${currentPdf.fileName}" as ${applicantRole}`,
+        currentExtraction.rowValues.account_number || currentPdf.fileName
+      )
+    );
+    setBatchNotice(`Approved "${currentPdf.fileName}" (${applicantRole}) for Excel transfer.`);
+  };
+
+  const handleReviewBatchItem = (item: BatchQueueItem) => {
+    if (item.pdfDoc && item.extraction) {
+      setCurrentPdf(item.pdfDoc);
+      setCurrentExtraction(item.extraction);
+      setAiAuditResult(null);
+      setActiveTemplateId(item.templateId);
+      setApplicantRole(item.applicantRole);
+      setCurrentBatchItemId(item.id);
+      setSelectedFieldKeys(
+        new Set(item.extraction.fields.filter((f) => f.value.trim() !== "").map((f) => f.key))
+      );
+      setView("extract");
+    }
+  };
+
+  const handleApproveBatchItem = (id: string) => {
+    const item = batchItems.find((b) => b.id === id);
+    if (!item || !item.hasTextLayer) return;
+    setBatchItems((prev) =>
+      prev.map((b) =>
+        b.id === id ? { ...b, status: "approved", approvedAt: new Date().toISOString() } : b
+      )
+    );
+    setActivityLog((prev) =>
+      appendActivity(prev, "record-approved", `Approved "${item.fileName}" in Batch Register`, item.fileName)
+    );
+  };
+
+  const handleApproveAllClean = () => {
+    const now = new Date().toISOString();
+    let count = 0;
+    setBatchItems((prev) =>
+      prev.map((b) => {
+        if (b.status === "pending" && b.errorCount === 0 && b.hasTextLayer) {
+          count += 1;
+          return { ...b, status: "approved", approvedAt: now };
+        }
+        return b;
+      })
+    );
+    if (count > 0) {
+      setActivityLog((prev) =>
+        appendActivity(prev, "record-approved", `Approved ${count} validated records in Batch Register`)
+      );
+    }
+  };
+
+  const handleRemoveBatchItem = (id: string) => {
+    setBatchItems((prev) => prev.filter((b) => b.id !== id));
+    if (currentBatchItemId === id) setCurrentBatchItemId(null);
+  };
+
+  const handleClearBatch = () => {
+    setBatchItems([]);
+    setCurrentBatchItemId(null);
+  };
+
+  const handleTransferApprovedToSheet = () => {
+    const approved = batchItems.filter((b) => b.status === "approved");
+    if (approved.length === 0) return;
+    const now = new Date().toISOString();
+    const newRows: MasterRow[] = approved.map((item) => ({
+      id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      templateId: item.templateId,
+      sourceFile: item.fileName,
+      addedAt: now,
+      approvedAt: item.approvedAt || now,
+      applicantRole: item.applicantRole,
+      pageCount: item.pageCount,
+      values: { ...item.extractedValues },
+    }));
+    setRows((prev) => [...prev, ...newRows]);
+    const ids = new Set(approved.map((a) => a.id));
+    setBatchItems((prev) =>
+      prev.map((b) => (ids.has(b.id) ? { ...b, status: "transferred", transferredAt: now } : b))
+    );
+    setActivityLog((prev) =>
+      appendActivity(prev, "batch-transferred", `Added ${approved.length} approved records to Master Sheet`)
+    );
+    setBatchNotice(`Transferred ${approved.length} approved records into Master Sheet.`);
+  };
+
+  const handleTransferApprovedToWorkbook = async () => {
+    if (!activeWorkbook) return;
+    const approved = batchItems.filter((b) => b.status === "approved");
+    if (approved.length === 0) return;
+    setIsTransferringBatch(true);
+    setWorkbookError(null);
+    setTaskProgress({
+      active: true,
+      label: `Batch filling ${approved.length} approved records`,
+      detail: `Opening ${activeWorkbook.fileName}...`,
+      percent: 4,
+      current: 0,
+      total: approved.length,
+    });
+    try {
+      let rollingBuffer = await loadWorkbookBuffer(activeWorkbook.id);
+      if (!rollingBuffer) throw new Error("Stored workbook file is missing. Re-upload it in Workbook tab.");
+      let totalCells = 0;
+      const newLogs = [];
+      for (let i = 0; i < approved.length; i++) {
+        const item = approved[i];
+        const res = await fillWorkbookSurgically(
+          {
+            profile: activeWorkbook,
+            sourceBuffer: rollingBuffer,
+            extractedValues: item.extractedValues,
+            mode: "auto",
+          },
+          (p) => {
+            const overall = Math.round(((i + p.percent / 100) / approved.length) * 98);
+            setTaskProgress({
+              active: true,
+              label: `Batch filling ${approved.length} approved records`,
+              detail: `${item.fileName} — ${p.detail}`,
+              percent: Math.max(4, Math.min(99, overall)),
+              current: i + 1,
+              total: approved.length,
+            });
+          }
+        );
+        rollingBuffer = res.buffer;
+        totalCells += res.updatedCells;
+        newLogs.push({
+          id: `wfl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          pdfName: item.fileName,
+          mode: res.mode,
+          sheetName: res.sheetName,
+          rowNumber: res.rowNumber,
+          updatedCells: res.updatedCells,
+          formCellsUpdated: res.formCellsUpdated,
+          filledAt: new Date().toISOString(),
+        });
+      }
+      await saveWorkbookBuffer(activeWorkbook.id, rollingBuffer);
+      downloadExcelBuffer(rollingBuffer, activeWorkbook.fileName);
+      const now = new Date().toISOString();
+      const ids = new Set(approved.map((a) => a.id));
+      setBatchItems((prev) =>
+        prev.map((b) => (ids.has(b.id) ? { ...b, status: "transferred", transferredAt: now } : b))
+      );
+      handleUpdateWorkbookProfile({
+        ...activeWorkbook,
+        lastUpdatedAt: now,
+        fillHistory: [...newLogs, ...activeWorkbook.fillHistory].slice(0, 40),
+      });
+      setActivityLog((prev) =>
+        appendActivity(
+          prev,
+          "batch-transferred",
+          `Filled ${approved.length} approved records (${totalCells} cells) into "${activeWorkbook.fileName}"`,
+          activeWorkbook.fileName
+        )
+      );
+      setBatchNotice(
+        `Filled ${approved.length} approved records into "${activeWorkbook.fileName}" — other sheets untouched.`
+      );
+    } catch (err) {
+      setLastError(err instanceof Error ? err.message : "Batch Excel fill failed.");
+    } finally {
+      window.setTimeout(() => setTaskProgress(null), 160);
+      setIsTransferringBatch(false);
+    }
+  };
+
+  const handleExportBackup = async () => {
+    const checksum = await exportPortableBackup({
+      templates,
+      rows,
+      rawLogs,
+      learnedRules,
+      activityLog,
+      activeTemplateId,
+    });
+    setActivityLog((prev) =>
+      appendActivity(
+        prev,
+        "backup-exported",
+        `Exported verified backup bundle (SHA-256: ${checksum.slice(0, 10)}...)`,
+        `${rows.length} rows`
+      )
+    );
+    setBatchNotice(`Exported SHA-256 verified backup (${checksum.slice(0, 10)}...).`);
+  };
+
+  const handleImportBackup = async (file: File) => {
+    setLastError(null);
+    try {
+      const text = await file.text();
+      const { backup, integrityNote } = await parseAndVerifyPortableBackup(text);
+      setTemplates(backup.templates);
+      setRows(backup.rows);
+      setRawLogs(backup.rawLogs);
+      setLearnedRules(backup.learnedRules);
+      if (Array.isArray(backup.activityLog) && backup.activityLog.length > 0) {
+        setActivityLog(
+          appendActivity(
+            backup.activityLog,
+            "backup-restored",
+            `Restored backup (${integrityNote})`,
+            file.name
+          )
+        );
+      } else {
+        setActivityLog((prev) =>
+          appendActivity(prev, "backup-restored", `Restored backup (${integrityNote})`, file.name)
+        );
+      }
+      setActiveTemplateId(backup.activeTemplateId);
+      setBatchNotice(
+        `Restored ${backup.templates.length} templates, ${backup.rows.length} rows, ${backup.learnedRules.length} rules — ${integrityNote}.`
+      );
+      setView("sheet");
+    } catch (err) {
+      setLastError(
+        err instanceof Error ? err.message : "Could not restore backup file."
+      );
+    }
+  };
+
+  const handleVerifyOnline = (query: string, context: string) => {
+    setLookupSeed({ query, context });
+    setView("lookup");
+  };
+
+  // Windows desktop keyboard shortcuts: Ctrl+1..7 switch tabs, Ctrl+S exports Excel
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const isEditing =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        handleExportExcel();
+        return;
+      }
+      if (isEditing) return;
+      const idx = Number(e.key) - 1;
+      if (idx >= 0 && idx < NAV_ITEMS.length) {
+        e.preventDefault();
+        setView(NAV_ITEMS[idx].id);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  return (
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex bg-[#F6F7F9] text-[#0F172A]">
+      <StartupSplash visible={bootState.visible} percent={bootState.percent} stage={bootState.stage} />
+      <TaskProgressOverlay progress={taskProgress} />
+
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-slate-900/35 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 w-[236px] bg-white border-r border-[#E2E6EC] flex flex-col shrink-0 transition-transform duration-200 lg:static lg:translate-x-0 ${
+          sidebarOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
+      >
+        <div className="h-14 px-5 border-b border-[#E2E6EC] flex items-center justify-between shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setView("extract");
+              setSidebarOpen(false);
+            }}
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
+          >
+            <img
+              src={`${import.meta.env.BASE_URL}icon.svg`}
+              alt=""
+              className="w-6 h-6 rounded"
+              referrerPolicy="no-referrer"
+            />
+            <span className="text-[15px] font-bold tracking-tight text-[#0F172A]">
+              SheetBridge
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Close navigation"
+            className="lg:hidden p-1 text-[#64748B] hover:text-[#0F172A]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+          {NAV_ITEMS.map((item, navIdx) => {
+            const Icon = item.icon;
+            const active = view === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                title={`${item.label} (Ctrl+${navIdx + 1})`}
+                onClick={() => {
+                  setView(item.id);
+                  setSidebarOpen(false);
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-sm rounded-md transition-colors whitespace-nowrap ${
+                  active
+                    ? "bg-[#ECFDF3] text-[#106C43] font-semibold"
+                    : "text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] font-medium"
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.id === "batch" && batchItems.length > 0 && (
+                  <span className="text-xs font-mono tabular-nums text-[#106C43]">
+                    {batchItems.length}
+                  </span>
+                )}
+                {item.id === "workbook" && workbookProfiles.length > 0 && (
+                  <span className="text-xs font-mono tabular-nums text-[#106C43]">
+                    {workbookProfiles.length}
+                  </span>
+                )}
+                {item.id === "sheet" && rows.length > 0 && (
+                  <span className="text-xs font-mono tabular-nums text-[#64748B]">
+                    {rows.length}
+                  </span>
+                )}
+                {item.id === "rules" && learnedRules.length > 0 && (
+                  <span className="text-xs font-mono tabular-nums text-[#106C43]">
+                    {learnedRules.length}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="px-4 py-3.5 border-t border-[#ECEFF4] text-xs text-[#64748B] shrink-0">
+          {taskProgress?.active ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 tabular-nums">
+                <span className="truncate text-[#0F172A] font-medium">{taskProgress.label}</span>
+                <span className="font-mono text-[#106C43] font-semibold">
+                  {Math.round(taskProgress.percent)}%
+                </span>
+              </div>
+              <div className="h-1 w-full bg-[#E2E6EC] rounded-full overflow-hidden">
+                <div
+                  className="h-full w-full bg-[#106C43] origin-left transition-transform duration-150"
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, taskProgress.percent / 100))})` }}
+                />
+              </div>
+            </div>
+          ) : !isOnline ? (
+            <div className="flex items-center gap-2 text-[#92400E] font-medium">
+              <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Offline mode active</span>
+            </div>
+          ) : (
+            <p className="leading-snug">
+              Offline Mini AI · Ctrl+S Export
+            </p>
+          )}
+        </div>
+      </aside>
+
+      <div className="flex-1 flex flex-col min-w-0 lg:h-screen lg:overflow-hidden">
+        <header className="relative h-14 bg-white border-b border-[#E2E6EC] px-4 lg:px-6 flex items-center justify-between gap-4 shrink-0 sticky top-0 z-20">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Open navigation"
+              className="lg:hidden p-1.5 -ml-1.5 text-[#475569] hover:text-[#0F172A]"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 min-w-0 text-sm">
+              <span className="hidden sm:inline text-[#64748B] whitespace-nowrap">
+                {activeTemplate.name}
+              </span>
+              <span className="hidden sm:inline text-[#CBD5E1]" aria-hidden="true">
+                /
+              </span>
+              <h1 className="font-semibold text-[#0F172A] truncate">
+                {VIEW_TITLES[view]}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              title="Export Master Sheet to Excel (Ctrl+S)"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap shrink-0"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+              Export Excel
+            </button>
+          </div>
+
+          {/* Crisp top hairline determinate progress bar during active tasks */}
+          {taskProgress?.active && (
+            <div className="absolute inset-x-0 bottom-0 h-[2px] bg-[#E2E6EC] overflow-hidden">
+              <div
+                className="h-full w-full bg-[#106C43] origin-left transition-transform duration-150"
+                style={{ transform: `scaleX(${Math.max(0, Math.min(1, taskProgress.percent / 100))})` }}
+              />
+            </div>
+          )}
+        </header>
+
+        <main className="flex-1 lg:overflow-y-auto p-4 lg:p-6">
+          <div key={view} className="max-w-[1440px] w-full mx-auto animate-view-in">
+          {view === "extract" && (
+            <ExtractView
+              templates={templates}
+              activeTemplate={activeTemplate}
+              onSelectTemplate={handleSelectTemplate}
+              autoDetectTemplate={autoDetectTemplate}
+              onToggleAutoDetect={setAutoDetectTemplate}
+              autoAppendRows={autoAppendRows}
+              onToggleAutoAppend={(val) => {
+                setAutoAppendRows(val);
+                saveAutoAppend(val);
+              }}
+              currentPdf={currentPdf}
+              currentExtraction={currentExtraction}
+              isProcessing={isProcessing}
+              batchNotice={batchNotice}
+              lastError={lastError}
+              onDismissError={() => setLastError(null)}
+              onDismissNotice={() => setBatchNotice(null)}
+              rowCount={activeTemplateRows.length}
+              allRows={rows}
+              learnedCount={activeLearnedCount}
+              onFilesSelected={processPdfFiles}
+              onLoadSampleNbpForm={handleLoadSampleNbpForm}
+              onGenerateSamplePdf={handleGenerateSamplePdf}
+              onUpdateFieldValue={handleUpdateFieldValue}
+              onTeachField={handleTeachField}
+              onCommitCurrentRow={handleCommitCurrentRow}
+              onUpdateExistingRow={handleUpdateExistingRow}
+              onOpenSheet={() => setView("sheet")}
+              onVerifyOnline={handleVerifyOnline}
+              selectedFieldKeys={selectedFieldKeys}
+              onChangeSelectedFieldKeys={setSelectedFieldKeys}
+              activeWorkbookName={activeWorkbook?.fileName || null}
+              onFillActiveWorkbook={() =>
+                handleFillWorkbook({ mode: "auto", keepUpdatingWorkbook: true })
+              }
+              onOpenWorkbook={() => setView("workbook")}
+              isFillingWorkbook={isFillingWorkbook}
+              applicantRole={applicantRole}
+              onChangeApplicantRole={(role) => {
+                setApplicantRole(role);
+                if (currentBatchItemId) {
+                  setBatchItems((prev) =>
+                    prev.map((b) => (b.id === currentBatchItemId ? { ...b, applicantRole: role } : b))
+                  );
+                }
+              }}
+              isCurrentApproved={isCurrentApproved}
+              onApproveCurrent={handleApproveCurrentRecord}
+              isAiReading={isAiReading}
+              isAiAuditing={isAiAuditing}
+              aiAuditResult={aiAuditResult}
+              onAiReadForm={handleAiReadForm}
+              onAiAuditRecord={handleAiAuditRecord}
+              onApplyAiSuggestion={handleApplyAiSuggestion}
+              onDismissAiAudit={() => setAiAuditResult(null)}
+            />
+          )}
+
+          {view === "batch" && (
+            <BatchHistoryView
+              batchItems={batchItems}
+              activityLog={activityLog}
+              activeWorkbookName={activeWorkbook?.fileName || null}
+              isTransferringBatch={isTransferringBatch}
+              onReviewBatchItem={handleReviewBatchItem}
+              onApproveBatchItem={handleApproveBatchItem}
+              onApproveAllClean={handleApproveAllClean}
+              onRemoveBatchItem={handleRemoveBatchItem}
+              onClearBatch={handleClearBatch}
+              onTransferApprovedToSheet={handleTransferApprovedToSheet}
+              onTransferApprovedToWorkbook={handleTransferApprovedToWorkbook}
+              onClearActivityLog={() => setActivityLog([])}
+            />
+          )}
+
+          {view === "workbook" && (
+            <WorkbookView
+              profiles={workbookProfiles}
+              activeProfile={activeWorkbook}
+              template={activeTemplate}
+              currentExtraction={currentExtraction}
+              selectedFieldKeys={selectedFieldKeys}
+              isStudying={isStudyingWorkbook}
+              isFilling={isFillingWorkbook}
+              lastError={workbookError}
+              lastNotice={workbookNotice}
+              onSelectProfile={(id) => setActiveWorkbookId(id)}
+              onUploadWorkbook={handleUploadWorkbook}
+              onLoadSampleWorkbook={handleLoadSampleWorkbook}
+              onDeleteProfile={handleDeleteWorkbook}
+              onUpdateProfile={handleUpdateWorkbookProfile}
+              onChangeMasterSheet={handleChangeMasterSheet}
+              onRestudyWorkbook={handleRestudyWorkbook}
+              onFillAndDownload={handleFillWorkbook}
+              onGoToExtract={() => setView("extract")}
+              isAiMapping={isAiMapping}
+              onAiMapColumns={handleAiMapColumns}
+            />
+          )}
+
+          {view === "sheet" && (
+            <MasterSheetView
+              templates={templates}
+              activeTemplate={activeTemplate}
+              onSelectTemplate={handleSelectTemplate}
+              rows={rows}
+              rawLogs={rawLogs}
+              onUpdateCell={handleUpdateCell}
+              onAddBlankRow={handleAddBlankRow}
+              onDeleteRow={handleDeleteRow}
+              onClearSheet={handleClearSheet}
+              onExportExcel={handleExportExcel}
+              onImportExcel={handleImportExcel}
+              onGoToExtract={() => setView("extract")}
+            />
+          )}
+
+          {view === "rules" && (
+            <FieldRulesView
+              templates={templates}
+              activeTemplate={activeTemplate}
+              onSelectTemplate={handleSelectTemplate}
+              onUpdateTemplate={handleUpdateTemplate}
+              onCreateTemplate={handleCreateTemplate}
+              onDeleteTemplate={handleDeleteTemplate}
+              onResetDefaults={handleResetDefaults}
+              currentPdf={currentPdf}
+              learnedRules={learnedRules}
+              onDeleteLearnedRule={handleDeleteLearnedRule}
+              onClearLearnedRules={handleClearLearnedRules}
+            />
+          )}
+
+          {view === "lookup" && (
+            <OnlineLookupView
+              initialQuery={lookupSeed.query}
+              initialContext={lookupSeed.context}
+            />
+          )}
+
+          {view === "portable" && (
+            <PortableWindowsView
+              templateCount={templates.length}
+              rowCount={rows.length}
+              rawLogCount={rawLogs.length}
+              onExportBackup={handleExportBackup}
+              onImportBackup={handleImportBackup}
+            />
+          )}
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,1549 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  BookmarkCheck,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
+  Download,
+  Eye,
+  FileSpreadsheet,
+  FileText,
+  GitCompare,
+  Globe,
+  MousePointerClick,
+  Plus,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+  X,
+} from "lucide-react";
+import type {
+  AiAuditResult,
+  ApplicantRole,
+  ExtractedFieldValue,
+  ExtractionResult,
+  FormKeyValuePair,
+  MasterRow,
+  MatchSource,
+  ParsedPdfDocument,
+  SheetTemplate,
+} from "../types";
+import { findMatchingMasterRow } from "../utils/extractor";
+import { renderPdfPageToCanvas } from "../utils/pdfEngine";
+import { validateExtractedFields } from "../utils/validation";
+import { CompareUpdatePanel } from "./CompareUpdatePanel";
+
+interface ExtractViewProps {
+  templates: SheetTemplate[];
+  activeTemplate: SheetTemplate;
+  onSelectTemplate: (id: string) => void;
+  autoDetectTemplate: boolean;
+  onToggleAutoDetect: (val: boolean) => void;
+  autoAppendRows: boolean;
+  onToggleAutoAppend: (val: boolean) => void;
+  currentPdf: ParsedPdfDocument | null;
+  currentExtraction: ExtractionResult | null;
+  isProcessing: boolean;
+  batchNotice: string | null;
+  lastError: string | null;
+  onDismissError?: () => void;
+  onDismissNotice?: () => void;
+  rowCount: number;
+  allRows: MasterRow[];
+  learnedCount: number;
+  onFilesSelected: (files: FileList | File[]) => void;
+  onLoadSampleNbpForm: () => void;
+  onGenerateSamplePdf: () => void;
+  onUpdateFieldValue: (
+    fieldKey: string,
+    value: string,
+    meta?: {
+      sourceLabel?: string;
+      section?: string;
+      occurrence?: number;
+      page?: number;
+      normX?: number;
+      normY?: number;
+      matchedLine?: string;
+    }
+  ) => void;
+  onTeachField: (field: ExtractedFieldValue) => void;
+  onCommitCurrentRow: () => void;
+  onUpdateExistingRow: (rowId: string, selectedKeys: string[]) => void;
+  onOpenSheet: () => void;
+  onVerifyOnline: (query: string, context: string) => void;
+  selectedFieldKeys: Set<string>;
+  onChangeSelectedFieldKeys: (next: Set<string>) => void;
+  activeWorkbookName?: string | null;
+  onFillActiveWorkbook?: () => void;
+  onOpenWorkbook?: () => void;
+  isFillingWorkbook?: boolean;
+  applicantRole: ApplicantRole;
+  onChangeApplicantRole: (role: ApplicantRole) => void;
+  isCurrentApproved: boolean;
+  onApproveCurrent: () => void;
+  isAiReading: boolean;
+  isAiAuditing: boolean;
+  aiAuditResult: AiAuditResult | null;
+  onAiReadForm: () => void;
+  onAiAuditRecord: () => void;
+  onApplyAiSuggestion: (fieldKey: string, suggestedValue: string) => void;
+  onDismissAiAudit: () => void;
+}
+
+const CORE_BANKING_KEYS = new Set([
+  "title_of_account",
+  "account_number",
+  "iban",
+  "cif_no",
+  "identity_no",
+  "mobile_no",
+  "father_husband_name",
+  "date_of_birth",
+  "present_city",
+  "account_type",
+  "opening_date",
+  "opening_officer",
+  "branch",
+  "vendor",
+  "invoice_no",
+  "invoice_date",
+  "total_amount",
+]);
+
+const SOURCE_LABELS: Record<MatchSource, string> = {
+  learned: "Learned",
+  "mini-ai": "Mini AI",
+  "smart-table": "Table AI",
+  regex: "Regex",
+  "anchor-inline": "Label",
+  "anchor-rtl": "RTL label",
+  "anchor-below": "Next line",
+  heuristic: "Auto",
+  manual: "Edited",
+  missing: "Blank",
+};
+
+export const ExtractView: React.FC<ExtractViewProps> = ({
+  templates,
+  activeTemplate,
+  onSelectTemplate,
+  autoDetectTemplate,
+  onToggleAutoDetect,
+  autoAppendRows,
+  onToggleAutoAppend,
+  currentPdf,
+  currentExtraction,
+  isProcessing,
+  batchNotice,
+  lastError,
+  onDismissError,
+  onDismissNotice,
+  rowCount,
+  allRows,
+  learnedCount,
+  onFilesSelected,
+  onLoadSampleNbpForm,
+  onGenerateSamplePdf,
+  onUpdateFieldValue,
+  onTeachField,
+  onCommitCurrentRow,
+  onUpdateExistingRow,
+  onOpenSheet,
+  onVerifyOnline,
+  selectedFieldKeys,
+  onChangeSelectedFieldKeys,
+  activeWorkbookName,
+  onFillActiveWorkbook,
+  onOpenWorkbook,
+  isFillingWorkbook,
+  applicantRole,
+  onChangeApplicantRole,
+  isCurrentApproved,
+  onApproveCurrent,
+  isAiReading,
+  isAiAuditing,
+  aiAuditResult,
+  onAiReadForm,
+  onAiAuditRecord,
+  onApplyAiSuggestion,
+  onDismissAiAudit,
+}) => {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [leftTab, setLeftTab] = useState<"pairs" | "preview" | "text">("pairs");
+  const [pageNumber, setPageNumber] = useState(1);
+  const [textFilter, setTextFilter] = useState("");
+  const [columnFilter, setColumnFilter] = useState<"all" | "left" | "right">("all");
+  const [fieldFilter, setFieldFilter] = useState<"all" | "core" | "filled" | "blank">("all");
+  const [highlightField, setHighlightField] = useState<ExtractedFieldValue | null>(null);
+  const [pickingFieldKey, setPickingFieldKey] = useState<string | null>(null);
+  const [guidedTeachStep, setGuidedTeachStep] = useState<"idle" | "pick-label" | "pick-value" | "confirm">("idle");
+  const [draftTeach, setDraftTeach] = useState<{
+    sourceLabel: string;
+    value: string;
+    section?: string;
+    occurrence?: number;
+    page?: number;
+    normX?: number;
+    normY?: number;
+    targetFieldKey: string;
+  } | null>(null);
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const [isRenderingPage, setIsRenderingPage] = useState(false);
+  const [justAdded, setJustAdded] = useState(false);
+  const [taughtKeys, setTaughtKeys] = useState<Set<string>>(new Set());
+  const [showCompare, setShowCompare] = useState(false);
+
+  useEffect(() => {
+    setPageNumber(1);
+    setColumnFilter("all");
+    setFieldFilter("all");
+    setPickingFieldKey(null);
+    setGuidedTeachStep("idle");
+    setDraftTeach(null);
+    setJustAdded(false);
+    setRenderError(null);
+    setTaughtKeys(new Set());
+    setShowCompare(false);
+    if (currentPdf) {
+      setLeftTab(currentPdf.pairs.length > 0 ? "pairs" : "preview");
+    }
+  }, [currentPdf?.fileName, currentPdf?.extractedAt]);
+
+  useEffect(() => {
+    if (!currentPdf || leftTab !== "preview" || !canvasRef.current) return;
+    let cancelled = false;
+    setRenderError(null);
+    setIsRenderingPage(true);
+
+    renderPdfPageToCanvas(currentPdf.buffer, pageNumber, canvasRef.current, 1.15)
+      .catch((err) => {
+        if (!cancelled) {
+          setRenderError(err instanceof Error ? err.message : "Could not render PDF page.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsRenderingPage(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentPdf, pageNumber, leftTab]);
+
+  // Auto-detect if this extracted PDF matches an existing row in the Master Sheet
+  const matchedExisting = useMemo(() => {
+    if (!currentExtraction) return null;
+    return findMatchingMasterRow(currentExtraction.rowValues, activeTemplate, allRows);
+  }, [currentExtraction, activeTemplate, allRows]);
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      onFilesSelected(e.dataTransfer.files);
+    }
+  };
+
+  const guessTargetFieldKey = (labelText: string): string => {
+    const norm = labelText.toLowerCase();
+    const hit = activeTemplate.fields.find(
+      (f) =>
+        f.label.toLowerCase() === norm ||
+        f.key.replace(/_/g, " ") === norm ||
+        f.anchors.some((a) => norm.includes(a.toLowerCase()))
+    );
+    return hit?.key || activeTemplate.fields[0]?.key || "";
+  };
+
+  const handlePairClick = (pair: FormKeyValuePair) => {
+    if (guidedTeachStep === "pick-label" || guidedTeachStep === "pick-value") {
+      if (guidedTeachStep === "pick-value" && draftTeach) {
+        setDraftTeach({
+          ...draftTeach,
+          value: pair.value || pair.label,
+        });
+        setGuidedTeachStep("confirm");
+        return;
+      }
+      setDraftTeach({
+        sourceLabel: pair.label,
+        value: pair.value,
+        section: pair.section,
+        occurrence: pair.occurrence,
+        page: pair.page,
+        normX: pair.normX,
+        normY: pair.normY,
+        targetFieldKey: guessTargetFieldKey(pair.label),
+      });
+      setGuidedTeachStep("confirm");
+      return;
+    }
+    if (!pickingFieldKey) return;
+    onUpdateFieldValue(pickingFieldKey, pair.value, {
+      sourceLabel: pair.label,
+      section: pair.section,
+      occurrence: pair.occurrence,
+      page: pair.page,
+      normX: pair.normX,
+      normY: pair.normY,
+      matchedLine: `${pair.label}: ${pair.value || "(blank)"}`,
+    });
+    setPickingFieldKey(null);
+  };
+
+  const handleLineClick = (lineText: string, page: number) => {
+    if (guidedTeachStep === "pick-label") {
+      const colonIdx = lineText.indexOf(":");
+      if (colonIdx > 0 && colonIdx < lineText.length - 1) {
+        const label = lineText.slice(0, colonIdx).trim();
+        const value = lineText.slice(colonIdx + 1).trim();
+        setDraftTeach({
+          sourceLabel: label,
+          value,
+          page,
+          targetFieldKey: guessTargetFieldKey(label),
+        });
+        setGuidedTeachStep("confirm");
+      } else {
+        const cleanLabel = lineText.trim();
+        setDraftTeach({
+          sourceLabel: cleanLabel,
+          value: "",
+          page,
+          targetFieldKey: guessTargetFieldKey(cleanLabel),
+        });
+        setGuidedTeachStep("pick-value");
+      }
+      return;
+    }
+    if (guidedTeachStep === "pick-value" && draftTeach) {
+      setDraftTeach({ ...draftTeach, value: lineText.trim() });
+      setGuidedTeachStep("confirm");
+      return;
+    }
+    if (!pickingFieldKey) return;
+    const colonIdx = lineText.indexOf(":");
+    const hasLabel = colonIdx > 0 && colonIdx < lineText.length - 1;
+    const value = hasLabel ? lineText.slice(colonIdx + 1).trim() : lineText.trim();
+    const label = hasLabel ? lineText.slice(0, colonIdx).trim() : undefined;
+    onUpdateFieldValue(pickingFieldKey, value, {
+      sourceLabel: label,
+      page,
+      matchedLine: lineText,
+    });
+    setPickingFieldKey(null);
+  };
+
+  const handleStartGuidedTeach = () => {
+    if (guidedTeachStep !== "idle") {
+      setGuidedTeachStep("idle");
+      setDraftTeach(null);
+      return;
+    }
+    setPickingFieldKey(null);
+    setDraftTeach(null);
+    setGuidedTeachStep("pick-label");
+    setLeftTab(currentPdf && currentPdf.pairs.length > 0 ? "pairs" : "text");
+  };
+
+  const handleConfirmDraftTeach = () => {
+    if (!draftTeach || !draftTeach.targetFieldKey) return;
+    const targetField = currentExtraction?.fields.find((f) => f.key === draftTeach.targetFieldKey);
+    onUpdateFieldValue(draftTeach.targetFieldKey, draftTeach.value, {
+      sourceLabel: draftTeach.sourceLabel,
+      section: draftTeach.section,
+      occurrence: draftTeach.occurrence,
+      page: draftTeach.page,
+      normX: draftTeach.normX,
+      normY: draftTeach.normY,
+      matchedLine: `${draftTeach.sourceLabel}: ${draftTeach.value || "(blank)"}`,
+    });
+    if (targetField) {
+      onTeachField({
+        ...targetField,
+        value: draftTeach.value,
+        sourceLabel: draftTeach.sourceLabel,
+        section: draftTeach.section,
+        occurrence: draftTeach.occurrence,
+        page: draftTeach.page,
+        normX: draftTeach.normX,
+        normY: draftTeach.normY,
+      });
+      setTaughtKeys((prev) => new Set(prev).add(targetField.key));
+    }
+    setDraftTeach(null);
+    setGuidedTeachStep("idle");
+  };
+
+  const handleToggleSelectField = (key: string) => {
+    const next = new Set(selectedFieldKeys);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    onChangeSelectedFieldKeys(next);
+  };
+
+  const handleQuickSelect = (mode: "all" | "core" | "filled" | "none") => {
+    if (!currentExtraction) return;
+    if (mode === "none") {
+      onChangeSelectedFieldKeys(new Set());
+      return;
+    }
+    if (mode === "all") {
+      onChangeSelectedFieldKeys(new Set(currentExtraction.fields.map((f) => f.key)));
+      return;
+    }
+    if (mode === "filled") {
+      onChangeSelectedFieldKeys(
+        new Set(currentExtraction.fields.filter((f) => f.value.trim() !== "").map((f) => f.key))
+      );
+      return;
+    }
+    const core = currentExtraction.fields
+      .filter((f) => CORE_BANKING_KEYS.has(f.key))
+      .map((f) => f.key);
+    onChangeSelectedFieldKeys(new Set(core));
+  };
+
+  const handleStartPicking = (fieldKey: string) => {
+    setGuidedTeachStep("idle");
+    setDraftTeach(null);
+    if (pickingFieldKey === fieldKey) {
+      setPickingFieldKey(null);
+    } else {
+      setPickingFieldKey(fieldKey);
+      setLeftTab(currentPdf && currentPdf.pairs.length > 0 ? "pairs" : "text");
+    }
+  };
+
+  const handleRememberClick = (field: ExtractedFieldValue) => {
+    onTeachField(field);
+    setTaughtKeys((prev) => new Set(prev).add(field.key));
+  };
+
+  const filteredPairs = useMemo(() => {
+    if (!currentPdf) return [];
+    const q = textFilter.trim().toLowerCase();
+    if (!q) return currentPdf.pairs;
+    return currentPdf.pairs.filter(
+      (p) =>
+        p.label.toLowerCase().includes(q) ||
+        p.value.toLowerCase().includes(q) ||
+        p.section.toLowerCase().includes(q)
+    );
+  }, [currentPdf, textFilter]);
+
+  const sourceLinePool =
+    currentPdf && (columnFilter !== "all" || currentPdf.hasSideBySideColumns)
+      ? currentPdf.segments
+      : currentPdf?.lines ?? [];
+
+  const filteredLines = sourceLinePool.filter((line) => {
+    if (columnFilter !== "all" && line.column !== columnFilter) return false;
+    if (!textFilter.trim()) return true;
+    return line.text.toLowerCase().includes(textFilter.trim().toLowerCase());
+  });
+
+  const visibleFields = useMemo(() => {
+    if (!currentExtraction) return [];
+    if (fieldFilter === "core") return currentExtraction.fields.filter((f) => CORE_BANKING_KEYS.has(f.key));
+    if (fieldFilter === "filled") return currentExtraction.fields.filter((f) => f.value.trim() !== "");
+    if (fieldFilter === "blank") return currentExtraction.fields.filter((f) => f.value.trim() === "");
+    return currentExtraction.fields;
+  }, [currentExtraction, fieldFilter]);
+
+  const isAnyPickMode = Boolean(pickingFieldKey) || guidedTeachStep === "pick-label" || guidedTeachStep === "pick-value";
+
+  const matchedCount = currentExtraction
+    ? currentExtraction.fields.filter((f) => f.value.trim() !== "").length
+    : 0;
+  const totalFieldCount = currentExtraction ? currentExtraction.fields.length : activeTemplate.fields.length;
+
+  return (
+    <div className="space-y-4">
+      {/* Compact Drop Zone */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragging(true);
+        }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={handleDrop}
+        className={`bg-white border rounded-lg transition-colors ${
+          isDragging ? "border-[#106C43] bg-[#F2FBF6]" : "border-[#E2E6EC]"
+        }`}
+      >
+        <div className="px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-md bg-[#ECFDF3] text-[#106C43] flex items-center justify-center shrink-0">
+              <Upload className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-[15px] font-semibold text-[#0F172A]">
+                Drop flat PDF files
+              </h2>
+              <p className="text-xs text-[#64748B] truncate">
+                Offline Mini AI extracts tables, forms, English &amp; Urdu locally · Teach corrections once to remember them
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/pdf,.pdf"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                  onFilesSelected(e.target.files);
+                  e.target.value = "";
+                }
+              }}
+            />
+            <button
+              type="button"
+              onClick={onLoadSampleNbpForm}
+              disabled={isProcessing}
+              className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              Load sample NBP form
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isProcessing}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              {isProcessing ? "Reading PDF..." : "Select PDF"}
+            </button>
+          </div>
+        </div>
+
+        <div className="px-5 py-2.5 border-t border-[#ECEFF4] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-3 text-xs text-[#475569]">
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex items-center gap-2 font-medium text-[#334155]">
+              <select
+                value={activeTemplate.id}
+                onChange={(e) => onSelectTemplate(e.target.value)}
+                aria-label="Sheet template"
+                className="px-2.5 py-1 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+              >
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.fields.length} cols)
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoDetectTemplate}
+                onChange={(e) => onToggleAutoDetect(e.target.checked)}
+                className="w-3.5 h-3.5 accent-[#106C43]"
+              />
+              <span>Auto-detect template</span>
+            </label>
+
+            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoAppendRows}
+                onChange={(e) => onToggleAutoAppend(e.target.checked)}
+                className="w-3.5 h-3.5 accent-[#106C43]"
+              />
+              <span>Auto-add on drop</span>
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2 text-[#64748B] tabular-nums">
+            <span>{learnedCount} learned</span>
+            <span aria-hidden="true">·</span>
+            <span>{rowCount} {rowCount === 1 ? "row" : "rows"}</span>
+            {rowCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={onOpenSheet}
+                  className="text-[#106C43] font-medium hover:underline whitespace-nowrap"
+                >
+                  Open sheet
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Notices */}
+      {lastError && (
+        <div className="flex items-center justify-between gap-2.5 px-4 py-2.5 text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-md animate-fade-in">
+          <span className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="break-words">{lastError}</span>
+          </span>
+          {onDismissError && (
+            <button
+              type="button"
+              onClick={onDismissError}
+              aria-label="Dismiss error"
+              className="p-0.5 text-[#991B1B]/70 hover:text-[#991B1B] shrink-0"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {batchNotice && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs text-[#14532D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md animate-fade-in">
+          <span className="flex items-center gap-2 min-w-0">
+            <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="break-words">{batchNotice}</span>
+          </span>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenSheet}
+              className="font-semibold text-[#106C43] hover:underline whitespace-nowrap"
+            >
+              View Sheet
+            </button>
+            {onDismissNotice && (
+              <button
+                type="button"
+                onClick={onDismissNotice}
+                aria-label="Dismiss notice"
+                className="p-0.5 text-[#14532D]/70 hover:text-[#14532D]"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Compare & Select Update Panel (auto-available when an existing row matches!) */}
+      {currentPdf && currentExtraction && matchedExisting && showCompare && (
+        <CompareUpdatePanel
+          template={activeTemplate}
+          existingRow={matchedExisting.row}
+          matchedBy={matchedExisting.matchedBy}
+          incomingValues={currentExtraction.rowValues}
+          sourceFileName={currentPdf.fileName}
+          onApplyUpdate={(keys) => {
+            onUpdateExistingRow(matchedExisting.row.id, keys);
+            setShowCompare(false);
+          }}
+          onAddAsNewRow={() => {
+            onCommitCurrentRow();
+            setShowCompare(false);
+          }}
+          onCancel={() => setShowCompare(false)}
+        />
+      )}
+
+      {/* Clean Empty State */}
+      {!currentPdf && (
+        <div className="bg-white border border-[#E2E6EC] rounded-lg px-8 py-16 text-center">
+          <div className="w-12 h-12 mx-auto rounded-md bg-[#F1F5F9] text-[#475569] flex items-center justify-center">
+            <FileText className="w-6 h-6" aria-hidden="true" />
+          </div>
+          <h3 className="mt-4 text-lg font-semibold text-[#0F172A]">
+            Feed a PDF to fill your sheet
+          </h3>
+          <p className="mt-2 max-w-md mx-auto text-sm text-[#475569] leading-relaxed">
+            Our offline Mini AI reads 2-column and 4-column forms, bank account openings, invoices, and bilingual English/Urdu PDFs—then lets you teach corrections and compare before updating Excel.
+          </p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap"
+            >
+              <Upload className="w-4 h-4" aria-hidden="true" />
+              Choose PDF file
+            </button>
+            <button
+              type="button"
+              onClick={onLoadSampleNbpForm}
+              className="px-4 py-2 text-sm font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+            >
+              Try attached NBP form
+            </button>
+            <button
+              type="button"
+              onClick={onGenerateSamplePdf}
+              className="px-4 py-2 text-sm font-medium text-[#64748B] hover:text-[#0F172A] transition-colors whitespace-nowrap"
+            >
+              Try invoice PDF
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Clean Split Workspace */}
+      {currentPdf && currentExtraction && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+          {/* Left Panel: Structured Form Pairs / Page View / Raw Lines */}
+          <div className="xl:col-span-5 bg-white border border-[#E2E6EC] rounded-lg flex flex-col min-w-0">
+            <div className="px-4 py-3 border-b border-[#ECEFF4] flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[#0F172A] truncate">
+                  {currentPdf.fileName}
+                </p>
+                <p className="text-[11px] text-[#64748B] tabular-nums">
+                  {currentPdf.pairs.length} form pairs
+                  <span className="mx-1.5" aria-hidden="true">·</span>
+                  {currentPdf.pageCount}p
+                  {currentPdf.hasLegacyEncodedUrdu ? " · Urdu subtitles skipped" : ""}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md shrink-0">
+                {(["pairs", "preview", "text"] as const).map((tabId) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    onClick={() => setLeftTab(tabId)}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      leftTab === tabId
+                        ? "bg-white text-[#0F172A] shadow-sm"
+                        : "text-[#475569] hover:text-[#0F172A]"
+                    }`}
+                  >
+                    {tabId === "pairs" ? "Form Pairs" : tabId === "preview" ? "Page" : "Lines"}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {!currentPdf.hasTextLayer && (
+              <div className="mx-4 mt-3 px-3 py-2 text-xs text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-md flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  This PDF appears to be scanned images without a selectable text layer. Embedded offline Mini AI needs selectable text — enter fields manually or run local OCR on Windows.
+                </span>
+              </div>
+            )}
+
+            {pickingFieldKey && (
+              <div className="mx-4 mt-3 flex items-center justify-between text-xs text-[#106C43] bg-[#ECFDF3] px-3 py-2 rounded-md">
+                <span>
+                  Click any {leftTab === "pairs" ? "pair" : "line"} below to teach{" "}
+                  <strong>
+                    {activeTemplate.fields.find((f) => f.key === pickingFieldKey)?.label}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPickingFieldKey(null)}
+                  className="font-semibold hover:underline"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+
+            {(guidedTeachStep === "pick-label" || guidedTeachStep === "pick-value") && (
+              <div className="mx-4 mt-3 flex items-center justify-between gap-2 text-xs text-[#106C43] bg-[#ECFDF3] border border-[#BBF7D0] px-3 py-2 rounded-md">
+                <span>
+                  {guidedTeachStep === "pick-label"
+                    ? leftTab === "pairs"
+                      ? "Step 1: Click any Form Pair to capture its label and value"
+                      : "Step 1: Click the Label line in the PDF"
+                    : `Step 2: Now click the Value for "${draftTeach?.sourceLabel}"`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGuidedTeachStep("idle");
+                    setDraftTeach(null);
+                  }}
+                  className="font-semibold hover:underline shrink-0"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+
+            {leftTab === "preview" ? (
+              <div className="flex-1 flex flex-col">
+                <div className="flex-1 overflow-auto bg-[#F1F5F9] p-4 flex items-start justify-center min-h-[460px] max-h-[650px]">
+                  {renderError ? (
+                    <div className="p-6 text-xs text-[#64748B] text-center">{renderError}</div>
+                  ) : (
+                    <div className="relative inline-block">
+                      <canvas
+                        ref={canvasRef}
+                        className={`bg-white shadow-sm border border-[#E2E6EC] max-w-full h-auto block transition-opacity duration-150 ${
+                          isRenderingPage ? "opacity-45" : "opacity-100"
+                        }`}
+                      />
+                      {isRenderingPage && (
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                          <span className="px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white/95 border border-[#E2E6EC] rounded-md shadow-sm tabular-nums">
+                            Rendering page {pageNumber}...
+                          </span>
+                        </div>
+                      )}
+                      {highlightField &&
+                        highlightField.page === pageNumber &&
+                        typeof highlightField.normY === "number" && (
+                          <div
+                            className="pointer-events-none absolute left-2 right-2 rounded border-2 border-[#106C43] bg-[#106C43]/15"
+                            style={{
+                              top: `${Math.max(0, Math.min(96, highlightField.normY * 100 - 1.4))}%`,
+                              height: "3.2%",
+                            }}
+                          >
+                            <span className="absolute -top-5 left-0 px-1.5 py-0.5 text-[10px] font-semibold bg-[#106C43] text-white rounded whitespace-nowrap shadow-sm">
+                              {highlightField.label}
+                            </span>
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </div>
+                {currentPdf.pageCount > 1 && (
+                  <div className="px-4 py-2 border-t border-[#ECEFF4] flex items-center justify-between text-xs text-[#475569]">
+                    <button
+                      type="button"
+                      onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
+                      disabled={pageNumber <= 1}
+                      className="inline-flex items-center gap-1 px-2 py-1 border border-[#D4DAE3] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      Prev
+                    </button>
+                    <span className="font-mono tabular-nums">
+                      {pageNumber} / {currentPdf.pageCount}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPageNumber((p) => Math.min(currentPdf.pageCount, p + 1))
+                      }
+                      disabled={pageNumber >= currentPdf.pageCount}
+                      className="inline-flex items-center gap-1 px-2 py-1 border border-[#D4DAE3] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
+                    >
+                      Next
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col min-h-[460px] max-h-[650px]">
+                <div className="px-4 py-2.5 border-b border-[#ECEFF4] flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[140px]">
+                    <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                    <input
+                      type="text"
+                      dir="auto"
+                      value={textFilter}
+                      onChange={(e) => setTextFilter(e.target.value)}
+                      placeholder={leftTab === "pairs" ? "Filter labels or values..." : "Filter lines..."}
+                      className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                    />
+                  </div>
+                  {leftTab === "text" && currentPdf.hasSideBySideColumns && (
+                    <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md shrink-0">
+                      {(["all", "left", "right"] as const).map((side) => (
+                        <button
+                          key={side}
+                          type="button"
+                          onClick={() => setColumnFilter(side)}
+                          className={`px-2 py-1 text-[11px] font-medium rounded ${
+                            columnFilter === side ? "bg-white text-[#0F172A] shadow-sm" : "text-[#475569]"
+                          }`}
+                        >
+                          {side === "all" ? "All" : side === "left" ? "L" : "R"}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex-1 overflow-auto divide-y divide-[#F1F5F9]">
+                  {leftTab === "pairs" ? (
+                    filteredPairs.length === 0 ? (
+                      <p className="p-6 text-xs text-[#64748B] text-center">
+                        No structured key-value pairs found. Switch to Lines or Page view.
+                      </p>
+                    ) : (
+                      filteredPairs.map((pair) => (
+                        <button
+                          key={pair.id}
+                          type="button"
+                          onClick={() => handlePairClick(pair)}
+                          className={`w-full text-left px-4 py-2 transition-colors ${
+                            isAnyPickMode
+                              ? "hover:bg-[#ECFDF3] cursor-crosshair"
+                              : "hover:bg-[#F8FAFC] cursor-default"
+                          }`}
+                        >
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-[11px] font-medium text-[#475569] truncate">
+                              {pair.label}
+                              {pair.occurrence > 1 ? ` #${pair.occurrence}` : ""}
+                            </span>
+                            <span className="text-[10px] text-[#94A3B8] shrink-0">
+                              p.{pair.page}
+                            </span>
+                          </div>
+                          <p
+                            dir="auto"
+                            className={`text-xs font-mono mt-0.5 break-words ${
+                              pair.value ? "text-[#0F172A]" : "text-[#94A3B8] italic"
+                            }`}
+                          >
+                            {pair.value || "(empty cell)"}
+                          </p>
+                        </button>
+                      ))
+                    )
+                  ) : filteredLines.length === 0 ? (
+                    <p className="p-6 text-xs text-[#64748B] text-center">No matching lines.</p>
+                  ) : (
+                    filteredLines.map((line, i) => (
+                      <button
+                        key={line.id}
+                        type="button"
+                        onClick={() => handleLineClick(line.text, line.page)}
+                        className={`w-full text-left px-4 py-2 flex items-start gap-2.5 text-xs transition-colors ${
+                          isAnyPickMode
+                            ? "hover:bg-[#ECFDF3] cursor-crosshair"
+                            : "hover:bg-[#F8FAFC] cursor-default"
+                        }`}
+                      >
+                        <span className="text-[#94A3B8] font-mono w-9 shrink-0 tabular-nums">
+                          {line.page}:{i + 1}
+                        </span>
+                        <span dir="auto" className="text-[#1E293B] break-words min-w-0 flex-1 font-mono">
+                          {line.text}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Right Panel: Clean Extracted Fields with Inline Teach & Remember */}
+          <div className="xl:col-span-7 bg-white border border-[#E2E6EC] rounded-lg flex flex-col min-w-0">
+            <div className="px-4 py-3 border-b border-[#ECEFF4] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#0F172A]">
+                    Extracted fields
+                  </h3>
+                  <p className="text-xs text-[#64748B] tabular-nums">
+                    {matchedCount} of {totalFieldCount} filled
+                    <span className="mx-1.5" aria-hidden="true">·</span>
+                    <span className="text-[#106C43] font-medium">
+                      {selectedFieldKeys.size} selected
+                    </span>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onAiReadForm}
+                    disabled={isAiReading || !currentPdf.hasTextLayer}
+                    title="Run embedded offline Mini AI fuzzy matching & spacing cleanup (zero internet required)"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                    {isAiReading ? "Reading..." : "AI Smart Read"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleStartGuidedTeach}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                      guidedTeachStep !== "idle"
+                        ? "bg-[#106C43] text-white border-[#106C43]"
+                        : "bg-white text-[#106C43] border-[#BBF7D0] hover:bg-[#ECFDF3]"
+                    }`}
+                  >
+                    <MousePointerClick className="w-3.5 h-3.5" aria-hidden="true" />
+                    {guidedTeachStep !== "idle" ? "Cancel Teach" : "Teach Label → Value"}
+                  </button>
+
+                  <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md shrink-0">
+                    {(["all", "core", "filled", "blank"] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setFieldFilter(mode)}
+                        className={`px-2 py-1 text-[11px] font-medium rounded transition-colors ${
+                          fieldFilter === mode
+                            ? "bg-white text-[#0F172A] shadow-sm"
+                            : "text-[#475569] hover:text-[#0F172A]"
+                        }`}
+                      >
+                        {mode === "all"
+                          ? "All"
+                          : mode === "core"
+                          ? "Core"
+                          : mode === "filled"
+                          ? `Filled`
+                          : `Blank`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Easy quick-select links for Excel filling */}
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#64748B]">
+                <span>Select for Excel:</span>
+                <button
+                  type="button"
+                  onClick={() => handleQuickSelect("core")}
+                  className="text-[#106C43] font-medium hover:underline"
+                >
+                  Core Banking
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => handleQuickSelect("filled")}
+                  className="text-[#334155] font-medium hover:underline"
+                >
+                  All filled
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => handleQuickSelect("all")}
+                  className="text-[#334155] font-medium hover:underline"
+                >
+                  All
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => handleQuickSelect("none")}
+                  className="text-[#64748B] hover:text-[#0F172A] hover:underline"
+                >
+                  None
+                </button>
+                <span className="ml-auto inline-flex items-center gap-1.5">
+                  <span>Role:</span>
+                  <select
+                    value={applicantRole}
+                    onChange={(e) => onChangeApplicantRole(e.target.value as ApplicantRole)}
+                    aria-label="Applicant Role"
+                    className="px-1.5 py-0.5 text-[11px] font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded"
+                  >
+                    <option value="Primary Applicant">Primary Applicant</option>
+                    <option value="Joint Applicant 2">Joint Applicant 2</option>
+                    <option value="Joint Applicant 3">Joint Applicant 3</option>
+                    <option value="Authorized Signatory">Authorized Signatory</option>
+                  </select>
+                </span>
+              </div>
+            </div>
+
+            {/* Guided 2-Step Teach Confirmation Card */}
+            {guidedTeachStep === "confirm" && draftTeach && (
+              <div className="mx-4 mt-3 p-3.5 bg-[#F2FBF6] border border-[#BBF7D0] rounded-md space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#14532D]">
+                    Teach mapping (offline memory)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftTeach(null);
+                      setGuidedTeachStep("idle");
+                    }}
+                    className="text-[11px] text-[#475569] hover:text-[#0F172A]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  <div className="bg-white border border-[#D1FAE5] rounded px-2.5 py-1.5 min-w-0">
+                    <span className="text-[10px] text-[#64748B] block">PDF Label</span>
+                    <span className="font-medium text-[#0F172A] truncate block">
+                      {draftTeach.sourceLabel}
+                    </span>
+                  </div>
+                  <div className="bg-white border border-[#D1FAE5] rounded px-2.5 py-1.5 min-w-0">
+                    <span className="text-[10px] text-[#64748B] block">Value</span>
+                    <input
+                      type="text"
+                      dir="auto"
+                      value={draftTeach.value}
+                      onChange={(e) =>
+                        setDraftTeach({ ...draftTeach, value: e.target.value })
+                      }
+                      className="w-full font-mono text-[#0F172A] bg-transparent focus:outline-none"
+                    />
+                  </div>
+                  <div className="bg-white border border-[#D1FAE5] rounded px-2.5 py-1.5 min-w-0">
+                    <span className="text-[10px] text-[#64748B] block">Save to field</span>
+                    <select
+                      value={draftTeach.targetFieldKey}
+                      onChange={(e) =>
+                        setDraftTeach({ ...draftTeach, targetFieldKey: e.target.value })
+                      }
+                      className="w-full text-xs font-medium text-[#0F172A] bg-transparent focus:outline-none"
+                    >
+                      {activeTemplate.fields.map((f) => (
+                        <option key={f.key} value={f.key}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleConfirmDraftTeach}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37]"
+                  >
+                    <BookmarkCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                    Save &amp; Remember
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* AI Second-Opinion Audit Findings Panel */}
+            {aiAuditResult && (
+              <div className="mx-4 mt-3 p-3 bg-[#FAFBFD] border border-[#CBD5E1] rounded-md space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <Sparkles className="w-3.5 h-3.5 text-[#106C43] mt-0.5 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-[#0F172A] block">
+                        Offline AI Check
+                        <span className="ml-2 font-normal text-[#64748B] tabular-nums">
+                          {aiAuditResult.findings.length}{" "}
+                          {aiAuditResult.findings.length === 1 ? "item" : "items"} · local only
+                        </span>
+                      </span>
+                      <p className="text-[11px] text-[#475569] leading-snug">
+                        {aiAuditResult.verdict}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onDismissAiAudit}
+                    aria-label="Dismiss AI Check findings"
+                    className="p-1 text-[#64748B] hover:text-[#0F172A] rounded"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {aiAuditResult.findings.length > 0 && (
+                  <div className="divide-y divide-[#E2E6EC] border-t border-[#E2E6EC] pt-1.5 max-h-[200px] overflow-auto">
+                    {aiAuditResult.findings.map((finding, idx) => {
+                      const fieldLabel =
+                        activeTemplate.fields.find((f) => f.key === finding.fieldKey)?.label ||
+                        finding.fieldKey;
+                      const dotColor =
+                        finding.severity === "error"
+                          ? "bg-[#DC2626]"
+                          : finding.severity === "warning"
+                          ? "bg-[#D97706]"
+                          : "bg-[#106C43]";
+                      return (
+                        <div
+                          key={`${finding.fieldKey}-${idx}`}
+                          className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} aria-hidden="true" />
+                              <span className="font-semibold text-[#0F172A]">
+                                {finding.title}
+                              </span>
+                              <span className="text-[#64748B] truncate">
+                                · {fieldLabel}
+                              </span>
+                            </div>
+                            <p className="text-[#475569] leading-snug pl-3">
+                              {finding.detail}
+                            </p>
+                            {finding.suggestedValue && (
+                              <p className="text-[#106C43] font-mono pl-3 truncate">
+                                Suggest: {finding.suggestedValue}
+                              </p>
+                            )}
+                          </div>
+                          {finding.suggestedValue && finding.fieldKey && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onApplyAiSuggestion(finding.fieldKey, finding.suggestedValue!)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#106C43] bg-[#ECFDF3] border border-[#BBF7D0] rounded hover:bg-[#D1FAE5] transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+                            >
+                              <Check className="w-3 h-3" aria-hidden="true" />
+                              Apply
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex-1 overflow-auto divide-y divide-[#F1F5F9] max-h-[540px]">
+              {(() => {
+                const issues = validateExtractedFields(
+                  currentExtraction.fields,
+                  activeTemplate,
+                  currentPdf.hasTextLayer
+                );
+                const issuesByField = new Map<string, typeof issues>();
+                for (const iss of issues) {
+                  const list = issuesByField.get(iss.fieldKey) || [];
+                  list.push(iss);
+                  issuesByField.set(iss.fieldKey, list);
+                }
+
+                return visibleFields.map((field) => {
+                  const isPicking = pickingFieldKey === field.key;
+                  const isSelected = selectedFieldKeys.has(field.key);
+                  const isEdited = field.value !== (field.originalValue ?? "");
+                  const isTaught = taughtKeys.has(field.key);
+                  const fieldIssues = issuesByField.get(field.key) || [];
+                  const hasError = fieldIssues.some((i) => i.severity === "error");
+                  const hasWarning = fieldIssues.some((i) => i.severity === "warning");
+                  const canHighlight =
+                    typeof field.page === "number" && typeof field.normY === "number";
+                  const showRemember =
+                    Boolean(field.sourceLabel || typeof field.normY === "number") &&
+                    (isEdited || field.source === "manual") &&
+                    !isTaught;
+
+                  const canVerify =
+                    field.value &&
+                    (field.key.includes("vendor") ||
+                      field.key.includes("currency") ||
+                      field.key.includes("iban"));
+
+                  return (
+                    <div
+                      key={field.fieldId}
+                      className={`px-4 py-2 flex flex-col gap-1 ${
+                        isPicking
+                          ? "bg-[#F2FBF6]"
+                          : hasError
+                          ? "bg-[#FEF2F2]/60"
+                          : !isSelected
+                          ? "opacity-60"
+                          : ""
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <div className="sm:w-48 shrink-0 flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => handleToggleSelectField(field.key)}
+                            aria-label={`Include ${field.label}`}
+                            className="w-3.5 h-3.5 accent-[#106C43] shrink-0 cursor-pointer"
+                          />
+                          <div className="min-w-0">
+                            <span className="text-xs font-medium text-[#0F172A] block truncate">
+                              {field.label}
+                            </span>
+                            <span
+                              className={`text-[11px] block truncate tabular-nums ${
+                                hasError
+                                  ? "text-[#991B1B] font-medium"
+                                  : hasWarning
+                                  ? "text-[#B45309] font-medium"
+                                  : field.source === "learned" || field.source === "mini-ai"
+                                  ? "text-[#106C43] font-medium"
+                                  : field.value
+                                  ? "text-[#64748B]"
+                                  : "text-[#94A3B8]"
+                              }`}
+                            >
+                              {SOURCE_LABELS[field.source]}
+                              {field.page ? ` · p.${field.page}` : ""}
+                              {field.value && typeof field.confidence === "number" && field.confidence > 0
+                                ? ` · ${field.confidence}%`
+                                : ""}
+                            </span>
+                          </div>
+                        </div>
+
+                    <div className="flex-1 flex items-center gap-1.5 min-w-0">
+                      <input
+                        type="text"
+                        dir="auto"
+                        value={field.value}
+                        onChange={(e) => onUpdateFieldValue(field.key, e.target.value)}
+                        placeholder="—"
+                        className={`flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono border rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30 ${
+                          field.source === "learned" || field.source === "mini-ai"
+                            ? "border-[#BBF7D0] bg-[#F7FEF9] text-[#0F172A]"
+                            : "border-[#E2E6EC] bg-white text-[#0F172A]"
+                        } ${
+                          field.type === "currency" || field.type === "number"
+                            ? "tabular-nums text-right"
+                            : "text-start"
+                        }`}
+                      />
+
+                      {showRemember && (
+                        <button
+                          type="button"
+                          onClick={() => handleRememberClick(field)}
+                          title="Save this label mapping so future PDFs extract accurately"
+                          className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-[#106C43] bg-[#ECFDF3] rounded-md hover:bg-[#D1FAE5] transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <BookmarkCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                          Remember
+                        </button>
+                      )}
+
+                      {isTaught && (
+                        <span className="text-[11px] font-medium text-[#106C43] whitespace-nowrap shrink-0 px-1">
+                          Saved
+                        </span>
+                      )}
+
+                      {canHighlight && (
+                        <button
+                          type="button"
+                          title={`Highlight on PDF page ${field.page}`}
+                          onClick={() => {
+                            setHighlightField(field);
+                            setPageNumber(field.page!);
+                            setLeftTab("preview");
+                          }}
+                          className={`p-1.5 rounded-md border transition-colors shrink-0 ${
+                            highlightField?.key === field.key && leftTab === "preview"
+                              ? "bg-[#ECFDF3] text-[#106C43] border-[#BBF7D0]"
+                              : "bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#106C43]"
+                          }`}
+                          aria-label={`Show ${field.label} on PDF`}
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        title="Pick right value from Form Pairs / Lines to teach"
+                        onClick={() => handleStartPicking(field.key)}
+                        className={`p-1.5 rounded-md border transition-colors shrink-0 ${
+                          isPicking
+                            ? "bg-[#106C43] text-white border-[#106C43]"
+                            : "bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
+                        }`}
+                        aria-label={`Teach ${field.label}`}
+                      >
+                        <Crosshair className="w-3.5 h-3.5" />
+                      </button>
+
+                      {canVerify && (
+                        <button
+                          type="button"
+                          title="Verify online with Search Grounding"
+                          onClick={() =>
+                            onVerifyOnline(
+                              field.key.includes("currency")
+                                ? `Current exchange rate for ${field.value} to USD`
+                                : field.key.includes("iban")
+                                ? `Verify bank code and format for IBAN ${field.value}`
+                                : `Verify company details for ${field.value}`,
+                              `${currentPdf.fileName} — ${field.label}: ${field.value}`
+                            )
+                          }
+                          className="p-1.5 rounded-md border bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#106C43] transition-colors shrink-0"
+                          aria-label={`Verify ${field.label} online`}
+                        >
+                          <Globe className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      </div>
+                      </div>
+
+                      {fieldIssues.length > 0 && (
+                        <div className="sm:pl-[200px] space-y-0.5">
+                          {fieldIssues.map((iss, idx) => (
+                            <p
+                              key={`${field.key}-iss-${idx}`}
+                              className={`text-[11px] flex items-center gap-1 ${
+                                iss.severity === "error" ? "text-[#991B1B]" : "text-[#B45309]"
+                              }`}
+                            >
+                              <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              {iss.message}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+
+            {/* Clean Footer Actions with Validation & Operator Approval Gate */}
+            {(() => {
+              const allIssues = validateExtractedFields(
+                currentExtraction.fields,
+                activeTemplate,
+                currentPdf.hasTextLayer
+              );
+              const errCount = allIssues.filter((i) => i.severity === "error").length;
+              const warnCount = allIssues.filter((i) => i.severity === "warning").length;
+
+              return (
+            <div className="px-4 py-3 border-t border-[#ECEFF4] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="text-xs text-[#64748B] min-w-0 truncate flex items-center gap-2">
+                {errCount > 0 ? (
+                  <span className="text-[#991B1B] font-medium">
+                    {errCount} {errCount === 1 ? "error" : "errors"}
+                    {warnCount > 0 ? ` · ${warnCount} review` : ""}
+                  </span>
+                ) : warnCount > 0 ? (
+                  <span className="text-[#B45309] font-medium">
+                    {warnCount} to review
+                  </span>
+                ) : (
+                  <span className="text-[#106C43] font-medium">Validated</span>
+                )}
+                {matchedExisting && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[#B45309] font-medium">
+                      Matches {matchedExisting.matchedBy}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onAiAuditRecord}
+                  disabled={isAiAuditing || matchedCount === 0}
+                  title="Run local offline Mini AI checker (CNIC digit/gender check, spacing typos, IBAN bank check)"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F1F5F9] transition-colors whitespace-nowrap disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                  {isAiAuditing ? "Checking..." : "AI Check"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onApproveCurrent}
+                  disabled={(!currentPdf.hasTextLayer && matchedCount === 0) || isCurrentApproved}
+                  title={
+                    isCurrentApproved
+                      ? "Approved by operator"
+                      : "Confirm extracted fields before transferring to Excel"
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap disabled:opacity-65 ${
+                    isCurrentApproved
+                      ? "bg-[#ECFDF3] text-[#106C43] border-[#BBF7D0]"
+                      : "bg-white text-[#0F172A] border-[#CBD5E1] hover:bg-[#F1F5F9]"
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  {isCurrentApproved ? "Approved" : "Approve"}
+                </button>
+
+                {matchedExisting && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCompare((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F1F5F9] transition-colors whitespace-nowrap"
+                  >
+                    <GitCompare className="w-3.5 h-3.5" aria-hidden="true" />
+                    Compare &amp; Update
+                  </button>
+                )}
+
+                {activeWorkbookName && onFillActiveWorkbook ? (
+                  <button
+                    type="button"
+                    onClick={onFillActiveWorkbook}
+                    disabled={isFillingWorkbook || selectedFieldKeys.size === 0}
+                    title={`Fill only checked fields into ${activeWorkbookName} (other sheets untouched)`}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#106C43] bg-[#ECFDF3] border border-[#BBF7D0] rounded-md hover:bg-[#D1FAE5] transition-colors whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    {isFillingWorkbook ? "Filling..." : "Fill Workbook"}
+                  </button>
+                ) : onOpenWorkbook ? (
+                  <button
+                    type="button"
+                    onClick={onOpenWorkbook}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#475569] bg-white border border-[#E2E6EC] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                    Link Workbook
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={onOpenSheet}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#475569] bg-white border border-[#E2E6EC] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                  Sheet
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCommitCurrentRow();
+                    setJustAdded(true);
+                    setTimeout(() => setJustAdded(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap"
+                >
+                  {justAdded ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      Added
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      Add Row
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

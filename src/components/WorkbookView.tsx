@@ -1,0 +1,697 @@
+import React, { useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  FileSpreadsheet,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import type {
+  ExtractionResult,
+  SheetTemplate,
+  WorkbookProfile,
+} from "../types";
+
+interface WorkbookViewProps {
+  profiles: WorkbookProfile[];
+  activeProfile: WorkbookProfile | null;
+  template: SheetTemplate;
+  currentExtraction: ExtractionResult | null;
+  selectedFieldKeys: Set<string>;
+  isStudying: boolean;
+  isFilling: boolean;
+  lastError: string | null;
+  lastNotice: string | null;
+  onSelectProfile: (id: string) => void;
+  onUploadWorkbook: (file: File) => void;
+  onLoadSampleWorkbook: () => void;
+  onDeleteProfile: (id: string) => void;
+  onUpdateProfile: (next: WorkbookProfile) => void;
+  onChangeMasterSheet: (sheetName: string) => void;
+  onRestudyWorkbook: () => void;
+  onFillAndDownload: (opts: { mode: "auto" | "append"; keepUpdatingWorkbook: boolean }) => void;
+  onGoToExtract: () => void;
+  isAiMapping: boolean;
+  onAiMapColumns: () => void;
+}
+
+export const WorkbookView: React.FC<WorkbookViewProps> = ({
+  profiles,
+  activeProfile,
+  template,
+  currentExtraction,
+  selectedFieldKeys,
+  isStudying,
+  isFilling,
+  lastError,
+  lastNotice,
+  onSelectProfile,
+  onUploadWorkbook,
+  onLoadSampleWorkbook,
+  onDeleteProfile,
+  onUpdateProfile,
+  onChangeMasterSheet,
+  onRestudyWorkbook,
+  onFillAndDownload,
+  onGoToExtract,
+  isAiMapping,
+  onAiMapColumns,
+}) => {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [fillMode, setFillMode] = useState<"auto" | "append">("auto");
+  const [keepUpdatingWorkbook, setKeepUpdatingWorkbook] = useState(true);
+  const [expandedFormSheet, setExpandedFormSheet] = useState<string | null>(null);
+
+  const masterSheet = useMemo(
+    () => activeProfile?.sheets.find((s) => s.name === activeProfile.masterSheetName) || null,
+    [activeProfile]
+  );
+
+  const otherSheets = useMemo(
+    () => activeProfile?.sheets.filter((s) => s.name !== activeProfile.masterSheetName) || [],
+    [activeProfile]
+  );
+
+  const mappedColumnsCount = masterSheet
+    ? masterSheet.columns.filter((c) => Boolean(c.mappedFieldKey) && !c.isFormulaColumn).length
+    : 0;
+
+  const readyToFillCount = useMemo(() => {
+    if (!masterSheet || !currentExtraction) return 0;
+    return masterSheet.columns.filter((c) => {
+      if (!c.mappedFieldKey || c.isFormulaColumn) return false;
+      if (!selectedFieldKeys.has(c.mappedFieldKey)) return false;
+      return Boolean((currentExtraction.rowValues[c.mappedFieldKey] ?? "").trim());
+    }).length;
+  }, [masterSheet, currentExtraction, selectedFieldKeys]);
+
+  const handleUpdateColumnMapping = (colIndex: number, nextFieldKey: string) => {
+    if (!activeProfile || !masterSheet) return;
+    onUpdateProfile({
+      ...activeProfile,
+      sheets: activeProfile.sheets.map((s) =>
+        s.name !== masterSheet.name
+          ? s
+          : {
+              ...s,
+              columns: s.columns.map((c) =>
+                c.index === colIndex
+                  ? { ...c, mappedFieldKey: nextFieldKey, confidence: nextFieldKey ? 100 : 0 }
+                  : c
+              ),
+            }
+      ),
+    });
+  };
+
+  const handleToggleFormSlot = (sheetName: string, cellAddress: string, enabled: boolean) => {
+    if (!activeProfile) return;
+    onUpdateProfile({
+      ...activeProfile,
+      sheets: activeProfile.sheets.map((s) =>
+        s.name !== sheetName
+          ? s
+          : {
+              ...s,
+              formSlots: s.formSlots.map((sl) =>
+                sl.cellAddress === cellAddress ? { ...sl, enabled } : sl
+              ),
+            }
+      ),
+    });
+  };
+
+  const handleUpdateFormSlotField = (
+    sheetName: string,
+    cellAddress: string,
+    suggestedFieldKey: string
+  ) => {
+    if (!activeProfile) return;
+    onUpdateProfile({
+      ...activeProfile,
+      sheets: activeProfile.sheets.map((s) =>
+        s.name !== sheetName
+          ? s
+          : {
+              ...s,
+              formSlots: s.formSlots.map((sl) =>
+                sl.cellAddress === cellAddress
+                  ? { ...sl, suggestedFieldKey, enabled: Boolean(suggestedFieldKey) && !sl.hasFormula }
+                  : sl
+              ),
+            }
+      ),
+    });
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file && file.name.toLowerCase().endsWith(".xlsx")) {
+      onUploadWorkbook(file);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Upload / Active Workbook Selector */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragging(true);
+        }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={handleDrop}
+        className={`bg-white border rounded-lg transition-colors ${
+          isDragging ? "border-[#106C43] bg-[#F2FBF6]" : "border-[#E2E6EC]"
+        }`}
+      >
+        <div className="px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-md bg-[#ECFDF3] text-[#106C43] flex items-center justify-center shrink-0">
+              <FileSpreadsheet className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-[15px] font-semibold text-[#0F172A]">
+                Your Excel Forms Workbook (.xlsx)
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                Studies Master Data &amp; Form sheets offline · Fills only the Master sheet while keeping every other sheet, formula, logo &amp; border untouched
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  onUploadWorkbook(file);
+                  e.target.value = "";
+                }
+              }}
+            />
+            {profiles.length > 0 && (
+              <select
+                value={activeProfile?.id || ""}
+                onChange={(e) => onSelectProfile(e.target.value)}
+                aria-label="Saved Excel workbook"
+                className="px-2.5 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md max-w-[220px]"
+              >
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.fileName}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={onLoadSampleWorkbook}
+              disabled={isStudying}
+              className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              Load sample workbook
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isStudying}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              {isStudying ? "Studying..." : "Add .xlsx file"}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {lastError && (
+        <div className="flex items-center gap-2.5 px-4 py-2.5 text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-md">
+          <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{lastError}</span>
+        </div>
+      )}
+
+      {lastNotice && (
+        <div className="flex items-center gap-2 px-4 py-2.5 text-xs text-[#14532D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md">
+          <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{lastNotice}</span>
+        </div>
+      )}
+
+      {/* Empty State */}
+      {!activeProfile && (
+        <div className="bg-white border border-[#E2E6EC] rounded-lg px-8 py-14 text-center">
+          <div className="w-12 h-12 mx-auto rounded-md bg-[#F1F5F9] text-[#475569] flex items-center justify-center">
+            <ShieldCheck className="w-6 h-6" aria-hidden="true" />
+          </div>
+          <h3 className="mt-4 text-lg font-semibold text-[#0F172A]">
+            Keep every bank form intact
+          </h3>
+          <p className="mt-2 max-w-lg mx-auto text-sm text-[#475569] leading-relaxed">
+            Upload your real multi-sheet banking `.xlsx` workbook once. SheetBridge studies it locally, finds your Master Data sheet and linked print forms, and only writes selected PDF values—leaving all other sheets, formulas, borders, and logos unchanged.
+          </p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors"
+            >
+              <Upload className="w-4 h-4" />
+              Choose .xlsx workbook
+            </button>
+            <button
+              type="button"
+              onClick={onLoadSampleWorkbook}
+              className="px-4 py-2 text-sm font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors"
+            >
+              Try sample banking workbook
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Studied Workbook Workspace */}
+      {activeProfile && masterSheet && (
+        <div className="space-y-4">
+          {/* Action & Summary Strip */}
+          <div className="bg-white border border-[#E2E6EC] rounded-lg px-5 py-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="text-sm font-semibold text-[#0F172A] truncate">
+                  {activeProfile.fileName}
+                </span>
+                <span className="text-xs text-[#64748B] tabular-nums">
+                  {activeProfile.sheets.length} sheets
+                  <span className="mx-1.5">·</span>
+                  {mappedColumnsCount} of {masterSheet.columns.length} columns mapped
+                  <span className="mx-1.5">·</span>
+                  {otherSheets.length} protected untouched
+                </span>
+              </div>
+              <p className="text-xs text-[#64748B]">
+                {currentExtraction
+                  ? `Ready to fill ${readyToFillCount} checked fields from "${currentExtraction.fileName}" into "${masterSheet.name}".`
+                  : "Extract a PDF first to fill this workbook immediately."}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <select
+                value={fillMode}
+                onChange={(e) => setFillMode(e.target.value as "auto" | "append")}
+                aria-label="Row fill mode"
+                className="px-2.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md"
+              >
+                <option value="auto">Update if match, else append</option>
+                <option value="append">Always append new row</option>
+              </select>
+
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#475569] cursor-pointer px-2 select-none">
+                <input
+                  type="checkbox"
+                  checked={keepUpdatingWorkbook}
+                  onChange={(e) => setKeepUpdatingWorkbook(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-[#106C43]"
+                />
+                <span>Keep for next PDF</span>
+              </label>
+
+              {!currentExtraction ? (
+                <button
+                  type="button"
+                  onClick={onGoToExtract}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] whitespace-nowrap"
+                >
+                  Open Extract PDF
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onFillAndDownload({ mode: fillMode, keepUpdatingWorkbook })}
+                  disabled={isFilling || readyToFillCount === 0}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  {isFilling ? "Filling..." : "Fill & Download .xlsx"}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+            {/* Master Data Sheet Column Mapping */}
+            <div className="xl:col-span-8 bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#ECEFF4] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                  <label className="text-xs font-medium text-[#475569]">Master Sheet:</label>
+                  <select
+                    value={activeProfile.masterSheetName}
+                    onChange={(e) => onChangeMasterSheet(e.target.value)}
+                    className="px-2.5 py-1 text-xs font-semibold text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md"
+                  >
+                    {activeProfile.sheets.map((s) => (
+                      <option key={s.name} value={s.name}>
+                        {s.name} ({s.rowCount} rows)
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[11px] text-[#64748B] tabular-nums">
+                    Header row {masterSheet.headerRow}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[#475569]">
+                    <span>Match by:</span>
+                    <select
+                      value={activeProfile.matchKeyColumn}
+                      onChange={(e) =>
+                        onUpdateProfile({ ...activeProfile, matchKeyColumn: e.target.value })
+                      }
+                      className="px-2 py-1 text-[11px] font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md"
+                    >
+                      <option value="">None (append)</option>
+                      {masterSheet.columns
+                        .filter((c) => !c.isFormulaColumn)
+                        .map((c) => (
+                          <option key={c.letter} value={c.header}>
+                            {c.letter}: {c.header}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={onAiMapColumns}
+                    disabled={isAiMapping || isStudying}
+                    title="Use embedded offline Mini AI to match abbreviations, Urdu headers, and sample cell values (zero internet)"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F8FAFC] whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3 h-3 text-[#106C43]" aria-hidden="true" />
+                    {isAiMapping ? "Studying..." : "AI Study Columns"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onRestudyWorkbook}
+                    disabled={isStudying || isAiMapping}
+                    title="Re-study column headers against active PDF template"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] whitespace-nowrap disabled:opacity-50"
+                  >
+                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                    Re-study
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto max-h-[540px]">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-[#FAFBFD] border-b border-[#ECEFF4] sticky top-0 z-10">
+                    <tr>
+                      <th className="py-2 px-3 font-medium text-[#64748B] w-12">Col</th>
+                      <th className="py-2 px-3 font-medium text-[#64748B]">Excel Header</th>
+                      <th className="py-2 px-3 font-medium text-[#64748B]">Fills From PDF Field</th>
+                      <th className="py-2 px-3 font-medium text-[#64748B]">Preview</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F5F9]">
+                    {masterSheet.columns.map((col) => {
+                      const liveVal =
+                        col.mappedFieldKey && currentExtraction
+                          ? currentExtraction.rowValues[col.mappedFieldKey] || ""
+                          : "";
+                      const isChecked = col.mappedFieldKey
+                        ? selectedFieldKeys.has(col.mappedFieldKey)
+                        : false;
+
+                      return (
+                        <tr key={`${col.letter}-${col.index}`} className="hover:bg-[#FAFBFD]">
+                          <td className="py-2 px-3 font-mono text-[#64748B]">{col.letter}</td>
+                          <td className="py-2 px-3 font-medium text-[#0F172A]">
+                            <div className="flex items-center gap-1.5">
+                              <span dir="auto">{col.header}</span>
+                              {col.isFormulaColumn && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 text-[10px] text-[#92400E]"
+                                  title="Formula column protected — will not be overwritten"
+                                >
+                                  <Lock className="w-3 h-3" />
+                                  Formula
+                                </span>
+                              )}
+                            </div>
+                            {col.sampleValues[0] && (
+                              <span className="block text-[11px] font-mono font-normal text-[#94A3B8] truncate max-w-[180px]">
+                                e.g. {col.sampleValues[0]}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3">
+                            {col.isFormulaColumn ? (
+                              <span className="text-[11px] text-[#94A3B8] italic">
+                                Auto-calculated by Excel
+                              </span>
+                            ) : (
+                              <select
+                                value={col.mappedFieldKey}
+                                onChange={(e) =>
+                                  handleUpdateColumnMapping(col.index, e.target.value)
+                                }
+                                className={`w-full max-w-[230px] px-2 py-1 text-xs border rounded-md ${
+                                  col.mappedFieldKey
+                                    ? "border-[#BBF7D0] bg-[#F7FEF9] text-[#0F172A]"
+                                    : "border-[#E2E6EC] bg-white text-[#64748B]"
+                                }`}
+                              >
+                                <option value="">— Skip column —</option>
+                                {template.fields.map((f) => (
+                                  <option key={f.key} value={f.key}>
+                                    {f.label}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-[11px] max-w-[200px] truncate">
+                            {col.isFormulaColumn ? (
+                              <span className="text-[#94A3B8]">Kept</span>
+                            ) : !col.mappedFieldKey ? (
+                              <span className="text-[#CBD5E1]">—</span>
+                            ) : !isChecked ? (
+                              <span className="text-[#94A3B8]">Unchecked</span>
+                            ) : liveVal ? (
+                              <span dir="auto" className="text-[#106C43]">
+                                {liveVal}
+                              </span>
+                            ) : (
+                              <span className="text-[#94A3B8]">(blank)</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Protected Other Sheets / Forms Panel */}
+            <div className="xl:col-span-4 space-y-4">
+              <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
+                <div className="px-4 py-3 border-b border-[#ECEFF4] flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#0F172A]">
+                      Other Sheets &amp; Forms
+                    </h3>
+                    <p className="text-[11px] text-[#64748B]">
+                      {activeProfile.updateFormDirectSlots
+                        ? "Direct blank-slot fill enabled on checked cells"
+                        : "Byte-for-byte untouched on download"}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="divide-y divide-[#F1F5F9]">
+                  {otherSheets.length === 0 ? (
+                    <p className="p-4 text-xs text-[#64748B]">
+                      Only one sheet exists in this workbook.
+                    </p>
+                  ) : (
+                    otherSheets.map((sheet) => {
+                      const isExpanded = expandedFormSheet === sheet.name;
+                      const editableSlots = sheet.formSlots.filter((sl) => !sl.hasFormula);
+                      return (
+                        <div key={sheet.name} className="px-4 py-3 space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-[#0F172A] truncate">
+                                {sheet.name}
+                              </p>
+                              <p className="text-[11px] text-[#64748B]">
+                                {sheet.linkedToMaster
+                                  ? `Formula-linked (${sheet.formulaLinkCount} formulas)`
+                                  : sheet.role === "form"
+                                  ? `Form layout · ${editableSlots.length} labeled slots`
+                                  : `Sheet · ${sheet.rowCount} rows`}
+                                {sheet.hasDrawings ? " · logos kept" : ""}
+                              </p>
+                            </div>
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#106C43] shrink-0">
+                              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                              Safe
+                            </span>
+                          </div>
+
+                          {editableSlots.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedFormSheet(isExpanded ? null : sheet.name)
+                              }
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#475569] hover:text-[#0F172A]"
+                            >
+                              {isExpanded ? (
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              )}
+                              {isExpanded
+                                ? "Hide detected form slots"
+                                : `Inspect ${editableSlots.length} form slots`}
+                            </button>
+                          )}
+
+                          {isExpanded && (
+                            <div className="mt-2 pt-2 border-t border-[#F1F5F9] space-y-2 max-h-[240px] overflow-auto">
+                              {editableSlots.map((slot) => (
+                                <div
+                                  key={slot.cellAddress}
+                                  className="flex items-center gap-2 text-[11px]"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={slot.enabled}
+                                    disabled={!activeProfile.updateFormDirectSlots}
+                                    onChange={(e) =>
+                                      handleToggleFormSlot(
+                                        sheet.name,
+                                        slot.cellAddress,
+                                        e.target.checked
+                                      )
+                                    }
+                                    className="w-3.5 h-3.5 accent-[#106C43]"
+                                  />
+                                  <span className="font-mono text-[#64748B] w-9 shrink-0">
+                                    {slot.cellAddress}
+                                  </span>
+                                  <span className="truncate flex-1 text-[#334155]">
+                                    {slot.labelText}
+                                  </span>
+                                  <select
+                                    value={slot.suggestedFieldKey}
+                                    disabled={!activeProfile.updateFormDirectSlots}
+                                    onChange={(e) =>
+                                      handleUpdateFormSlotField(
+                                        sheet.name,
+                                        slot.cellAddress,
+                                        e.target.value
+                                      )
+                                    }
+                                    className="max-w-[115px] px-1.5 py-0.5 border border-[#D4DAE3] rounded text-[11px]"
+                                  >
+                                    <option value="">Skip</option>
+                                    {template.fields.map((f) => (
+                                      <option key={f.key} value={f.key}>
+                                        {f.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {otherSheets.some((s) => s.formSlots.some((sl) => !sl.hasFormula)) && (
+                  <div className="px-4 py-2.5 border-t border-[#ECEFF4] bg-[#FAFBFD]">
+                    <label className="flex items-start gap-2 text-[11px] text-[#475569] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={activeProfile.updateFormDirectSlots}
+                        onChange={(e) =>
+                          onUpdateProfile({
+                            ...activeProfile,
+                            updateFormDirectSlots: e.target.checked,
+                          })
+                        }
+                        className="w-3.5 h-3.5 accent-[#106C43] mt-0.5"
+                      />
+                      <span>
+                        Also fill plain blank cells on Form Sheets that have no formulas (off by default to keep forms untouched)
+                      </span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {/* Fill History + Remove Workbook */}
+              <div className="bg-white border border-[#E2E6EC] rounded-lg px-4 py-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-[#0F172A]">Recent fills</h3>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteProfile(activeProfile.id)}
+                    className="inline-flex items-center gap-1 text-[11px] text-[#94A3B8] hover:text-[#DC2626]"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Remove workbook
+                  </button>
+                </div>
+
+                {activeProfile.fillHistory.length === 0 ? (
+                  <p className="text-[11px] text-[#94A3B8]">
+                    No PDFs written into this workbook yet.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 max-h-[160px] overflow-auto">
+                    {activeProfile.fillHistory.slice(0, 8).map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="flex items-center justify-between gap-2 text-[11px] py-1 border-b border-[#F1F5F9] last:border-b-0"
+                      >
+                        <span className="truncate text-[#334155]">{entry.pdfName}</span>
+                        <span className="font-mono text-[#64748B] shrink-0 tabular-nums">
+                          {entry.mode === "update" ? "Updated" : "Added"} r.{entry.rowNumber} ({entry.updatedCells})
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

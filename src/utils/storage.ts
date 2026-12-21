@@ -1,0 +1,173 @@
+import { DEFAULT_TEMPLATES } from "../data/templates";
+import type { MasterRow, PortableBackup, RawTextLogEntry, SheetTemplate } from "../types";
+import { computeBackupChecksum, verifyBackupChecksum } from "./integrity";
+
+const KEYS = {
+  templates: "sheetbridge_templates_v1",
+  rows: "sheetbridge_rows_v1",
+  rawLogs: "sheetbridge_rawlogs_v1",
+  activeTemplateId: "sheetbridge_active_tpl_v1",
+  autoAppend: "sheetbridge_auto_append_v1",
+} as const;
+
+export function loadTemplates(): SheetTemplate[] {
+  try {
+    const raw = localStorage.getItem(KEYS.templates);
+    if (!raw) return DEFAULT_TEMPLATES;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const merged = [...parsed];
+      for (const builtInId of ["tpl-bilingual", "tpl-bank-aof"]) {
+        if (!merged.some((t: SheetTemplate) => t.id === builtInId)) {
+          const tpl = DEFAULT_TEMPLATES.find((t) => t.id === builtInId);
+          if (tpl) merged.unshift(tpl);
+        }
+      }
+      return merged;
+    }
+    return DEFAULT_TEMPLATES;
+  } catch {
+    return DEFAULT_TEMPLATES;
+  }
+}
+
+export function saveTemplates(templates: SheetTemplate[]): void {
+  try {
+    localStorage.setItem(KEYS.templates, JSON.stringify(templates));
+  } catch {
+    // Ignore quota errors gracefully
+  }
+}
+
+export function loadRows(): MasterRow[] {
+  try {
+    const raw = localStorage.getItem(KEYS.rows);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRows(rows: MasterRow[]): void {
+  try {
+    localStorage.setItem(KEYS.rows, JSON.stringify(rows));
+  } catch {
+    // Ignore quota errors gracefully
+  }
+}
+
+export function loadRawLogs(): RawTextLogEntry[] {
+  try {
+    const raw = localStorage.getItem(KEYS.rawLogs);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRawLogs(logs: RawTextLogEntry[]): void {
+  try {
+    const trimmed = logs.slice(0, 150);
+    localStorage.setItem(KEYS.rawLogs, JSON.stringify(trimmed));
+  } catch {
+    // Ignore quota errors gracefully
+  }
+}
+
+export function loadActiveTemplateId(fallbackId: string): string {
+  try {
+    return localStorage.getItem(KEYS.activeTemplateId) || fallbackId;
+  } catch {
+    return fallbackId;
+  }
+}
+
+export function saveActiveTemplateId(id: string): void {
+  try {
+    localStorage.setItem(KEYS.activeTemplateId, id);
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadAutoAppend(): boolean {
+  try {
+    const raw = localStorage.getItem(KEYS.autoAppend);
+    // Default off so users can review/teach/compare with existing sheet before saving
+    return raw === null ? false : raw === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveAutoAppend(enabled: boolean): void {
+  try {
+    localStorage.setItem(KEYS.autoAppend, String(enabled));
+  } catch {
+    // Ignore
+  }
+}
+
+export async function exportPortableBackup(
+  payload: Omit<PortableBackup, "app" | "version" | "exportedAt" | "checksum">
+): Promise<string> {
+  const base: Omit<PortableBackup, "checksum"> = {
+    app: "SheetBridge",
+    version: 3,
+    exportedAt: new Date().toISOString(),
+    ...payload,
+  };
+  const checksum = await computeBackupChecksum(base);
+  const backup: PortableBackup = { ...base, checksum };
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `SheetBridge_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  return checksum;
+}
+
+export async function parseAndVerifyPortableBackup(
+  jsonText: string
+): Promise<{ backup: PortableBackup; integrityNote: string }> {
+  const data = JSON.parse(jsonText) as Partial<PortableBackup>;
+  if (data.app !== "SheetBridge" || !Array.isArray(data.templates) || !Array.isArray(data.rows)) {
+    throw new Error("This file is not a valid SheetBridge portable backup (.json).");
+  }
+  const normalized: PortableBackup = {
+    app: "SheetBridge",
+    version: data.version === 3 ? 3 : 2,
+    exportedAt: data.exportedAt || new Date().toISOString(),
+    checksum: data.checksum,
+    templates: data.templates,
+    rows: data.rows,
+    rawLogs: Array.isArray(data.rawLogs) ? data.rawLogs : [],
+    learnedRules: Array.isArray(data.learnedRules) ? data.learnedRules : [],
+    activityLog: Array.isArray(data.activityLog) ? data.activityLog : [],
+    activeTemplateId:
+      typeof data.activeTemplateId === "string" &&
+      data.templates.some((t) => t.id === data.activeTemplateId)
+        ? data.activeTemplateId
+        : data.templates[0]?.id || DEFAULT_TEMPLATES[0].id,
+  };
+
+  const check = await verifyBackupChecksum(normalized);
+  if (!check.valid) {
+    throw new Error(check.reason || "Backup checksum verification failed.");
+  }
+  return {
+    backup: normalized,
+    integrityNote: normalized.checksum
+      ? `SHA-256 verified (${normalized.checksum.slice(0, 10)}...)`
+      : "Legacy backup loaded (no checksum present)",
+  };
+}
+

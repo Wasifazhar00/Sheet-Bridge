@@ -1,0 +1,658 @@
+import type {
+  ExtractedFieldValue,
+  ExtractionResult,
+  FieldRule,
+  FieldType,
+  FormKeyValuePair,
+  LearnedRule,
+  MasterRow,
+  MatchSource,
+  ParsedPdfDocument,
+  PdfLine,
+  RowFieldDiff,
+  SheetTemplate,
+} from "../types";
+import { matchLearnedRuleToPair } from "./learningEngine";
+import {
+  cleanBilingualEdge,
+  hasUrdu,
+  normalizeForMatching,
+  normalizeUrduText,
+} from "./urduText";
+
+const DATE_REGEX =
+  /\b(\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}|\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4})\b/i;
+
+const CURRENCY_REGEX =
+  /(?:USD|EUR|GBP|CAD|AUD|INR|PKR|Rs\.?|روپے|AED|SAR|SGD|JPY|CHF|[$€£¥₹])?\s*(-?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})|-?\d+(?:\.\d{1,2}))/;
+
+const EMAIL_REGEX = /\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/;
+const PHONE_REGEX = /(\+?\d[\d\s().\-]{7,}\d)/;
+const CNIC_REGEX = /\b\d{5}-\d{7}-\d\b/;
+const IBAN_REGEX = /\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b/;
+const NUMBER_REGEX = /(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)/;
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function cleanValueByType(raw: string, type: FieldType): string {
+  const normalized = cleanBilingualEdge(normalizeUrduText(raw));
+  if (!normalized) return "";
+
+  if (type === "currency") {
+    const match = normalized.match(CURRENCY_REGEX);
+    if (match) return match[1].replace(/,/g, "");
+    return normalized;
+  }
+
+  if (type === "number") {
+    const match = normalized.match(NUMBER_REGEX);
+    return match ? match[1].replace(/,/g, "") : normalized;
+  }
+
+  if (type === "date") {
+    const match = normalized.match(DATE_REGEX);
+    return match ? match[1] : normalized;
+  }
+
+  if (type === "email") {
+    const match = normalized.match(EMAIL_REGEX);
+    return match ? match[1] : normalized;
+  }
+
+  if (type === "phone") {
+    const match = normalized.match(PHONE_REGEX);
+    if (match && !CNIC_REGEX.test(match[1])) return match[1].trim();
+    return normalized;
+  }
+
+  return normalized;
+}
+
+/**
+ * Offline Mini AI token-level label similarity scorer (0..100).
+ */
+function scoreLabelSimilarity(pdfLabel: string, anchor: string): number {
+  const a = normalizeForMatching(pdfLabel).replace(/[:?]/g, "").trim();
+  const b = normalizeForMatching(anchor).replace(/[:?]/g, "").trim();
+  if (!a || !b) return 0;
+  if (a === b) return 100;
+  if (a.includes(b) && b.length >= 4) {
+    return Math.round(70 + (b.length / a.length) * 24);
+  }
+  if (b.includes(a) && a.length >= 4) {
+    return Math.round(62 + (a.length / b.length) * 22);
+  }
+
+  const aTokens = new Set(a.split(/\s+/).filter((t) => t.length >= 2));
+  const bTokens = new Set(b.split(/\s+/).filter((t) => t.length >= 2));
+  if (aTokens.size === 0 || bTokens.size === 0) return 0;
+
+  let overlap = 0;
+  for (const tok of bTokens) {
+    if (aTokens.has(tok)) overlap += 1;
+  }
+  if (overlap === 0) return 0;
+  const jaccard = overlap / Math.max(aTokens.size, bTokens.size);
+  return Math.round(jaccard * 78);
+}
+
+/**
+ * Value-type plausibility bonus so the offline Mini AI prefers values that actually match
+ * the column's expected format (e.g., CNIC vs name, IBAN vs account number, date vs text).
+ */
+function scoreValuePlausibility(value: string, rule: FieldRule): number {
+  const v = value.trim();
+  if (!v) return 0;
+
+  if (rule.type === "date" && DATE_REGEX.test(v)) return 14;
+  if (rule.type === "email" && EMAIL_REGEX.test(v)) return 16;
+  if (rule.type === "phone" && PHONE_REGEX.test(v) && !CNIC_REGEX.test(v)) return 14;
+  if (rule.key.includes("iban") && IBAN_REGEX.test(v)) return 18;
+  if ((rule.key.includes("cnic") || rule.key.includes("identity")) && CNIC_REGEX.test(v)) return 18;
+  if (rule.type === "currency" && /\d/.test(v)) return 8;
+  if (rule.type === "number" && /^\d[\d,.\s]*$/.test(v)) return 8;
+  return 2;
+}
+
+/**
+ * Tier 2: Offline Mini AI matching against structured FormKeyValuePairs.
+ * Handles 2-column & 4-column tables, repeated labels (Present vs Permanent City),
+ * section context (PEP vs Next of Kin), and leaves blank cells genuinely empty!
+ */
+function trySmartTableMatch(
+  rule: FieldRule,
+  pairs: FormKeyValuePair[]
+): ExtractedFieldValue | null {
+  if (pairs.length === 0) return null;
+
+  const candidateAnchors = [...new Set([rule.label, ...rule.anchors])]
+    .map((a) => a.trim())
+    .filter(Boolean);
+
+  let bestPair: FormKeyValuePair | null = null;
+  let bestScore = 0;
+
+  for (const pair of pairs) {
+    let labelScore = 0;
+    for (const anchor of candidateAnchors) {
+      const s = scoreLabelSimilarity(pair.label, anchor);
+      if (s > labelScore) labelScore = s;
+    }
+    if (labelScore < 68) continue;
+
+    let totalScore = labelScore;
+
+    // Section disambiguation bonus / penalty (e.g. NEXT OF KIN vs CUSTOMER INFORMATION)
+    if (rule.sectionHint) {
+      const targetSec = normalizeForMatching(rule.sectionHint);
+      const pairSec = normalizeForMatching(pair.section);
+      if (pairSec === targetSec || pairSec.includes(targetSec)) {
+        totalScore += 28;
+      } else {
+        totalScore -= 18;
+      }
+    }
+
+    // Occurrence disambiguation for repeated labels (1 = Present City, 2 = Permanent City)
+    if (rule.occurrenceHint) {
+      if (pair.occurrence === rule.occurrenceHint) {
+        totalScore += 24;
+      } else {
+        totalScore -= 20;
+      }
+    }
+
+    // Bonus for non-empty plausible values, but keep strong exact-label blank cells so we don't steal wrong fields!
+    if (pair.value) {
+      totalScore += scoreValuePlausibility(pair.value, rule);
+    }
+
+    if (totalScore > bestScore) {
+      bestScore = totalScore;
+      bestPair = pair;
+    }
+  }
+
+  if (!bestPair || bestScore < 72) return null;
+
+  // If the best matched form cell is genuinely empty (e.g. Email Address, Next of Kin CNIC, Employer No),
+  // return an empty smart-table result so lower-tier heuristics do NOT pollute it with a wrong value!
+  const value = bestPair.value ? cleanValueByType(bestPair.value, rule.type) : "";
+
+  return {
+    fieldId: rule.id,
+    key: rule.key,
+    label: rule.label,
+    type: rule.type,
+    value,
+    source: value ? "smart-table" : "missing",
+    matchedLine: `${bestPair.label}: ${bestPair.value || "(blank)"}`,
+    sourceLabel: bestPair.label,
+    section: bestPair.section,
+    occurrence: bestPair.occurrence,
+    page: bestPair.page,
+    normX: bestPair.normX,
+    normY: bestPair.normY,
+    confidence: value ? Math.min(99, Math.max(60, Math.round(bestScore * 0.8))) : 0,
+  };
+}
+
+function findAnchorInLine(
+  lineText: string,
+  anchor: string
+): { value: string; source: MatchSource } | null {
+  const normLine = normalizeUrduText(lineText);
+  const matchLine = normalizeForMatching(lineText);
+  const matchAnchor = normalizeForMatching(anchor);
+  if (!matchAnchor) return null;
+
+  if (matchAnchor === "total" && /sub[\s-]*total/.test(matchLine)) {
+    return null;
+  }
+
+  const isUrduAnchor = hasUrdu(matchAnchor);
+
+  if (isUrduAnchor) {
+    const sepRe = new RegExp(
+      `(?:^|[\\s|])${escapeRegExp(matchAnchor)}\\s*(?:[:\\-#=۔]|\\s{2,})\\s*(.+)$`
+    );
+    const fwd = matchLine.match(sepRe);
+    if (fwd && fwd[1]) {
+      const colonIdx = normLine.indexOf(":");
+      const candidate =
+        colonIdx >= 0 &&
+        normLine.slice(colonIdx + 1).trim().length > 0 &&
+        normalizeForMatching(normLine.slice(0, colonIdx)).includes(matchAnchor)
+          ? normLine.slice(colonIdx + 1).trim()
+          : fwd[1].trim();
+      const firstSeg = candidate.split(/\s{3,}/)[0]?.trim() || candidate;
+      if (firstSeg) return { value: firstSeg, source: "anchor-inline" };
+    }
+
+    const revRe = new RegExp(
+      `^(.+?)\\s*(?:[:\\-#=۔]|\\s{2,})\\s*${escapeRegExp(matchAnchor)}(?:[\\s|]|$)`
+    );
+    const rev = matchLine.match(revRe);
+    if (rev && rev[1]) {
+      const colonIdx = normLine.lastIndexOf(":");
+      const candidate =
+        colonIdx > 0 &&
+        normalizeForMatching(normLine.slice(colonIdx + 1)).includes(matchAnchor)
+          ? normLine.slice(0, colonIdx).trim()
+          : rev[1].trim();
+      const lastSeg = candidate.split(/\s{3,}/).pop()?.trim() || candidate;
+      if (lastSeg) return { value: lastSeg, source: "anchor-rtl" };
+    }
+
+    const startsRe = new RegExp(`^${escapeRegExp(matchAnchor)}\\s+(.+)$`);
+    const startsMatch = matchLine.match(startsRe);
+    if (startsMatch && startsMatch[1] && startsMatch[1].length <= 80) {
+      return { value: startsMatch[1].trim(), source: "anchor-inline" };
+    }
+    return null;
+  }
+
+  const boundaryPrefix = matchAnchor === "total" ? "(?<!sub\\s?)(?<!sub-)" : "";
+  const inlineRe = new RegExp(
+    `${boundaryPrefix}\\b${escapeRegExp(anchor)}\\b\\s*(?:[:\\-#=]|\\s{2,})\\s*(.+)$`,
+    "i"
+  );
+  const inlineMatch = normLine.match(inlineRe);
+  if (inlineMatch && inlineMatch[1]) {
+    const afterAnchor = inlineMatch[1].trim();
+    const firstSegment = afterAnchor.split(/\s{3,}/)[0]?.trim() || afterAnchor;
+    if (firstSegment) return { value: firstSegment, source: "anchor-inline" };
+  }
+
+  return null;
+}
+
+function isExactAnchorLabel(lineText: string, anchor: string): boolean {
+  const matchLine = normalizeForMatching(lineText).replace(/[:\-#=۔]+$/, "").trim();
+  const matchAnchor = normalizeForMatching(anchor);
+  return Boolean(matchAnchor) && matchLine === matchAnchor;
+}
+
+function tryRegexRule(rule: FieldRule, fullText: string, candidates: PdfLine[]): ExtractedFieldValue | null {
+  if (!rule.regex || !rule.regex.trim()) return null;
+  try {
+    const re = new RegExp(rule.regex, "iu");
+    for (const line of candidates) {
+      const m = line.text.match(re);
+      if (m) {
+        const candidate = (m[1] ?? m[0] ?? "").trim();
+        const cleaned = cleanValueByType(candidate, rule.type);
+        if (cleaned) {
+          return {
+            fieldId: rule.id,
+            key: rule.key,
+            label: rule.label,
+            type: rule.type,
+            value: cleaned,
+            source: "regex",
+            matchedLine: line.text,
+            page: line.page,
+            column: line.column,
+            confidence: 92,
+          };
+        }
+      }
+    }
+    const fullMatch = fullText.match(re);
+    if (fullMatch) {
+      const candidate = (fullMatch[1] ?? fullMatch[0] ?? "").trim();
+      const cleaned = cleanValueByType(candidate, rule.type);
+      if (cleaned) {
+        return {
+          fieldId: rule.id,
+          key: rule.key,
+          label: rule.label,
+          type: rule.type,
+          value: cleaned,
+          source: "regex",
+          matchedLine: fullMatch[0],
+          confidence: 88,
+        };
+      }
+    }
+  } catch {
+    // Ignore invalid user regex gracefully
+  }
+  return null;
+}
+
+function tryAnchorMatch(rule: FieldRule, candidates: PdfLine[]): ExtractedFieldValue | null {
+  if (!rule.anchors.length) return null;
+
+  const sortedAnchors = [...rule.anchors]
+    .map((a) => a.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+
+  for (const anchor of sortedAnchors) {
+    for (let i = 0; i < candidates.length; i++) {
+      const line = candidates[i];
+      const hit = findAnchorInLine(line.text, anchor);
+      if (hit) {
+        const cleaned = cleanValueByType(hit.value, rule.type);
+        if (cleaned) {
+          return {
+            fieldId: rule.id,
+            key: rule.key,
+            label: rule.label,
+            type: rule.type,
+            value: cleaned,
+            source: hit.source,
+            matchedLine: line.text,
+            sourceLabel: anchor,
+            page: line.page,
+            column: line.column,
+            confidence: 84,
+          };
+        }
+      }
+
+      if (isExactAnchorLabel(line.text, anchor)) {
+        for (let j = i + 1; j < candidates.length && j <= i + 3; j++) {
+          const nextLine = candidates[j];
+          if (nextLine.page !== line.page) break;
+          if (line.column !== "full" && nextLine.column !== "full" && nextLine.column !== line.column) {
+            continue;
+          }
+          const cleaned = cleanValueByType(nextLine.text, rule.type);
+          if (cleaned) {
+            return {
+              fieldId: rule.id,
+              key: rule.key,
+              label: rule.label,
+              type: rule.type,
+              value: cleaned,
+              source: "anchor-below",
+              matchedLine: `${line.text} → ${nextLine.text}`,
+              sourceLabel: anchor,
+              page: nextLine.page,
+              column: nextLine.column,
+              confidence: 72,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function tryHeuristicMatch(rule: FieldRule, lines: PdfLine[]): ExtractedFieldValue | null {
+  if (rule.type === "email") {
+    for (const line of lines) {
+      const m = line.text.match(EMAIL_REGEX);
+      if (m) {
+        return {
+          fieldId: rule.id,
+          key: rule.key,
+          label: rule.label,
+          type: rule.type,
+          value: m[1],
+          source: "heuristic",
+          matchedLine: line.text,
+          page: line.page,
+          column: line.column,
+          confidence: 65,
+        };
+      }
+    }
+  }
+
+  if (rule.type === "phone") {
+    for (const line of lines) {
+      const m = line.text.match(PHONE_REGEX);
+      if (m && m[1].replace(/\D/g, "").length >= 9 && !CNIC_REGEX.test(m[1])) {
+        return {
+          fieldId: rule.id,
+          key: rule.key,
+          label: rule.label,
+          type: rule.type,
+          value: m[1].trim(),
+          source: "heuristic",
+          matchedLine: line.text,
+          page: line.page,
+          column: line.column,
+          confidence: 58,
+        };
+      }
+    }
+  }
+
+  if (rule.type === "date" && rule.key.includes("date") && !rule.key.includes("due") && !rule.key.includes("expiry") && !rule.key.includes("birth")) {
+    for (const line of lines) {
+      const m = line.text.match(DATE_REGEX);
+      if (m) {
+        return {
+          fieldId: rule.id,
+          key: rule.key,
+          label: rule.label,
+          type: rule.type,
+          value: m[1],
+          source: "heuristic",
+          matchedLine: line.text,
+          page: line.page,
+          column: line.column,
+          confidence: 55,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+export function detectBestTemplate(
+  doc: ParsedPdfDocument,
+  templates: SheetTemplate[],
+  fallbackId: string
+): SheetTemplate {
+  const haystack = normalizeForMatching(doc.fullText);
+  let bestTemplate = templates.find((t) => t.id === fallbackId) || templates[0];
+  let bestScore = -1;
+
+  for (const tpl of templates) {
+    let score = 0;
+
+    if (tpl.id === "tpl-bilingual" && (doc.script === "bilingual" || doc.script === "urdu")) {
+      score += 4;
+    }
+
+    for (const kw of tpl.detectKeywords) {
+      const normKw = normalizeForMatching(kw);
+      if (normKw && haystack.includes(normKw)) {
+        score += 4;
+      }
+    }
+    for (const field of tpl.fields) {
+      for (const anchor of field.anchors) {
+        const normAnchor = normalizeForMatching(anchor);
+        if (normAnchor.length >= 4 && haystack.includes(normAnchor)) {
+          score += 1;
+          break;
+        }
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestTemplate = tpl;
+    }
+  }
+
+  return bestTemplate;
+}
+
+/**
+ * Main Offline Mini AI extraction pipeline:
+ * 1. Learned Memory (rules explicitly taught by user)
+ * 2. Spatial Table / Form Pair Matcher (2-col & 4-col grid aware, section & occurrence aware)
+ * 3. Custom Regex
+ * 4. Inline / RTL / Next-line Anchor
+ * 5. Safe Type Heuristic (only when form pair was not explicitly blank)
+ */
+export function extractFieldsFromDocument(
+  doc: ParsedPdfDocument,
+  template: SheetTemplate,
+  learnedRules: LearnedRule[] = []
+): ExtractionResult {
+  const fields: ExtractedFieldValue[] = [];
+  const rowValues: Record<string, string> = {};
+  const candidateLines = doc.segments.length > 0 ? doc.segments : doc.lines;
+  const tplLearned = learnedRules.filter((r) => r.templateId === template.id);
+
+  for (const rule of template.fields) {
+    // Tier 1: User-taught learned memory rule
+    const learnedRule = tplLearned.find((r) => r.fieldKey === rule.key);
+    if (learnedRule) {
+      const pairHit = matchLearnedRuleToPair(learnedRule, doc.pairs);
+      if (pairHit) {
+        const cleaned = pairHit.value ? cleanValueByType(pairHit.value, rule.type) : "";
+        fields.push({
+          fieldId: rule.id,
+          key: rule.key,
+          label: rule.label,
+          type: rule.type,
+          value: cleaned,
+          source: "learned",
+          matchedLine: `${pairHit.label}: ${pairHit.value || "(blank)"}`,
+          sourceLabel: pairHit.label,
+          section: pairHit.section,
+          occurrence: pairHit.occurrence,
+          page: pairHit.page,
+          normX: pairHit.normX,
+          normY: pairHit.normY,
+          confidence: 100,
+          originalValue: cleaned,
+          learnedRuleId: learnedRule.id,
+        });
+        rowValues[rule.key] = cleaned;
+        continue;
+      }
+    }
+
+    // Tier 2: Offline Mini AI Spatial Form/Table Pair Match
+    const smartHit = trySmartTableMatch(rule, doc.pairs);
+    if (smartHit) {
+      // If the exact form cell exists and is blank, trust it and leave empty instead of guessing wrongly!
+      if (smartHit.source === "smart-table" && smartHit.value) {
+        fields.push({ ...smartHit, originalValue: smartHit.value });
+        rowValues[rule.key] = smartHit.value;
+        continue;
+      }
+      if (smartHit.source === "missing" && smartHit.sourceLabel) {
+        fields.push({
+          ...smartHit,
+          value: rule.defaultValue || "",
+          originalValue: rule.defaultValue || "",
+        });
+        rowValues[rule.key] = rule.defaultValue || "";
+        continue;
+      }
+    }
+
+    // Tier 3–5: Regex -> Anchor -> Heuristic
+    const match =
+      tryRegexRule(rule, doc.fullText, candidateLines) ||
+      tryAnchorMatch(rule, candidateLines) ||
+      (candidateLines !== doc.lines ? tryAnchorMatch(rule, doc.lines) : null) ||
+      tryHeuristicMatch(rule, candidateLines);
+
+    if (match) {
+      fields.push({ ...match, originalValue: match.value });
+      rowValues[rule.key] = match.value;
+    } else {
+      const fallback = rule.defaultValue || "";
+      fields.push({
+        fieldId: rule.id,
+        key: rule.key,
+        label: rule.label,
+        type: rule.type,
+        value: fallback,
+        source: "missing",
+        confidence: 0,
+        originalValue: fallback,
+      });
+      rowValues[rule.key] = fallback;
+    }
+  }
+
+  return {
+    templateId: template.id,
+    templateName: template.name,
+    fileName: doc.fileName,
+    extractedAt: doc.extractedAt,
+    fields,
+    rowValues,
+    rawText: doc.fullText,
+    pageCount: doc.pageCount,
+    hasTextLayer: doc.hasTextLayer,
+    script: doc.script,
+    hasSideBySideColumns: doc.hasSideBySideColumns,
+    hasLegacyEncodedUrdu: doc.hasLegacyEncodedUrdu,
+  };
+}
+
+/**
+ * Finds an existing row in the Master Sheet representing the same record
+ * (matching on primary keys like Account Number, IBAN, CNIC, CIF No, Invoice #).
+ */
+export function findMatchingMasterRow(
+  extractedValues: Record<string, string>,
+  template: SheetTemplate,
+  allRows: MasterRow[]
+): { row: MasterRow; matchedBy: string } | null {
+  const candidateRows = allRows.filter((r) => r.templateId === template.id);
+  if (candidateRows.length === 0) return null;
+
+  const keysToCheck =
+    template.primaryKeys && template.primaryKeys.length > 0
+      ? template.primaryKeys
+      : template.fields.filter((f) => f.required).slice(0, 2).map((f) => f.key);
+
+  for (const key of keysToCheck) {
+    const incoming = (extractedValues[key] ?? "").trim().toLowerCase();
+    if (!incoming || incoming.length < 3) continue;
+
+    const match = candidateRows.find(
+      (r) => (r.values[key] ?? "").trim().toLowerCase() === incoming
+    );
+    if (match) {
+      const fieldLabel = template.fields.find((f) => f.key === key)?.label || key;
+      return { row: match, matchedBy: fieldLabel };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Builds field-by-field comparison between incoming PDF values and an existing Master Sheet row.
+ */
+export function computeRowDiff(
+  extractedValues: Record<string, string>,
+  existingRow: MasterRow,
+  template: SheetTemplate
+): RowFieldDiff[] {
+  return template.fields.map((field) => {
+    const existingValue = (existingRow.values[field.key] ?? "").trim();
+    const incomingValue = (extractedValues[field.key] ?? "").trim();
+
+    if (existingValue === incomingValue) {
+      return { key: field.key, label: field.label, existingValue, incomingValue, status: "same" };
+    }
+    if (!existingValue && incomingValue) {
+      return { key: field.key, label: field.label, existingValue, incomingValue, status: "new" };
+    }
+    if (existingValue && !incomingValue) {
+      return { key: field.key, label: field.label, existingValue, incomingValue, status: "blank-incoming" };
+    }
+    return { key: field.key, label: field.label, existingValue, incomingValue, status: "changed" };
+  });
+}

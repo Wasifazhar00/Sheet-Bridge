@@ -1,0 +1,24 @@
+import { createRoot } from "react-dom/client";
+import { registerSW } from "virtual:pwa-register";
+import App from "./App.tsx";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import "./index.css";
+
+// Register service worker for web PWA offline caching only (Electron serves bundled local files directly)
+const isDesktopShell =
+  typeof window !== "undefined" &&
+  Boolean((window as unknown as { sheetBridgeDesktop?: { isElectron?: boolean } }).sheetBridgeDesktop?.isElectron);
+
+if (
+  typeof window !== "undefined" &&
+  !isDesktopShell &&
+  (window.location.protocol === "https:" || window.location.protocol === "http:")
+) {
+  registerSW({ immediate: true });
+}
+
+createRoot(document.getElementById("root")!).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>
+);

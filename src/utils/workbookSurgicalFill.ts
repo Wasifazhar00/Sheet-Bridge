@@ -1,0 +1,530 @@
+import JSZip from "jszip";
+import type { AnalyzedSheetInfo, ProgressCallback, WorkbookProfile } from "../types";
+import { columnIndexToLetter } from "./excelEngine";
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function colLettersToIndex(letters: string): number {
+  let idx = 0;
+  for (let i = 0; i < letters.length; i++) {
+    idx = idx * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return idx - 1;
+}
+
+function parseCellRef(ref: string): { col: number; row: number } {
+  const m = ref.match(/^([A-Z]+)(\d+)$/i);
+  if (!m) return { col: 0, row: 1 };
+  return { col: colLettersToIndex(m[1].toUpperCase()), row: parseInt(m[2], 10) };
+}
+
+/**
+ * Checks whether a value is safe to write as a numeric Excel cell (<v>)
+ * while keeping banking IDs, phone numbers, CNICs, IBANs, and leading-zero codes as text!
+ */
+function shouldWriteAsNumber(value: string): boolean {
+  if (!value) return false;
+  if (/^0\d+/.test(value)) return false; // Preserve leading zeros (e.g. 03294766024, 0045201)
+  if (!/^-?\d+(?:\.\d+)?$/.test(value)) return false;
+  const digitsOnly = value.replace(/[^0-9]/g, "");
+  if (digitsOnly.length > 12) return false; // Never lose precision on account/ID numbers
+  const num = Number(value);
+  return Number.isFinite(num);
+}
+
+function buildCellXml(cellRef: string, value: string, styleAttr: string | null): string {
+  const sPart = styleAttr ? ` s="${styleAttr}"` : "";
+  if (value === "") {
+    return `<c r="${cellRef}"${sPart}/>`;
+  }
+  if (shouldWriteAsNumber(value)) {
+    return `<c r="${cellRef}"${sPart}><v>${value}</v></c>`;
+  }
+  const preserveSpace = /^\s|\s$|\n/.test(value) ? ' xml:space="preserve"' : "";
+  return `<c r="${cellRef}"${sPart} t="inlineStr"><is><t${preserveSpace}>${escapeXml(value)}</t></is></c>`;
+}
+
+/**
+ * Reads an existing cell tag (if present) inside a row XML snippet, returning its style index & whether it's a formula.
+ */
+function findCellInRowXml(
+  rowInnerXml: string,
+  cellRef: string
+): { fullMatch: string; start: number; end: number; style: string | null; isFormula: boolean } | null {
+  const re = new RegExp(`<c\\b[^>]*\\br="${cellRef}"[^>]*(?:/>|>[\\s\\S]*?</c>)`, "i");
+  const match = re.exec(rowInnerXml);
+  if (!match) return null;
+  const full = match[0];
+  const openEnd = full.indexOf(">");
+  const openTag = openEnd >= 0 ? full.slice(0, openEnd + 1) : full;
+  const sMatch = openTag.match(/\bs="([^"]*)"/i);
+  const isFormula = /<f\b/i.test(full);
+  return {
+    fullMatch: full,
+    start: match.index,
+    end: match.index + full.length,
+    style: sMatch ? sMatch[1] : null,
+    isFormula,
+  };
+}
+
+/**
+ * Finds the style attribute (s="...") for a given column on a reference row XML (for inheriting row formatting when appending).
+ */
+function getStyleFromRow(sheetXml: string, rowNum: number, colIndex: number): string | null {
+  const rowRe = new RegExp(`<row\\b[^>]*\\br="${rowNum}"[^>]*>([\\s\\S]*?)</row>`, "i");
+  const rowMatch = sheetXml.match(rowRe);
+  if (!rowMatch) return null;
+  const ref = `${columnIndexToLetter(colIndex)}${rowNum}`;
+  const cell = findCellInRowXml(rowMatch[1], ref);
+  return cell?.style ?? null;
+}
+
+/**
+ * Finds the last row number containing non-empty content in the target sheet XML.
+ */
+function findLastDataRow(sheetXml: string, headerRow: number, allowedCols?: Set<number>): number {
+  const rowRe = /<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/gi;
+  let lastData = headerRow;
+  let m: RegExpExecArray | null;
+  while ((m = rowRe.exec(sheetXml)) !== null) {
+    const rNum = parseInt(m[1], 10);
+    if (rNum <= headerRow) continue;
+    const inner = m[2];
+    const cellRe = /<c\b([^>]*)>([\s\S]*?)<\/c>/gi;
+    let cm: RegExpExecArray | null;
+    let hasValue = false;
+    while ((cm = cellRe.exec(inner)) !== null) {
+      const attrs = cm[1];
+      const body = cm[2];
+      const rMatch = attrs.match(/\br="([A-Z]+)\d+"/i);
+      if (!rMatch) continue;
+      const cIdx = colLettersToIndex(rMatch[1].toUpperCase());
+      if (allowedCols && allowedCols.size > 0 && !allowedCols.has(cIdx)) continue;
+      if (/<f\b/i.test(body)) continue; // Ignore formula-only template rows
+      const vMatch = body.match(/<v>([\s\S]*?)<\/v>/i);
+      const tMatch = body.match(/<t[^>]*>([\s\S]*?)<\/t>/i);
+      const txt = ((vMatch?.[1] ?? "") + (tMatch?.[1] ?? "")).trim();
+      if (txt !== "") {
+        hasValue = true;
+        break;
+      }
+    }
+    if (hasValue && rNum > lastData) {
+      lastData = rNum;
+    }
+  }
+  return lastData;
+}
+
+/**
+ * Inserts or updates a single cell inside a worksheet's <sheetData> XML while keeping
+ * ascending row/cell order and preserving every attribute, border, style, width, and formula.
+ */
+function setCellInSheetXml(
+  sheetXml: string,
+  cellRef: string,
+  value: string,
+  preferredStyle: string | null,
+  skipIfFormula = true
+): { xml: string; written: boolean } {
+  const { col, row } = parseCellRef(cellRef);
+  const rowRe = new RegExp(`(<row\\b[^>]*\\br="${row}"[^>]*)(?:/>|>([\\s\\S]*?)</row>)`, "i");
+  const rowMatch = rowRe.exec(sheetXml);
+
+  if (rowMatch) {
+    const isSelfClosing = rowMatch[0].endsWith("/>");
+    const openAttrs = rowMatch[1];
+    const inner = isSelfClosing ? "" : rowMatch[2] || "";
+
+    const existing = findCellInRowXml(inner, cellRef);
+    if (existing) {
+      if (skipIfFormula && existing.isFormula) {
+        return { xml: sheetXml, written: false };
+      }
+      const nextCell = buildCellXml(cellRef, value, existing.style ?? preferredStyle);
+      const nextInner = inner.slice(0, existing.start) + nextCell + inner.slice(existing.end);
+      const nextRow = `${openAttrs}>${nextInner}</row>`;
+      return {
+        xml: sheetXml.slice(0, rowMatch.index) + nextRow + sheetXml.slice(rowMatch.index + rowMatch[0].length),
+        written: true,
+      };
+    }
+
+    // Insert cell in ascending column order inside this existing row
+    const newCell = buildCellXml(cellRef, value, preferredStyle);
+    const cellScanRe = /<c\b[^>]*\br="([A-Z]+)\d+"[^>]*(?:\/>|>[\s\S]*?<\/c>)/gi;
+    let insertAt = inner.length;
+    let cm: RegExpExecArray | null;
+    while ((cm = cellScanRe.exec(inner)) !== null) {
+      const existingCol = colLettersToIndex(cm[1].toUpperCase());
+      if (existingCol > col) {
+        insertAt = cm.index;
+        break;
+      }
+    }
+    const nextInner = inner.slice(0, insertAt) + newCell + inner.slice(insertAt);
+    const nextRow = `${openAttrs}>${nextInner}</row>`;
+    return {
+      xml: sheetXml.slice(0, rowMatch.index) + nextRow + sheetXml.slice(rowMatch.index + rowMatch[0].length),
+      written: true,
+    };
+  }
+
+  // Create a new <row r="row"> inserted in ascending row order inside <sheetData>
+  const sheetDataRe = /(<sheetData\b[^>]*>)([\s\S]*?)(<\/sheetData>)/i;
+  const selfClosingSd = /<sheetData\b[^>]*\/>/i;
+  const newRowXml = `<row r="${row}">${buildCellXml(cellRef, value, preferredStyle)}</row>`;
+
+  const sdMatch = sheetDataRe.exec(sheetXml);
+  if (sdMatch) {
+    const innerSd = sdMatch[2];
+    const rowScanRe = /<row\b[^>]*\br="(\d+)"[^>]*(?:\/>|>[\s\S]*?<\/row>)/gi;
+    let insertAt = innerSd.length;
+    let rm: RegExpExecArray | null;
+    while ((rm = rowScanRe.exec(innerSd)) !== null) {
+      if (parseInt(rm[1], 10) > row) {
+        insertAt = rm.index;
+        break;
+      }
+    }
+    const nextInnerSd = innerSd.slice(0, insertAt) + newRowXml + innerSd.slice(insertAt);
+    return {
+      xml:
+        sheetXml.slice(0, sdMatch.index) +
+        sdMatch[1] +
+        nextInnerSd +
+        sdMatch[3] +
+        sheetXml.slice(sdMatch.index + sdMatch[0].length),
+      written: true,
+    };
+  }
+
+  const emptySdMatch = selfClosingSd.exec(sheetXml);
+  if (emptySdMatch) {
+    return {
+      xml:
+        sheetXml.slice(0, emptySdMatch.index) +
+        `<sheetData>${newRowXml}</sheetData>` +
+        sheetXml.slice(emptySdMatch.index + emptySdMatch[0].length),
+      written: true,
+    };
+  }
+
+  return { xml: sheetXml, written: false };
+}
+
+/**
+ * Expands the worksheet's <dimension ref="A1:Z10"/> tag if newly written row/column exceeds it.
+ */
+function expandWorksheetDimension(sheetXml: string, maxCol: number, maxRow: number): string {
+  const dimRe = /<dimension\b[^>]*\bref="([A-Z]+\d+):([A-Z]+\d+)"[^>]*\/>/i;
+  const m = dimRe.exec(sheetXml);
+  if (!m) return sheetXml;
+  const endPos = parseCellRef(m[2]);
+  const nextCol = Math.max(endPos.col, maxCol);
+  const nextRow = Math.max(endPos.row, maxRow);
+  const nextRef = `${m[1]}:${columnIndexToLetter(nextCol)}${nextRow}`;
+  return sheetXml.replace(dimRe, (full) => full.replace(m[2], nextRef.split(":")[1]));
+}
+
+/**
+ * Ensures Excel recalculates all formulas across untouched linked form sheets on open.
+ */
+function enableFullCalcOnLoad(workbookXml: string): string {
+  if (/<calcPr\b[^>]*\bfullCalcOnLoad=/i.test(workbookXml)) {
+    return workbookXml.replace(/fullCalcOnLoad="[^"]*"/i, 'fullCalcOnLoad="1"');
+  }
+  if (/<calcPr\b[^>]*\/?>/i.test(workbookXml)) {
+    return workbookXml.replace(/<calcPr\b([^>]*?)(\/?)>/i, '<calcPr$1 fullCalcOnLoad="1"$2>');
+  }
+  return workbookXml.replace(/<\/workbook>/i, '<calcPr fullCalcOnLoad="1"/></workbook>');
+}
+
+/**
+ * Builds a fast lookup of sharedStrings so we can match existing row values when updating.
+ */
+async function readSharedStrings(zip: JSZip): Promise<string[]> {
+  const sstXml = await zip.file("xl/sharedStrings.xml")?.async("string");
+  if (!sstXml) return [];
+  const items: string[] = [];
+  const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = siRe.exec(sstXml)) !== null) {
+    const tParts = m[1].match(/<t[^>]*>([\s\S]*?)<\/t>/gi) ?? [];
+    const text = tParts
+      .map((tp) => tp.replace(/<\/?t[^>]*>/gi, ""))
+      .join("")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'");
+    items.push(text);
+  }
+  return items;
+}
+
+function getPlainCellValue(cellXml: string, sharedStrings: string[]): string {
+  const isShared = /\bt="s"/i.test(cellXml);
+  if (isShared) {
+    const vMatch = cellXml.match(/<v>(\d+)<\/v>/i);
+    if (vMatch) return (sharedStrings[parseInt(vMatch[1], 10)] ?? "").trim();
+  }
+  const tMatch = cellXml.match(/<t[^>]*>([\s\S]*?)<\/t>/i);
+  if (tMatch) {
+    return tMatch[1]
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .trim();
+  }
+  const vMatch = cellXml.match(/<v>([\s\S]*?)<\/v>/i);
+  return vMatch ? vMatch[1].trim() : "";
+}
+
+function findMatchingRowByColumnValue(
+  sheetXml: string,
+  headerRow: number,
+  colIndex: number,
+  needleValue: string,
+  sharedStrings: string[]
+): number | null {
+  const needle = needleValue.trim().toLowerCase();
+  if (!needle || needle.length < 3) return null;
+  const colLetter = columnIndexToLetter(colIndex);
+  const rowRe = /<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = rowRe.exec(sheetXml)) !== null) {
+    const rNum = parseInt(m[1], 10);
+    if (rNum <= headerRow) continue;
+    const cell = findCellInRowXml(m[2], `${colLetter}${rNum}`);
+    if (!cell || cell.isFormula) continue;
+    const val = getPlainCellValue(cell.fullMatch, sharedStrings).toLowerCase();
+    if (val === needle) return rNum;
+  }
+  return null;
+}
+
+export interface SurgicalFillOptions {
+  profile: WorkbookProfile;
+  sourceBuffer: ArrayBuffer;
+  extractedValues: Record<string, string>;
+  /** Subset of field keys the user checked to include. If omitted, includes all mapped keys. */
+  selectedFieldKeys?: Set<string>;
+  /** "auto" updates existing matching row if found, otherwise appends a new row. */
+  mode: "auto" | "append" | "update";
+  /** Optional explicit row number to overwrite on update. */
+  targetRowOverride?: number;
+}
+
+export interface SurgicalFillResult {
+  buffer: ArrayBuffer;
+  fileName: string;
+  sheetName: string;
+  mode: "append" | "update";
+  rowNumber: number;
+  updatedCells: number;
+  formCellsUpdated: number;
+  untouchedSheets: string[];
+}
+
+/**
+ * Surgically fills the user's real banking Excel workbook (.xlsx) using JSZip:
+ * - Updates ONLY the Master Data Sheet XML (and optional non-formula Form Sheet slots if enabled)
+ * - Leaves EVERY OTHER sheet, formula, logo, drawing, border, column width, print area, and style byte-for-byte untouched!
+ * - Preserves cell formatting from the existing/previous row
+ * - Protects all formula cells from overwriting
+ * - Sets fullCalcOnLoad="1" so linked Form Sheets recalculate immediately when opened in Excel
+ */
+const yieldUi = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+export async function fillWorkbookSurgically(
+  opts: SurgicalFillOptions,
+  onProgress?: ProgressCallback
+): Promise<SurgicalFillResult> {
+  const { profile, sourceBuffer, extractedValues, selectedFieldKeys, mode, targetRowOverride } = opts;
+  onProgress?.({ percent: 8, detail: `Opening ${profile.fileName}...` });
+  await yieldUi();
+  const zip = await JSZip.loadAsync(sourceBuffer.slice(0));
+  const masterSheet: AnalyzedSheetInfo | undefined = profile.sheets.find(
+    (s) => s.name === profile.masterSheetName
+  );
+  if (!masterSheet) {
+    throw new Error(`Master sheet "${profile.masterSheetName}" was not found in the workbook.`);
+  }
+
+  onProgress?.({ percent: 18, detail: `Reading "${masterSheet.name}"...` });
+  let masterXml = await zip.file(masterSheet.xmlPath)?.async("string");
+  if (!masterXml) {
+    throw new Error(`Worksheet XML "${masterSheet.xmlPath}" is missing.`);
+  }
+
+  const sharedStrings = await readSharedStrings(zip);
+  const mappedCols = masterSheet.columns.filter((c) => {
+    if (!c.mappedFieldKey || c.isFormulaColumn) return false;
+    if (selectedFieldKeys && !selectedFieldKeys.has(c.mappedFieldKey)) return false;
+    return true;
+  });
+
+  // Determine target row (update existing vs append new)
+  let resolvedMode: "append" | "update" = "append";
+  let targetRow = 0;
+
+  if (targetRowOverride && targetRowOverride > profile.headerRow) {
+    targetRow = targetRowOverride;
+    resolvedMode = "update";
+  } else if (mode === "auto" || mode === "update") {
+    const keyCol = masterSheet.columns.find((c) => c.header === profile.matchKeyColumn);
+    if (keyCol && keyCol.mappedFieldKey) {
+      const needle = extractedValues[keyCol.mappedFieldKey] ?? "";
+      const matchedRow = findMatchingRowByColumnValue(
+        masterXml,
+        profile.headerRow,
+        keyCol.index,
+        needle,
+        sharedStrings
+      );
+      if (matchedRow) {
+        targetRow = matchedRow;
+        resolvedMode = "update";
+      }
+    }
+  }
+
+  if (targetRow === 0) {
+    const allMappedColIndices = new Set(masterSheet.columns.map((c) => c.index));
+    const lastData = findLastDataRow(masterXml, profile.headerRow, allMappedColIndices);
+    targetRow = lastData + 1;
+    resolvedMode = "append";
+  }
+
+  const styleSourceRow = Math.max(profile.headerRow + 1, targetRow - 1);
+  let updatedCells = 0;
+  let maxColWritten = 0;
+
+  const totalCols = Math.max(1, mappedCols.length);
+  for (let i = 0; i < mappedCols.length; i++) {
+    const col = mappedCols[i];
+    const incomingVal = (extractedValues[col.mappedFieldKey] ?? "").trim();
+    onProgress?.({
+      percent: 25 + Math.round(((i + 1) / totalCols) * 35),
+      detail: `Writing "${col.header}" (${i + 1}/${totalCols})`,
+      current: i + 1,
+      total: totalCols,
+    });
+    // On update mode, skip empty incoming values so we never wipe existing bank data accidentally
+    if (resolvedMode === "update" && incomingVal === "") continue;
+    // On append mode, skip empty values to keep sheet lightweight
+    if (resolvedMode === "append" && incomingVal === "") continue;
+
+    const cellRef = `${col.letter}${targetRow}`;
+    const inheritedStyle =
+      resolvedMode === "append"
+        ? getStyleFromRow(masterXml, styleSourceRow, col.index)
+        : null;
+
+    const res = setCellInSheetXml(masterXml, cellRef, incomingVal, inheritedStyle, true);
+    if (res.written) {
+      masterXml = res.xml;
+      updatedCells += 1;
+      if (col.index > maxColWritten) maxColWritten = col.index;
+    }
+  }
+
+  if (updatedCells > 0) {
+    masterXml = expandWorksheetDimension(masterXml, maxColWritten, targetRow);
+    zip.file(masterSheet.xmlPath, masterXml);
+  }
+
+  // Optional direct Form Sheet slot fill (disabled by default so forms stay 100% untouched!)
+  let formCellsUpdated = 0;
+  const touchedPaths = new Set<string>([masterSheet.xmlPath]);
+
+  if (profile.updateFormDirectSlots) {
+    for (const sheet of profile.sheets) {
+      if (sheet.role !== "form" || sheet.name === masterSheet.name) continue;
+      const enabledSlots = sheet.formSlots.filter((sl) => {
+        if (!sl.enabled || sl.hasFormula || !sl.suggestedFieldKey) return false;
+        if (selectedFieldKeys && !selectedFieldKeys.has(sl.suggestedFieldKey)) return false;
+        return Boolean((extractedValues[sl.suggestedFieldKey] ?? "").trim());
+      });
+      if (enabledSlots.length === 0) continue;
+
+      let formXml = await zip.file(sheet.xmlPath)?.async("string");
+      if (!formXml) continue;
+
+      let sheetChanged = false;
+      for (const slot of enabledSlots) {
+        const val = (extractedValues[slot.suggestedFieldKey] ?? "").trim();
+        const res = setCellInSheetXml(formXml, slot.cellAddress, val, null, true);
+        if (res.written) {
+          formXml = res.xml;
+          formCellsUpdated += 1;
+          sheetChanged = true;
+        }
+      }
+
+      if (sheetChanged) {
+        zip.file(sheet.xmlPath, formXml);
+        touchedPaths.add(sheet.xmlPath);
+      }
+    }
+  }
+
+  // Ensure Excel recalculates all formulas on untouched linked form sheets on open
+  const wbXml = await zip.file("xl/workbook.xml")?.async("string");
+  if (wbXml) {
+    zip.file("xl/workbook.xml", enableFullCalcOnLoad(wbXml));
+  }
+
+  onProgress?.({ percent: 70, detail: "Preserving formulas & compressing workbook..." });
+  await yieldUi();
+
+  const outBuffer = await zip.generateAsync(
+    { type: "arraybuffer", compression: "DEFLATE" },
+    (meta) => {
+      onProgress?.({
+        percent: 72 + Math.round((meta.percent / 100) * 26),
+        detail: `Packaging ${profile.fileName}...`,
+      });
+    }
+  );
+  onProgress?.({ percent: 100, detail: `Saved ${profile.fileName}` });
+  const untouchedSheets = profile.sheets
+    .filter((s) => !touchedPaths.has(s.xmlPath))
+    .map((s) => s.name);
+
+  return {
+    buffer: outBuffer,
+    fileName: profile.fileName,
+    sheetName: masterSheet.name,
+    mode: resolvedMode,
+    rowNumber: targetRow,
+    updatedCells,
+    formCellsUpdated,
+    untouchedSheets,
+  };
+}
+
+export function downloadExcelBuffer(buffer: ArrayBuffer, fileName: string): void {
+  const safeName = fileName.toLowerCase().endsWith(".xlsx") ? fileName : `${fileName}.xlsx`;
+  const blob = new Blob([buffer], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = safeName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
