@@ -12,6 +12,7 @@ const isDesktopShell =
 if (
   typeof window !== "undefined" &&
   !isDesktopShell &&
+  import.meta.env.PROD &&
   (window.location.protocol === "https:" || window.location.protocol === "http:")
 ) {
   registerSW({ immediate: true });

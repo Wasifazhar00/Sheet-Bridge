@@ -537,7 +537,8 @@ export default function App() {
       percent: 8,
     });
     try {
-      const resp = await fetch(`${import.meta.env.BASE_URL}${SAMPLE_NBP_URL}`);
+      const base = (typeof import.meta !== "undefined" && import.meta.env?.BASE_URL) || "/";
+      const resp = await fetch(`${base}${SAMPLE_NBP_URL}`);
       if (!resp.ok) throw new Error("Sample NBP form PDF could not be loaded.");
       const blob = await resp.blob();
       const file = new File([blob], "AccountOpeningForm_-_4520105044.pdf", {
@@ -1964,7 +1965,7 @@ export default function App() {
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
           >
             <img
-              src={`${import.meta.env.BASE_URL}icon.svg`}
+              src={`${(typeof import.meta !== "undefined" && import.meta.env?.BASE_URL) || "/"}icon.svg`}
               alt=""
               className="w-6 h-6 rounded"
               referrerPolicy="no-referrer"

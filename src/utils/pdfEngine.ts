@@ -6,7 +6,7 @@ import { recognizeCanvasOfflineOcr } from "./ocrEngine";
 import { detectScript, hasLatin, hasUrdu, isCorruptedGlyphNoise, normalizeUrduText, stripCorruptedGlyphs } from "./urduText";
 
 // Use Vite BASE_URL so both web PWA ("/pdf.worker.min.mjs") and Electron file:// ("./pdf.worker.min.mjs") work offline
-const baseUrl = import.meta.env.BASE_URL || "/";
+const baseUrl = (typeof import.meta !== "undefined" && import.meta.env?.BASE_URL) || "/";
 pdfjsLib.GlobalWorkerOptions.workerSrc = `${baseUrl}pdf.worker.min.mjs`;
 
 interface RawTextItem {

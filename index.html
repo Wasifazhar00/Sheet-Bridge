@@ -3,6 +3,37 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      (function () {
+        // Ignore Vite HMR WebSocket errors in AI Studio iframe per platform constraints
+        var origError = console.error;
+        console.error = function () {
+          var msg = Array.prototype.slice.call(arguments).map(function (a) {
+            return a instanceof Error ? a.message : String(a);
+          }).join(" ");
+          if (
+            msg.indexOf("WebSocket closed without opened") !== -1 ||
+            (msg.indexOf("WebSocket") !== -1 && (msg.indexOf("[vite]") !== -1 || msg.indexOf("connection") !== -1))
+          ) {
+            return;
+          }
+          return origError.apply(this, arguments);
+        };
+        window.addEventListener(
+          "error",
+          function (e) {
+            if (
+              (e && e.message && e.message.indexOf("WebSocket") !== -1) ||
+              (e && e.error && e.error.message && e.error.message.indexOf("WebSocket") !== -1)
+            ) {
+              if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+              if (e.preventDefault) e.preventDefault();
+            }
+          },
+          true
+        );
+      })();
+    </script>
     <title>SheetBridge — Flat PDF to Excel Master Sheets</title>
     <meta name="description" content="Offline-first portable PDF text extractor that maps fields from flat PDFs straight into Excel master sheets, with optional online search lookup." />
     <meta property="og:title" content="SheetBridge — Flat PDF to Excel Master Sheets" />

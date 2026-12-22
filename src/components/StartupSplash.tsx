@@ -23,7 +23,7 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ visible, percent, 
       <div className="w-full max-w-[360px] mx-4 bg-white border border-[#E2E6EC] rounded-lg px-8 py-8 shadow-[0_12px_36px_-18px_rgba(15,23,42,0.2)]">
         <div className="flex items-center gap-3">
           <img
-            src={`${import.meta.env.BASE_URL}icon.svg`}
+            src={`${(typeof import.meta !== "undefined" && import.meta.env?.BASE_URL) || "/"}icon.svg`}
             alt=""
             className="w-9 h-9 rounded-md shrink-0"
             referrerPolicy="no-referrer"
