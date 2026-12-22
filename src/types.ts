@@ -49,6 +49,10 @@ export interface FieldRule {
   sectionHint?: string;
   /** Optional 1-based occurrence index when a label repeats (e.g. 1 = Present City, 2 = Permanent City) */
   occurrenceHint?: number;
+  /** True when synthesized automatically from an active Excel workbook column */
+  isExcelDynamic?: boolean;
+  /** Linked Excel header name when synthesized or matched to active sheet */
+  excelHeader?: string;
 }
 
 export interface SheetTemplate {
@@ -99,6 +103,9 @@ export interface FormKeyValuePair {
   /** Normalized 0..1 coordinates for layout-based learned matching */
   normX: number;
   normY: number;
+  normW?: number;
+  normH?: number;
+  ocrConfidence?: number;
 }
 
 export interface ParsedPdfDocument {
@@ -112,6 +119,9 @@ export interface ParsedPdfDocument {
   pairs: FormKeyValuePair[];
   fullText: string;
   hasTextLayer: boolean;
+  ocrUsed?: boolean;
+  ocrConfidence?: number;
+  pageDimensions?: Record<number, { width: number; height: number }>;
   script: DocumentScript;
   hasSideBySideColumns: boolean;
   /** True when the PDF contains legacy non-Unicode glyph subtitles (e.g. bank Urdu fonts) */
@@ -133,6 +143,18 @@ export type MatchSource =
   | "manual"
   | "missing";
 
+export interface AiFieldSuggestion {
+  suggestedValue: string;
+  reason: string;
+  kind: "ocr-repair" | "format" | "context-rescue" | "consistency";
+  sourceLabel?: string;
+  page?: number;
+  normX?: number;
+  normY?: number;
+  normW?: number;
+  normH?: number;
+}
+
 export interface ExtractedFieldValue {
   fieldId: string;
   key: string;
@@ -148,7 +170,14 @@ export interface ExtractedFieldValue {
   column?: ColumnSide;
   normX?: number;
   normY?: number;
+  normW?: number;
+  normH?: number;
   confidence?: number;
+  ocrConfidence?: number;
+  /** Human-readable offline AI explanation of why this PDF field was matched */
+  aiReason?: string;
+  /** Non-destructive inline preview suggestion awaiting 1-click apply */
+  aiSuggestion?: AiFieldSuggestion;
   /** Tracks original extracted value so UI can offer "Remember this fix" when edited */
   originalValue?: string;
   learnedRuleId?: string;
@@ -164,6 +193,8 @@ export interface ExtractionResult {
   rawText: string;
   pageCount: number;
   hasTextLayer: boolean;
+  ocrUsed?: boolean;
+  ocrConfidence?: number;
   script: DocumentScript;
   hasSideBySideColumns: boolean;
   hasLegacyEncodedUrdu: boolean;
@@ -241,6 +272,8 @@ export interface PortableBackup {
   rawLogs: RawTextLogEntry[];
   learnedRules: LearnedRule[];
   activityLog?: ActivityLogEntry[];
+  customSynonyms?: CustomSynonymEntry[];
+  aiToolsConfig?: AiMiniToolsConfig;
   activeTemplateId: string;
 }
 
@@ -270,6 +303,47 @@ export interface FormSheetSlot {
   enabled: boolean;
 }
 
+export interface WorkbookBorderEdge {
+  style: string;
+  color?: string;
+}
+
+export interface WorkbookCellStyle {
+  fontName?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  color?: string;
+  fillColor?: string;
+  align?: "left" | "center" | "right";
+  verticalAlign?: "top" | "middle" | "bottom";
+  wrapText?: boolean;
+  borderTop?: WorkbookBorderEdge;
+  borderRight?: WorkbookBorderEdge;
+  borderBottom?: WorkbookBorderEdge;
+  borderLeft?: WorkbookBorderEdge;
+}
+
+export interface WorkbookEmbeddedImage {
+  id: string;
+  fromRow: number;
+  fromCol: number;
+  toRow?: number;
+  toCol?: number;
+  widthPx?: number;
+  heightPx?: number;
+  dataUrl: string;
+}
+
+export interface WorkbookSheetVisuals {
+  colWidthsChars: Record<number, number>;
+  rowHeightsPt: Record<number, number>;
+  cellStyleByAddr: Record<string, WorkbookCellStyle>;
+  images: WorkbookEmbeddedImage[];
+  defaultRowHeightPt?: number;
+  defaultColWidthChars?: number;
+}
+
 export interface AnalyzedSheetInfo {
   name: string;
   xmlPath: string;
@@ -283,6 +357,7 @@ export interface AnalyzedSheetInfo {
   formSlots: FormSheetSlot[];
   hasMergedCells: boolean;
   hasDrawings: boolean;
+  visuals?: WorkbookSheetVisuals;
 }
 
 export interface WorkbookFillLogEntry {
@@ -325,6 +400,8 @@ export interface BatchQueueItem {
   applicantRole: ApplicantRole;
   pageCount: number;
   hasTextLayer: boolean;
+  ocrUsed?: boolean;
+  ocrConfidence?: number;
   filledCount: number;
   totalFields: number;
   avgConfidence: number;
@@ -389,6 +466,36 @@ export interface AiAuditFinding {
 export interface AiAuditResult {
   verdict: string;
   findings: AiAuditFinding[];
+}
+
+export interface AutoLearnCandidate {
+  key: string;
+  templateId: string;
+  fieldKey: string;
+  fieldLabel: string;
+  sourceLabel: string;
+  section: string;
+  count: number;
+  lastValue: string;
+  promoted: boolean;
+}
+
+export interface CustomSynonymEntry {
+  id: string;
+  phrase: string;
+  targetKey: string;
+  targetLabel: string;
+  origin: "single-edit" | "reverse-value" | "excel-header" | "manual";
+  createdAt: string;
+  useCount: number;
+}
+
+export interface AiMiniToolsConfig {
+  autoMatchOnDrop: boolean;
+  autoLearnSingleEdit: boolean;
+  ocrDigitRepair: boolean;
+  valueContextRescue: boolean;
+  matchingMode: "strict" | "balanced" | "broad";
 }
 
 

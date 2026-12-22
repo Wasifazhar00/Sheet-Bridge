@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from "react";
 import { GraduationCap, Plus, RotateCcw, Trash2 } from "lucide-react";
 import type {
+  AiMiniToolsConfig,
+  CustomSynonymEntry,
   FieldRule,
   FieldType,
   LearnedRule,
@@ -22,6 +24,9 @@ interface FieldRulesViewProps {
   learnedRules: LearnedRule[];
   onDeleteLearnedRule: (id: string) => void;
   onClearLearnedRules: () => void;
+  customSynonyms?: CustomSynonymEntry[];
+  aiConfig?: AiMiniToolsConfig;
+  excelSyncedColCount?: number;
 }
 
 const FIELD_TYPES: { value: FieldType; label: string }[] = [
@@ -45,18 +50,27 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
   learnedRules,
   onDeleteLearnedRule,
   onClearLearnedRules,
+  customSynonyms = [],
+  aiConfig,
+  excelSyncedColCount = 0,
 }) => {
   const [tab, setTab] = useState<"rules" | "learned">("rules");
 
   const livePreview = useMemo(() => {
     if (!currentPdf) return null;
-    const res = extractFieldsFromDocument(currentPdf, activeTemplate, learnedRules);
+    const res = extractFieldsFromDocument(
+      currentPdf,
+      activeTemplate,
+      learnedRules,
+      customSynonyms,
+      aiConfig
+    );
     const map: Record<string, string> = {};
     for (const f of res.fields) {
       map[f.fieldId] = f.value;
     }
     return map;
-  }, [currentPdf, activeTemplate, learnedRules]);
+  }, [currentPdf, activeTemplate, learnedRules, customSynonyms, aiConfig]);
 
   const templateLearned = useMemo(
     () => learnedRules.filter((r) => r.templateId === activeTemplate.id),
@@ -310,7 +324,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
                   Column mapping rules
                 </h3>
                 <p className="text-xs text-[#64748B]">
-                  Order: Learned Memory → Offline Mini AI Table Matcher → Regex → Anchor Labels → Safe Heuristics.
+                  Order: Learned Memory → Offline Semantic AI ({customSynonyms.length} custom synonyms{excelSyncedColCount > 0 ? ` · ${excelSyncedColCount} live Excel columns synced` : ""}) → Regex → Anchor Labels.
                 </p>
               </div>
               <button

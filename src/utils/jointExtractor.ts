@@ -1,5 +1,7 @@
 import type {
+  AiMiniToolsConfig,
   ApplicantRole,
+  CustomSynonymEntry,
   ExtractionResult,
   FormKeyValuePair,
   LearnedRule,
@@ -8,6 +10,7 @@ import type {
   SheetTemplate,
 } from "../types";
 import { extractFieldsFromDocument } from "./extractor";
+import { DEFAULT_AI_TOOLS_CONFIG } from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
 
 export interface DetectedApplicantExtraction {
@@ -107,9 +110,17 @@ export function extractAllApplicantsFromDocument(
   doc: ParsedPdfDocument,
   template: SheetTemplate,
   learnedRules: LearnedRule[] = [],
-  defaultRole: ApplicantRole = "Primary Applicant"
+  defaultRole: ApplicantRole = "Primary Applicant",
+  customSynonyms: CustomSynonymEntry[] = [],
+  aiConfig: AiMiniToolsConfig = DEFAULT_AI_TOOLS_CONFIG
 ): DetectedApplicantExtraction[] {
-  const fullExtraction = extractFieldsFromDocument(doc, template, learnedRules);
+  const fullExtraction = extractFieldsFromDocument(
+    doc,
+    template,
+    learnedRules,
+    customSynonyms,
+    aiConfig
+  );
 
   // Strategy 1: Explicit role markers found in PDF section headers or standalone lines
   const lineRoleMarkers: { page: number; y: number; role: ApplicantRole }[] = [];
@@ -184,7 +195,13 @@ export function extractAllApplicantsFromDocument(
       if (pList.length < 2 && lList.length < 3) continue;
 
       const subDoc = buildSubDocument(doc, pList, lList, sList);
-      const ext = extractFieldsFromDocument(subDoc, template, learnedRules);
+      const ext = extractFieldsFromDocument(
+        subDoc,
+        template,
+        learnedRules,
+        customSynonyms,
+        aiConfig
+      );
 
       // Inherit shared account-level fields (Account #, IBAN, Branch, Opening Date, etc.) when missing on Joint blocks
       const mergedFields = ext.fields.map((f) => {
@@ -262,7 +279,13 @@ export function extractAllApplicantsFromDocument(
         const sList = doc.segments.filter((s) => s.page >= startPage && s.page <= endPage);
 
         const subDoc = buildSubDocument(doc, pList, lList, sList);
-        const ext = extractFieldsFromDocument(subDoc, template, learnedRules);
+        const ext = extractFieldsFromDocument(
+          subDoc,
+          template,
+          learnedRules,
+          customSynonyms,
+          aiConfig
+        );
 
         const mergedRowValues = { ...ext.rowValues };
         const mergedFields = ext.fields.map((f) => {

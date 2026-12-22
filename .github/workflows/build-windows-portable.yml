@@ -55,7 +55,10 @@ jobs:
           $required = @(
             "dist/index.html",
             "dist/pdf.worker.min.mjs",
-            "dist/pwa-512x512.png"
+            "dist/pwa-512x512.png",
+            "dist/ocr/worker.min.js",
+            "dist/ocr/lang/eng.traineddata.gz",
+            "dist/ocr/lang/urd.traineddata.gz"
           )
           foreach ($file in $required) {
             if (-not (Test-Path $file)) {

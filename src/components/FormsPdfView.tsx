@@ -20,9 +20,12 @@ import type {
   FormPrintConfig,
   MasterRow,
   WorkbookProfile,
+  WorkbookSheetVisuals,
 } from "../types";
 import {
+  borderEdgeToCss,
   buildPrintableDocumentHtml,
+  computeImageOffsetRect,
   exportSelectedPagesAsXlsx,
   getSuggestedPdfFilename,
   parsePageRange,
@@ -31,6 +34,7 @@ import {
   type PrintableApplicantRecord,
 } from "../utils/formPdfRenderer";
 import { loadWorkbookBuffer } from "../utils/workbookStorage";
+import { extractWorkbookVisuals } from "../utils/xlsxStyleReader";
 
 interface FormsPdfViewProps {
   profiles: WorkbookProfile[];
@@ -87,6 +91,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
 }) => {
   const uploadRef = useRef<HTMLInputElement>(null);
   const [workbookBuffer, setWorkbookBuffer] = useState<ArrayBuffer | null>(null);
+  const [visualsBySheet, setVisualsBySheet] = useState<Record<string, WorkbookSheetVisuals>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
@@ -150,10 +155,11 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     return list;
   }, [currentExtraction, currentPdfName, currentRole, batchItems, masterRows, activeTemplateId]);
 
-  // Load stored workbook buffer whenever active workbook changes
+  // Load stored workbook buffer + read-only OpenXML visual fidelity whenever active workbook changes
   useEffect(() => {
     let alive = true;
     setWorkbookBuffer(null);
+    setVisualsBySheet({});
     setLoadError(null);
     setStatusNotice(null);
     if (!activeProfile) return;
@@ -167,13 +173,24 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     setExpandedFieldSheet(null);
 
     loadWorkbookBuffer(activeProfile.id)
-      .then((buf) => {
+      .then(async (buf) => {
         if (!alive) return;
         if (!buf) {
           setLoadError("Stored workbook buffer not found. Please re-upload your .xlsx workbook.");
           return;
         }
         setWorkbookBuffer(buf);
+        try {
+          const sheetTargets = activeProfile.sheets
+            .filter((s) => Boolean(s.xmlPath))
+            .map((s) => ({ name: s.name, xmlPath: s.xmlPath }));
+          if (sheetTargets.length > 0) {
+            const visuals = await extractWorkbookVisuals(buf, sheetTargets);
+            if (alive) setVisualsBySheet(visuals);
+          }
+        } catch {
+          // Non-fatal: fallback gracefully to default styling
+        }
       })
       .catch((err) => {
         if (alive) {
@@ -215,11 +232,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         records: activeRecords,
         combineJointRecords,
         config,
+        visualsBySheet,
       });
     } catch {
       return [];
     }
-  }, [activeProfile, workbookBuffer, selectedSheets, activeRecords, combineJointRecords, config]);
+  }, [activeProfile, workbookBuffer, selectedSheets, activeRecords, combineJointRecords, config, visualsBySheet]);
 
   // Extract unique inspectable fields per sheet from the first rendered page of that sheet
   const sheetFieldsMap = useMemo(() => {
@@ -247,7 +265,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
 
   // Live filtered preview pages respecting one-click per-form, per-field Keep/Skip toggles
   const allPages = useMemo(() => {
-    if (Object.keys(excludedFieldsBySheet).length === 0) return rawPreviewPages;
+    const hasAnyExcluded = Object.values(excludedFieldsBySheet).some((s) => s.size > 0);
+    if (!hasAnyExcluded) return rawPreviewPages;
     if (!activeProfile || !workbookBuffer || selectedSheets.size === 0) return [];
     const orderedNames = activeProfile.sheets
       .map((s) => s.name)
@@ -261,11 +280,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         combineJointRecords,
         config,
         excludedFieldsBySheet,
+        visualsBySheet,
       });
     } catch {
       return rawPreviewPages;
     }
-  }, [rawPreviewPages, excludedFieldsBySheet, activeProfile, workbookBuffer, selectedSheets, activeRecords, combineJointRecords, config]);
+  }, [rawPreviewPages, excludedFieldsBySheet, activeProfile, workbookBuffer, selectedSheets, activeRecords, combineJointRecords, config, visualsBySheet]);
 
   const toggleSheetField = (sheetName: string, fieldId: string) => {
     setExcludedFieldsBySheet((prev) => {
@@ -972,44 +992,123 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                             </div>
                           )}
 
-                          <table
-                            className={`w-full border-collapse text-[10px] leading-snug ${
-                              config.fitToWidth ? "table-fixed" : "table-auto"
-                            }`}
-                          >
-                            <tbody>
-                              {page.rows.map((row, rIdx) => (
-                                <tr key={`${page.id}-r-${rIdx}`}>
-                                  {row.map((cell, cIdx) => (
-                                    <td
-                                      key={`${page.id}-c-${rIdx}-${cIdx}`}
-                                      colSpan={cell.colSpan}
-                                      rowSpan={cell.rowSpan}
-                                      dir={cell.isRtl ? "rtl" : "ltr"}
-                                      className={`px-2 py-1 align-middle break-words ${
-                                        config.showGridlines
-                                          ? "border border-[#CBD5E1]"
-                                          : "border border-[#E2E6EC]"
-                                      } ${
-                                        cell.isTitleRow
-                                          ? "bg-[#ECFDF3] text-[#14532D] font-bold text-[11px] py-2 border-b-[#106C43]"
-                                          : cell.isHeader
-                                          ? "bg-[#F1F5F9] text-[#0F172A] font-bold"
-                                          : cell.isLabel
-                                          ? "bg-[#F8FAFC] text-[#334155] font-semibold"
-                                          : cell.isFormulaResult
-                                          ? "text-[#0F172A] font-medium"
-                                          : "text-[#334155]"
-                                      }`}
-                                      style={{ textAlign: cell.align }}
+                          <div className="relative w-full">
+                            {(page.images || []).map((img) => {
+                              const rect = computeImageOffsetRect(img, page);
+                              return (
+                                <img
+                                  key={img.id}
+                                  src={img.dataUrl}
+                                  alt=""
+                                  className="pointer-events-none object-contain absolute z-[2]"
+                                  style={{
+                                    left: `${rect.leftPct.toFixed(2)}%`,
+                                    top: `${rect.topPx}px`,
+                                    width: `${rect.widthPx}px`,
+                                    height: `${rect.heightPx}px`,
+                                  }}
+                                />
+                              );
+                            })}
+
+                            <table
+                              className={`w-full border-collapse text-[10px] leading-snug ${
+                                config.fitToWidth ? "table-fixed" : "table-auto"
+                              }`}
+                            >
+                              <colgroup>
+                                {(() => {
+                                  const totalW = Math.max(
+                                    1,
+                                    page.colWidths.reduce((a, b) => a + b, 0)
+                                  );
+                                  return page.colWidths.map((w, idx) => (
+                                    <col
+                                      key={`${page.id}-col-${idx}`}
+                                      style={{
+                                        width: config.fitToWidth
+                                          ? `${((w / totalW) * 100).toFixed(2)}%`
+                                          : `${w}px`,
+                                      }}
+                                    />
+                                  ));
+                                })()}
+                              </colgroup>
+                              <tbody>
+                                {page.rows.map((row, rIdx) => {
+                                  const excelRowIdx = row[0]?.row;
+                                  const rowPt =
+                                    typeof excelRowIdx === "number"
+                                      ? page.rowHeightsPt?.[excelRowIdx]
+                                      : undefined;
+                                  return (
+                                    <tr
+                                      key={`${page.id}-r-${rIdx}`}
+                                      style={rowPt ? { height: `${rowPt}pt` } : undefined}
                                     >
-                                      {cell.text || "\u00A0"}
-                                    </td>
-                                  ))}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                                      {row.map((cell, cIdx) => {
+                                        const st = cell.style;
+                                        const fallbackBorder = config.showGridlines
+                                          ? "1px solid #cbd5e1"
+                                          : "1px solid transparent";
+                                        const hasCustomBorders = Boolean(
+                                          st?.borderTop ||
+                                            st?.borderRight ||
+                                            st?.borderBottom ||
+                                            st?.borderLeft
+                                        );
+
+                                        return (
+                                          <td
+                                            key={`${page.id}-c-${rIdx}-${cIdx}`}
+                                            colSpan={cell.colSpan}
+                                            rowSpan={cell.rowSpan}
+                                            dir={cell.isRtl ? "rtl" : "ltr"}
+                                            className={`px-1.5 py-1 align-middle break-words ${
+                                              cell.isTitleRow
+                                                ? "bg-[#ECFDF3] text-[#14532D] font-bold text-[11px] py-2"
+                                                : cell.isHeader
+                                                ? "bg-[#F1F5F9] text-[#0F172A] font-bold"
+                                                : cell.isLabel
+                                                ? "bg-[#F8FAFC] text-[#334155] font-semibold"
+                                                : cell.isFormulaResult
+                                                ? "text-[#0F172A] font-medium"
+                                                : "text-[#334155]"
+                                            }`}
+                                            style={{
+                                              textAlign: cell.align,
+                                              backgroundColor: st?.fillColor || undefined,
+                                              color: st?.color || undefined,
+                                              fontWeight: st?.bold || cell.isBold ? 700 : undefined,
+                                              fontStyle: st?.italic ? "italic" : undefined,
+                                              fontSize: st?.fontSize
+                                                ? `${Math.max(8, Math.min(18, st.fontSize))}pt`
+                                                : undefined,
+                                              verticalAlign: st?.verticalAlign || undefined,
+                                              borderTop: hasCustomBorders
+                                                ? borderEdgeToCss(st?.borderTop, fallbackBorder)
+                                                : fallbackBorder,
+                                              borderRight: hasCustomBorders
+                                                ? borderEdgeToCss(st?.borderRight, fallbackBorder)
+                                                : fallbackBorder,
+                                              borderBottom: hasCustomBorders
+                                                ? borderEdgeToCss(st?.borderBottom, fallbackBorder)
+                                                : fallbackBorder,
+                                              borderLeft: hasCustomBorders
+                                                ? borderEdgeToCss(st?.borderLeft, fallbackBorder)
+                                                : fallbackBorder,
+                                            }}
+                                          >
+                                            {cell.text || "\u00A0"}
+                                          </td>
+                                        );
+                                      })}
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
 
                           {config.showHeaderFooter && (
                             <div className="flex items-center justify-between text-[9px] text-[#64748B] border-t border-[#E2E6EC] mt-3 pt-1.5">

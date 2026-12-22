@@ -118,12 +118,18 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
   );
 
   const cleanPendingCount = useMemo(
-    () => batchItems.filter((b) => b.status === "pending" && b.errorCount === 0 && b.hasTextLayer).length,
+    () =>
+      batchItems.filter(
+        (b) => b.status === "pending" && b.errorCount === 0 && (b.hasTextLayer || b.ocrUsed)
+      ).length,
     [batchItems]
   );
 
   const issueCount = useMemo(
-    () => batchItems.filter((b) => !b.hasTextLayer || b.errorCount > 0 || b.warningCount > 0).length,
+    () =>
+      batchItems.filter(
+        (b) => !(b.hasTextLayer || b.ocrUsed) || b.errorCount > 0 || b.warningCount > 0
+      ).length,
     [batchItems]
   );
 
@@ -162,7 +168,13 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
       if (batchFilter === "pending" && item.status !== "pending") return false;
       if (batchFilter === "approved" && item.status !== "approved") return false;
       if (batchFilter === "transferred" && item.status !== "transferred") return false;
-      if (batchFilter === "issues" && item.hasTextLayer && item.errorCount === 0 && item.warningCount === 0 && !duplicateReasons.has(item.id)) {
+      if (
+        batchFilter === "issues" &&
+        (item.hasTextLayer || item.ocrUsed) &&
+        item.errorCount === 0 &&
+        item.warningCount === 0 &&
+        !duplicateReasons.has(item.id)
+      ) {
         return false;
       }
       if (!q) return true;
@@ -398,10 +410,13 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                         const dupReason = duplicateReasons.get(item.id);
                         return (
                           <tr key={item.id} className={dupReason ? "bg-[#FFFBEB]/60 hover:bg-[#FEF3C7]/40" : "hover:bg-[#FAFBFD]"}>
-                            <td className="py-2.5 px-4 font-medium text-[#0F172A] max-w-[200px]">
+                            <td className="py-2.5 px-4 font-medium text-[#0F172A] max-w-[210px]">
                               <p className="truncate">{item.fileName}</p>
-                              <p className="text-[11px] font-normal text-[#64748B]">
+                              <p className="text-[11px] font-normal text-[#64748B] tabular-nums">
                                 {item.templateName} · {item.filledCount}/{item.totalFields} fields
+                                {item.ocrUsed
+                                  ? ` · OCR${typeof item.ocrConfidence === "number" ? ` ${item.ocrConfidence}%` : ""}`
+                                  : ""}
                               </p>
                             </td>
                             <td className="py-2.5 px-3 whitespace-nowrap">
@@ -431,10 +446,10 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                             </td>
                             <td className="py-2.5 px-3 whitespace-nowrap">
                               <div className="space-y-0.5">
-                                {!item.hasTextLayer ? (
+                                {!(item.hasTextLayer || item.ocrUsed) ? (
                                   <span className="inline-flex items-center gap-1 text-[#991B1B] font-medium">
                                     <AlertTriangle className="w-3.5 h-3.5" />
-                                    Needs OCR
+                                    No readable text
                                   </span>
                                 ) : item.errorCount > 0 ? (
                                   <span className="text-[#991B1B] font-medium block">
@@ -482,7 +497,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                                     Review
                                   </button>
                                 )}
-                                {item.status === "pending" && item.hasTextLayer && (
+                                {item.status === "pending" && (item.hasTextLayer || item.ocrUsed) && (
                                   <button
                                     type="button"
                                     onClick={() => onApproveBatchItem(item.id)}

@@ -248,6 +248,18 @@ function enableFullCalcOnLoad(workbookXml: string): string {
   return workbookXml.replace(/<\/workbook>/i, '<calcPr fullCalcOnLoad="1"/></workbook>');
 }
 
+const XML_ENTITY_MAP: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&apos;": "'",
+};
+
+function decodeXmlEntities(text: string): string {
+  return text.replace(/&(amp|lt|gt|quot|apos);/g, (m) => XML_ENTITY_MAP[m] ?? m);
+}
+
 /**
  * Builds a fast lookup of sharedStrings so we can match existing row values when updating.
  */
@@ -259,14 +271,9 @@ async function readSharedStrings(zip: JSZip): Promise<string[]> {
   let m: RegExpExecArray | null;
   while ((m = siRe.exec(sstXml)) !== null) {
     const tParts = m[1].match(/<t[^>]*>([\s\S]*?)<\/t>/gi) ?? [];
-    const text = tParts
-      .map((tp) => tp.replace(/<\/?t[^>]*>/gi, ""))
-      .join("")
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/&apos;/g, "'");
+    const text = decodeXmlEntities(
+      tParts.map((tp) => tp.replace(/<\/?t[^>]*>/gi, "")).join("")
+    );
     items.push(text);
   }
   return items;
@@ -280,11 +287,7 @@ function getPlainCellValue(cellXml: string, sharedStrings: string[]): string {
   }
   const tMatch = cellXml.match(/<t[^>]*>([\s\S]*?)<\/t>/i);
   if (tMatch) {
-    return tMatch[1]
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .trim();
+    return decodeXmlEntities(tMatch[1]).trim();
   }
   const vMatch = cellXml.match(/<v>([\s\S]*?)<\/v>/i);
   return vMatch ? vMatch[1].trim() : "";

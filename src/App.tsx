@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FileSpreadsheet,
   FileText,
@@ -17,9 +17,12 @@ import { useOnlineStatus } from "./hooks/useOnlineStatus";
 import type {
   ActivityLogEntry,
   AiAuditResult,
+  AiMiniToolsConfig,
   ApplicantRole,
   AppView,
+  AutoLearnCandidate,
   BatchQueueItem,
+  CustomSynonymEntry,
   ExtractedFieldValue,
   ExtractionResult,
   LearnedRule,
@@ -31,12 +34,36 @@ import type {
   WorkbookProfile,
 } from "./types";
 import { appendActivity, loadActivityLog, saveActivityLog } from "./utils/activityLog";
-import { offlineAuditRecord, offlineSmartExtract, offlineSmartMapWorkbook } from "./utils/offlineAi";
+import { buildExcelAwareTemplate } from "./utils/excelRequirementSync";
+import {
+  enrichPreviewSuggestions,
+  offlineAuditRecord,
+  offlineSmartExtract,
+  offlineSmartMapWorkbook,
+  runValueContextRescue,
+} from "./utils/offlineAi";
+import {
+  initSemanticBrain,
+  loadAiMiniToolsConfig,
+  loadCustomSynonyms,
+  normalizeBasic,
+  saveAiMiniToolsConfig,
+  saveCustomSynonyms,
+  upsertCustomSynonym,
+} from "./utils/semanticBrain";
 import { computeAverageConfidence, normalizeBankingFieldValue, validateExtractedFields } from "./utils/validation";
 import { exportMasterWorkbook, importExistingMasterSheet } from "./utils/excelEngine";
 import { detectBestTemplate, extractFieldsFromDocument } from "./utils/extractor";
 import { extractAllApplicantsFromDocument } from "./utils/jointExtractor";
-import { loadLearnedRules, saveLearnedRules, upsertLearnedRule } from "./utils/learningEngine";
+import {
+  discoverSynonymFromPdfValue,
+  loadAutoLearnCandidates,
+  loadLearnedRules,
+  recordAutoLearnCorrection,
+  saveAutoLearnCandidates,
+  saveLearnedRules,
+  upsertLearnedRule,
+} from "./utils/learningEngine";
 import { createSampleFlatInvoicePdf, parseFlatPdf } from "./utils/pdfEngine";
 import { analyzeExcelWorkbook, reanalyzeWorkbookWithOptions } from "./utils/workbookAnalyzer";
 import { createSampleBankingWorkbook } from "./utils/workbookDemo";
@@ -119,6 +146,20 @@ export default function App() {
   const [rows, setRows] = useState<MasterRow[]>(() => loadRows());
   const [rawLogs, setRawLogs] = useState<RawTextLogEntry[]>(() => loadRawLogs());
   const [learnedRules, setLearnedRules] = useState<LearnedRule[]>(() => loadLearnedRules());
+  const [autoLearnCandidates, setAutoLearnCandidates] = useState<AutoLearnCandidate[]>(() =>
+    loadAutoLearnCandidates()
+  );
+  const [customSynonyms, setCustomSynonyms] = useState<CustomSynonymEntry[]>(() =>
+    loadCustomSynonyms()
+  );
+  const [aiConfig, setAiConfig] = useState<AiMiniToolsConfig>(() => loadAiMiniToolsConfig());
+  const [lastLearnedUndo, setLastLearnedUndo] = useState<{
+    previousCandidates: AutoLearnCandidate[];
+    previousRules: LearnedRule[];
+    previousSynonyms: CustomSynonymEntry[];
+    previousTemplates: SheetTemplate[];
+    description: string;
+  } | null>(null);
   const [autoDetectTemplate, setAutoDetectTemplate] = useState(true);
   const [autoAppendRows, setAutoAppendRows] = useState<boolean>(() => loadAutoAppend());
 
@@ -149,7 +190,7 @@ export default function App() {
   const [workbookError, setWorkbookError] = useState<string | null>(null);
   const [workbookNotice, setWorkbookNotice] = useState<string | null>(null);
 
-  // Opt-in human-like AI state (strictly button-triggered when online)
+  // Offline AI Mini Tools state (100% bundled, zero cloud calls)
   const [isAiReading, setIsAiReading] = useState(false);
   const [isAiAuditing, setIsAiAuditing] = useState(false);
   const [isAiMapping, setIsAiMapping] = useState(false);
@@ -166,11 +207,12 @@ export default function App() {
 
   useEffect(() => {
     let alive = true;
+    initSemanticBrain().catch(() => {});
     const t1 = window.setTimeout(() => {
       if (alive) setBootState({ visible: true, percent: 65, stage: "Preparing offline Excel workbook index..." });
     }, 60);
     const t2 = window.setTimeout(() => {
-      if (alive) setBootState({ visible: true, percent: 94, stage: "Initializing offline PDF & Mini AI engine..." });
+      if (alive) setBootState({ visible: true, percent: 94, stage: "Initializing offline Semantic AI pack..." });
     }, 130);
     const t3 = window.setTimeout(() => {
       if (alive) setBootState({ visible: false, percent: 100, stage: "Ready" });
@@ -187,6 +229,9 @@ export default function App() {
   useEffect(() => saveRows(rows), [rows]);
   useEffect(() => saveRawLogs(rawLogs), [rawLogs]);
   useEffect(() => saveLearnedRules(learnedRules), [learnedRules]);
+  useEffect(() => saveAutoLearnCandidates(autoLearnCandidates), [autoLearnCandidates]);
+  useEffect(() => saveCustomSynonyms(customSynonyms), [customSynonyms]);
+  useEffect(() => saveAiMiniToolsConfig(aiConfig), [aiConfig]);
   useEffect(() => saveActiveTemplateId(activeTemplateId), [activeTemplateId]);
   useEffect(() => saveAutoAppend(autoAppendRows), [autoAppendRows]);
   useEffect(() => saveWorkbookProfiles(workbookProfiles), [workbookProfiles]);
@@ -213,6 +258,15 @@ export default function App() {
     [templates, activeTemplateId]
   );
 
+  const excelSync = useMemo(
+    () => buildExcelAwareTemplate(activeTemplate, activeWorkbook, customSynonyms),
+    [activeTemplate, activeWorkbook, customSynonyms]
+  );
+
+  const effectiveTemplate = excelSync.effectiveTemplate;
+  const effectiveWorkbook = excelSync.syncedWorkbook || activeWorkbook;
+  const excelSyncedColCount = excelSync.dynamicFieldCount;
+
   const activeTemplateRows = useMemo(
     () => rows.filter((r) => r.templateId === activeTemplate.id),
     [rows, activeTemplate.id]
@@ -229,14 +283,25 @@ export default function App() {
       setAiAuditResult(null);
       const nextTpl = templates.find((t) => t.id === nextId);
       if (currentPdf && nextTpl) {
-        const nextExt = extractFieldsFromDocument(currentPdf, nextTpl, learnedRules);
+        const syncedNext = buildExcelAwareTemplate(
+          nextTpl,
+          activeWorkbook,
+          customSynonyms
+        ).effectiveTemplate;
+        const nextExt = extractFieldsFromDocument(
+          currentPdf,
+          syncedNext,
+          learnedRules,
+          customSynonyms,
+          aiConfig
+        );
         setCurrentExtraction(nextExt);
         setSelectedFieldKeys(
           new Set(nextExt.fields.filter((f) => f.value.trim() !== "").map((f) => f.key))
         );
       }
     },
-    [templates, currentPdf, learnedRules]
+    [templates, currentPdf, learnedRules, activeWorkbook, customSynonyms, aiConfig]
   );
 
   const processPdfFiles = useCallback(
@@ -296,21 +361,31 @@ export default function App() {
             current: fileIdx + 1,
             total: files.length,
           });
-          const matchedTpl = autoDetectTemplate
+          const baseMatchedTpl = autoDetectTemplate
             ? detectBestTemplate(parsed, templates, activeTemplateId)
             : activeTemplate;
+          const matchedTpl = buildExcelAwareTemplate(
+            baseMatchedTpl,
+            effectiveWorkbook,
+            customSynonyms
+          ).effectiveTemplate;
 
           const detectedHolders = extractAllApplicantsFromDocument(
             parsed,
             matchedTpl,
             learnedRules,
-            applicantRole
+            applicantRole,
+            customSynonyms,
+            aiConfig
           );
           const isMultiHolder = detectedHolders.length > 1;
 
+          const hasReadableContent =
+            parsed.hasTextLayer || (Boolean(parsed.ocrUsed) && parsed.lines.length > 0);
+
           for (const holder of detectedHolders) {
             const result = holder.extraction;
-            const issues = validateExtractedFields(result.fields, matchedTpl, parsed.hasTextLayer);
+            const issues = validateExtractedFields(result.fields, matchedTpl, hasReadableContent);
             const errorCount = issues.filter((i) => i.severity === "error").length;
             const warningCount = issues.filter((i) => i.severity === "warning").length;
             const avgConfidence = computeAverageConfidence(result.fields);
@@ -328,12 +403,14 @@ export default function App() {
               applicantRole: holder.role,
               pageCount: holder.pageNumbers.length || parsed.pageCount,
               hasTextLayer: parsed.hasTextLayer,
+              ocrUsed: parsed.ocrUsed,
+              ocrConfidence: parsed.ocrConfidence,
               filledCount,
               totalFields: result.fields.length,
               avgConfidence,
               errorCount,
               warningCount,
-              status: parsed.hasTextLayer ? "pending" : "needs-ocr",
+              status: hasReadableContent ? "pending" : "needs-ocr",
               addedAt: new Date().toISOString(),
               extractedValues: { ...result.rowValues },
               pdfDoc: parsed,
@@ -341,7 +418,7 @@ export default function App() {
             };
             newBatchEntries.push(batchItem);
 
-            if (autoAppendRows && parsed.hasTextLayer) {
+            if (autoAppendRows && hasReadableContent) {
               newRows.push({
                 id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
                 templateId: matchedTpl.id,
@@ -436,7 +513,18 @@ export default function App() {
         setIsProcessing(false);
       }
     },
-    [templates, activeTemplate, activeTemplateId, autoDetectTemplate, autoAppendRows, learnedRules, applicantRole]
+    [
+      templates,
+      activeTemplate,
+      activeTemplateId,
+      autoDetectTemplate,
+      autoAppendRows,
+      learnedRules,
+      applicantRole,
+      effectiveWorkbook,
+      customSynonyms,
+      aiConfig,
+    ]
   );
 
   const handleLoadSampleNbpForm = useCallback(async () => {
@@ -468,6 +556,61 @@ export default function App() {
     processPdfFiles([sampleFile]);
   }, [processPdfFiles]);
 
+  const promoteAnchorIntoTemplate = useCallback(
+    (templateId: string, fieldKey: string, anchor: string) => {
+      const clean = anchor.replace(/\s+/g, " ").trim();
+      if (!clean || clean.length < 2) return;
+      setTemplates((prev) =>
+        prev.map((tpl) => {
+          if (tpl.id !== templateId) return tpl;
+          return {
+            ...tpl,
+            fields: tpl.fields.map((f) => {
+              if (f.key !== fieldKey) return f;
+              if (f.anchors.some((a) => a.toLowerCase() === clean.toLowerCase())) return f;
+              return { ...f, anchors: [...f.anchors, clean] };
+            }),
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const syncActiveBatchItem = useCallback(
+    (nextExtraction: ExtractionResult) => {
+      if (!currentBatchItemId || !currentPdf) return;
+      const hasReadable =
+        currentPdf.hasTextLayer || (Boolean(currentPdf.ocrUsed) && currentPdf.lines.length > 0);
+      const issues = validateExtractedFields(
+        nextExtraction.fields,
+        effectiveTemplate,
+        hasReadable
+      );
+      const filledCount = nextExtraction.fields.filter((f) => f.value.trim() !== "").length;
+      const avgConfidence = computeAverageConfidence(nextExtraction.fields);
+      const errorCount = issues.filter((i) => i.severity === "error").length;
+      const warningCount = issues.filter((i) => i.severity === "warning").length;
+
+      setBatchItems((prev) =>
+        prev.map((item) =>
+          item.id === currentBatchItemId
+            ? {
+                ...item,
+                filledCount,
+                avgConfidence,
+                errorCount,
+                warningCount,
+                extractedValues: { ...nextExtraction.rowValues },
+                extraction: nextExtraction,
+              }
+            : item
+        )
+      );
+    },
+    [currentBatchItemId, currentPdf, effectiveTemplate]
+  );
+
   const handleUpdateFieldValue = (
     fieldKey: string,
     value: string,
@@ -478,30 +621,163 @@ export default function App() {
       page?: number;
       normX?: number;
       normY?: number;
+      normW?: number;
+      normH?: number;
       matchedLine?: string;
     }
   ) => {
     if (!currentExtraction) return;
-    setCurrentExtraction({
+    const nextRowValues = { ...currentExtraction.rowValues, [fieldKey]: value };
+    const nextFields = currentExtraction.fields.map((f) =>
+      f.key === fieldKey
+        ? {
+            ...f,
+            value,
+            source: value.trim() ? ("manual" as const) : ("missing" as const),
+            aiReason: value.trim()
+              ? meta?.sourceLabel
+                ? `Picked from PDF "${meta.sourceLabel}"`
+                : "Manually verified"
+              : f.aiReason,
+            aiSuggestion: undefined,
+            sourceLabel: meta?.sourceLabel ?? f.sourceLabel,
+            section: meta?.section ?? f.section,
+            occurrence: meta?.occurrence ?? f.occurrence,
+            page: meta?.page ?? f.page,
+            normX: meta?.normX ?? f.normX,
+            normY: meta?.normY ?? f.normY,
+            normW: meta?.normW ?? f.normW,
+            normH: meta?.normH ?? f.normH,
+            matchedLine: meta?.matchedLine ?? f.matchedLine,
+          }
+        : f
+    );
+    const nextExtraction: ExtractionResult = {
       ...currentExtraction,
-      rowValues: { ...currentExtraction.rowValues, [fieldKey]: value },
-      fields: currentExtraction.fields.map((f) =>
-        f.key === fieldKey
-          ? {
-              ...f,
-              value,
-              source: value.trim() ? "manual" : "missing",
-              sourceLabel: meta?.sourceLabel ?? f.sourceLabel,
-              section: meta?.section ?? f.section,
-              occurrence: meta?.occurrence ?? f.occurrence,
-              page: meta?.page ?? f.page,
-              normX: meta?.normX ?? f.normX,
-              normY: meta?.normY ?? f.normY,
-              matchedLine: meta?.matchedLine ?? f.matchedLine,
-            }
-          : f
-      ),
-    });
+      rowValues: nextRowValues,
+      fields: nextFields,
+    };
+    setCurrentExtraction(nextExtraction);
+    syncActiveBatchItem(nextExtraction);
+
+    const targetField = currentExtraction.fields.find((f) => f.key === fieldKey);
+    const targetLabel = targetField?.label || fieldKey;
+
+    if (aiConfig.autoLearnSingleEdit && meta?.sourceLabel) {
+      const undoSnap = {
+        previousCandidates: autoLearnCandidates,
+        previousRules: learnedRules,
+        previousSynonyms: customSynonyms,
+        previousTemplates: templates,
+        description: `Removed "${meta.sourceLabel}" → "${targetLabel}"`,
+      };
+      const autoRes = recordAutoLearnCorrection(
+        autoLearnCandidates,
+        learnedRules,
+        {
+          templateId: activeTemplate.id,
+          fieldKey,
+          fieldLabel: targetLabel,
+          sourceLabel: meta.sourceLabel,
+          section: meta.section,
+          occurrence: meta.occurrence,
+          page: meta.page,
+          normX: meta.normX,
+          normY: meta.normY,
+          value,
+        },
+        true
+      );
+      setAutoLearnCandidates(autoRes.candidates);
+      if (autoRes.promoted && autoRes.cleanAnchor) {
+        setLearnedRules(autoRes.rules);
+        promoteAnchorIntoTemplate(activeTemplate.id, fieldKey, autoRes.cleanAnchor);
+        setCustomSynonyms((prev) =>
+          upsertCustomSynonym(prev, {
+            phrase: autoRes.cleanAnchor!,
+            targetKey: fieldKey,
+            targetLabel,
+            origin: "single-edit",
+          }).list
+        );
+        setLastLearnedUndo(undoSnap);
+        setActivityLog((prev) =>
+          appendActivity(
+            prev,
+            "rule-learned",
+            `Learned "${autoRes.cleanAnchor}" → "${targetLabel}" from single edit`,
+            activeTemplate.name
+          )
+        );
+        setBatchNotice(
+          `Learned "${autoRes.cleanAnchor}" → "${targetLabel}" automatically from your edit.`
+        );
+      }
+    } else if (
+      aiConfig.autoLearnSingleEdit &&
+      !meta?.sourceLabel &&
+      value.trim().length >= 3 &&
+      currentPdf
+    ) {
+      // Reverse value discovery: user typed a value directly -> check if it sits beside a PDF label
+      const discovered = discoverSynonymFromPdfValue(value, currentPdf.pairs, currentPdf.lines);
+      if (
+        discovered &&
+        discovered.sourceLabel &&
+        normalizeBasic(discovered.sourceLabel) !== normalizeBasic(targetLabel) &&
+        normalizeBasic(discovered.sourceLabel) !== normalizeBasic(fieldKey)
+      ) {
+        const undoSnap = {
+          previousCandidates: autoLearnCandidates,
+          previousRules: learnedRules,
+          previousSynonyms: customSynonyms,
+          previousTemplates: templates,
+          description: `Removed reverse match "${discovered.sourceLabel}" → "${targetLabel}"`,
+        };
+        const autoRes = recordAutoLearnCorrection(
+          autoLearnCandidates,
+          learnedRules,
+          {
+            templateId: activeTemplate.id,
+            fieldKey,
+            fieldLabel: targetLabel,
+            sourceLabel: discovered.sourceLabel,
+            section: discovered.section,
+            occurrence: discovered.occurrence,
+            page: discovered.page,
+            normX: discovered.normX,
+            normY: discovered.normY,
+            value,
+          },
+          true
+        );
+        setAutoLearnCandidates(autoRes.candidates);
+        if (autoRes.promoted && autoRes.cleanAnchor) {
+          setLearnedRules(autoRes.rules);
+          promoteAnchorIntoTemplate(activeTemplate.id, fieldKey, autoRes.cleanAnchor);
+          setCustomSynonyms((prev) =>
+            upsertCustomSynonym(prev, {
+              phrase: autoRes.cleanAnchor!,
+              targetKey: fieldKey,
+              targetLabel,
+              origin: "reverse-value",
+            }).list
+          );
+          setLastLearnedUndo(undoSnap);
+          setActivityLog((prev) =>
+            appendActivity(
+              prev,
+              "rule-learned",
+              `Smart learned "${autoRes.cleanAnchor}" → "${targetLabel}" via value match`,
+              activeTemplate.name
+            )
+          );
+          setBatchNotice(
+            `Smart learn: matched "${value.trim()}" with PDF label "${autoRes.cleanAnchor}" → "${targetLabel}".`
+          );
+        }
+      }
+    }
   };
 
   const handleTeachField = (field: ExtractedFieldValue) => {
@@ -520,19 +796,37 @@ export default function App() {
         sampleValue: field.value,
       })
     );
+    if (field.sourceLabel) {
+      promoteAnchorIntoTemplate(activeTemplate.id, field.key, field.sourceLabel);
+    }
+    setActivityLog((prev) =>
+      appendActivity(
+        prev,
+        "rule-learned",
+        `Taught "${field.label}" from "${field.sourceLabel || "saved position"}"`,
+        activeTemplate.name
+      )
+    );
     setBatchNotice(
       `Remembered mapping: "${field.label}" will read from "${field.sourceLabel || "saved position"}" on future PDFs.`
     );
   };
 
-  // --- 100% Offline Embedded Mini AI Features (zero internet, zero cloud calls) ---
+  // --- 100% Offline Embedded AI Mini Tools (zero internet, zero cloud calls) ---
   const handleAiReadForm = () => {
     if (!currentPdf || !currentExtraction) return;
     setIsAiReading(true);
     setLastError(null);
     setBatchNotice(null);
     try {
-      const result = offlineSmartExtract(currentPdf, activeTemplate, currentExtraction.fields, learnedRules);
+      const result = offlineSmartExtract(
+        currentPdf,
+        effectiveTemplate,
+        currentExtraction.fields,
+        learnedRules,
+        customSynonyms,
+        aiConfig
+      );
       const aiByKey = new Map(
         result.fields
           .filter((item) => item && typeof item.key === "string" && item.value?.trim())
@@ -541,7 +835,7 @@ export default function App() {
 
       let updatedCount = 0;
       const nextRowValues = { ...currentExtraction.rowValues };
-      const nextFields = currentExtraction.fields.map((field) => {
+      const preEnrichedFields = currentExtraction.fields.map((field) => {
         const hit = aiByKey.get(field.key);
         if (!hit) return field;
         const val = hit.value.trim();
@@ -559,9 +853,21 @@ export default function App() {
           page: hit.page ?? field.page,
           normX: hit.normX ?? field.normX,
           normY: hit.normY ?? field.normY,
+          normW: hit.normW ?? field.normW,
+          normH: hit.normH ?? field.normH,
           sourceLabel: hit.sourceLabel ?? field.sourceLabel,
+          aiReason: hit.aiReason ?? field.aiReason,
+          aiSuggestion: undefined,
         };
       });
+
+      const nextFields = enrichPreviewSuggestions(
+        currentPdf,
+        preEnrichedFields,
+        effectiveTemplate,
+        customSynonyms,
+        aiConfig
+      );
 
       const nextExtraction: ExtractionResult = {
         ...currentExtraction,
@@ -574,45 +880,109 @@ export default function App() {
         new Set(nextFields.filter((f) => f.value.trim() !== "").map((f) => f.key))
       );
 
-      if (currentBatchItemId) {
-        const filledCount = nextFields.filter((f) => f.value.trim() !== "").length;
-        const avgConfidence = computeAverageConfidence(nextFields);
-        const issues = validateExtractedFields(nextFields, activeTemplate, currentPdf.hasTextLayer);
-        setBatchItems((prev) =>
-          prev.map((item) =>
-            item.id === currentBatchItemId
-              ? {
-                  ...item,
-                  filledCount,
-                  avgConfidence,
-                  errorCount: issues.filter((i) => i.severity === "error").length,
-                  warningCount: issues.filter((i) => i.severity === "warning").length,
-                  extractedValues: { ...nextRowValues },
-                  extraction: nextExtraction,
-                }
-              : item
-          )
-        );
-      }
+      syncActiveBatchItem(nextExtraction);
 
       setActivityLog((prev) =>
         appendActivity(
           prev,
           "ai-read",
-          `Offline Mini AI read "${currentPdf.fileName}" (${updatedCount} fields updated)`,
+          `Offline Semantic AI read "${currentPdf.fileName}" (${updatedCount} fields updated)`,
           currentPdf.fileName
         )
       );
       setBatchNotice(
-        `Offline Mini AI updated ${updatedCount} ${updatedCount === 1 ? "field" : "fields"}${
+        `Offline AI Re-Read updated ${updatedCount} ${updatedCount === 1 ? "field" : "fields"}${
           result.summary ? ` — ${result.summary}` : "."
         }`
       );
     } catch (err) {
-      setLastError(err instanceof Error ? err.message : "Offline Mini AI read failed.");
+      setLastError(err instanceof Error ? err.message : "Offline AI Re-Read failed.");
     } finally {
       setIsAiReading(false);
     }
+  };
+
+  const handleDeepRescueFields = () => {
+    if (!currentPdf || !currentExtraction) return;
+    const rescueMap = runValueContextRescue(
+      currentPdf,
+      currentExtraction.fields,
+      effectiveTemplate,
+      customSynonyms,
+      { ...aiConfig, valueContextRescue: true }
+    );
+    const enriched = enrichPreviewSuggestions(
+      currentPdf,
+      currentExtraction.fields.map((f) =>
+        rescueMap[f.key] ? { ...f, aiSuggestion: rescueMap[f.key] } : f
+      ),
+      effectiveTemplate,
+      customSynonyms,
+      { ...aiConfig, ocrDigitRepair: true, valueContextRescue: true }
+    );
+    const count = enriched.filter((f) => Boolean(f.aiSuggestion)).length;
+    const nextExtraction: ExtractionResult = { ...currentExtraction, fields: enriched };
+    setCurrentExtraction(nextExtraction);
+    syncActiveBatchItem(nextExtraction);
+    setBatchNotice(
+      count > 0
+        ? `Deep Rescue found ${count} 1-click preview ${count === 1 ? "suggestion" : "suggestions"} — review & click Apply on any field.`
+        : "Deep Rescue scanned all remaining PDF boxes — blank fields match no unmapped text."
+    );
+  };
+
+  const handleApplyFieldSuggestion = (fieldKey: string) => {
+    if (!currentExtraction) return;
+    const target = currentExtraction.fields.find((f) => f.key === fieldKey);
+    const sug = target?.aiSuggestion;
+    if (!target || !sug) return;
+
+    handleUpdateFieldValue(fieldKey, sug.suggestedValue, {
+      sourceLabel: sug.sourceLabel,
+      page: sug.page,
+      normX: sug.normX,
+      normY: sug.normY,
+      normW: sug.normW,
+      normH: sug.normH,
+    });
+    setSelectedFieldKeys((prev) => new Set([...prev, fieldKey]));
+    setBatchNotice(`Applied suggestion for "${target.label}".`);
+  };
+
+  const handleDismissFieldSuggestion = (fieldKey: string) => {
+    if (!currentExtraction) return;
+    setCurrentExtraction({
+      ...currentExtraction,
+      fields: currentExtraction.fields.map((f) =>
+        f.key === fieldKey ? { ...f, aiSuggestion: undefined } : f
+      ),
+    });
+  };
+
+  const handleAddCustomSynonym = (phrase: string, targetKey: string, targetLabel: string) => {
+    setCustomSynonyms((prev) =>
+      upsertCustomSynonym(prev, {
+        phrase,
+        targetKey,
+        targetLabel,
+        origin: "manual",
+      }).list
+    );
+    setBatchNotice(`Saved custom synonym "${phrase}" → "${targetLabel}".`);
+  };
+
+  const handleDeleteCustomSynonym = (id: string) => {
+    setCustomSynonyms((prev) => prev.filter((s) => s.id !== id));
+  };
+
+  const handleUndoLastLearn = () => {
+    if (!lastLearnedUndo) return;
+    setAutoLearnCandidates(lastLearnedUndo.previousCandidates);
+    setLearnedRules(lastLearnedUndo.previousRules);
+    setCustomSynonyms(lastLearnedUndo.previousSynonyms);
+    setTemplates(lastLearnedUndo.previousTemplates);
+    setBatchNotice(`Undid auto-learn: ${lastLearnedUndo.description}.`);
+    setLastLearnedUndo(null);
   };
 
   const handleAiAuditRecord = () => {
@@ -620,7 +990,7 @@ export default function App() {
     setIsAiAuditing(true);
     setLastError(null);
     try {
-      const audit = offlineAuditRecord(activeTemplate.name, currentExtraction.rowValues);
+      const audit = offlineAuditRecord(effectiveTemplate.name, currentExtraction.rowValues);
       setAiAuditResult(audit);
       setActivityLog((prev) =>
         appendActivity(
@@ -672,7 +1042,16 @@ export default function App() {
     fixMap.forEach((val, key) => {
       nextRowValues[key] = val;
     });
-    setCurrentExtraction({ ...currentExtraction, fields: nextFields, rowValues: nextRowValues });
+    const nextExtraction: ExtractionResult = {
+      ...currentExtraction,
+      fields: nextFields,
+      rowValues: nextRowValues,
+    };
+    setCurrentExtraction(nextExtraction);
+    syncActiveBatchItem(nextExtraction);
+    setSelectedFieldKeys(
+      new Set(nextFields.filter((f) => f.value.trim() !== "").map((f) => f.key))
+    );
     setAiAuditResult((prev) =>
       prev
         ? {
@@ -702,22 +1081,33 @@ export default function App() {
     }
     const nextRowValues: Record<string, string> = {};
     for (const f of nextFields) nextRowValues[f.key] = f.value;
-    setCurrentExtraction({ ...currentExtraction, fields: nextFields, rowValues: nextRowValues });
+    const nextExtraction: ExtractionResult = {
+      ...currentExtraction,
+      fields: nextFields,
+      rowValues: nextRowValues,
+    };
+    setCurrentExtraction(nextExtraction);
+    syncActiveBatchItem(nextExtraction);
     setBatchNotice(`Cleaned & formatted ${changedCount} ${changedCount === 1 ? "field" : "fields"} (CNIC, IBAN, mobile & spacing).`);
   };
 
   const handleAiMapColumns = () => {
-    if (!activeWorkbook) return;
-    const masterSheet = activeWorkbook.sheets.find(
-      (s) => s.name === activeWorkbook.masterSheetName
+    if (!effectiveWorkbook) return;
+    const masterSheet = effectiveWorkbook.sheets.find(
+      (s) => s.name === effectiveWorkbook.masterSheetName
     );
     if (!masterSheet) return;
     setIsAiMapping(true);
     setWorkbookError(null);
     setWorkbookNotice(null);
     try {
-      const mappings = offlineSmartMapWorkbook(masterSheet.columns, activeTemplate, learnedRules);
-      const validKeys = new Set(activeTemplate.fields.map((f) => f.key));
+      const mappings = offlineSmartMapWorkbook(
+        masterSheet.columns,
+        effectiveTemplate,
+        learnedRules,
+        customSynonyms
+      );
+      const validKeys = new Set(effectiveTemplate.fields.map((f) => f.key));
       const mapByLetter = new Map(
         mappings
           .filter((m) => m.letter && m.fieldKey && validKeys.has(m.fieldKey))
@@ -726,8 +1116,8 @@ export default function App() {
 
       let mappedCount = 0;
       const updatedProfile: WorkbookProfile = {
-        ...activeWorkbook,
-        sheets: activeWorkbook.sheets.map((s) =>
+        ...effectiveWorkbook,
+        sheets: effectiveWorkbook.sheets.map((s) =>
           s.name !== masterSheet.name
             ? s
             : {
@@ -751,12 +1141,12 @@ export default function App() {
         appendActivity(
           prev,
           "ai-mapped",
-          `Offline Mini AI studied "${masterSheet.name}" in "${activeWorkbook.fileName}" (${mappedCount} columns mapped)`,
-          activeWorkbook.fileName
+          `Offline Semantic AI studied "${masterSheet.name}" in "${effectiveWorkbook.fileName}" (${mappedCount} columns mapped)`,
+          effectiveWorkbook.fileName
         )
       );
       setWorkbookNotice(
-        `Offline Mini AI mapped ${mappedCount} ${mappedCount === 1 ? "column" : "columns"} in "${masterSheet.name}". Formula columns remained locked.`
+        `Offline Semantic AI mapped ${mappedCount} ${mappedCount === 1 ? "column" : "columns"} in "${masterSheet.name}". Formula columns remained locked.`
       );
     } catch (err) {
       setWorkbookError(err instanceof Error ? err.message : "Offline AI Study Columns failed.");
@@ -768,7 +1158,7 @@ export default function App() {
   const handleCommitCurrentRow = () => {
     if (!currentExtraction || !currentPdf) return;
     const filteredValues: Record<string, string> = {};
-    for (const f of activeTemplate.fields) {
+    for (const f of effectiveTemplate.fields) {
       filteredValues[f.key] = selectedFieldKeys.has(f.key)
         ? currentExtraction.rowValues[f.key] ?? ""
         : "";
@@ -818,7 +1208,8 @@ export default function App() {
               current: p.current,
               total: p.total,
             });
-          }
+          },
+          customSynonyms
         );
         const vaultMeta = await saveWorkbookBuffer(profile.id, buffer, file.name);
         const protectedProfile: WorkbookProfile = {
@@ -844,7 +1235,7 @@ export default function App() {
         setIsStudyingWorkbook(false);
       }
     },
-    [activeTemplate]
+    [activeTemplate, customSynonyms]
   );
 
   const handleLoadSampleWorkbook = useCallback(async () => {
@@ -894,7 +1285,8 @@ export default function App() {
             current: p.current,
             total: p.total,
           });
-        }
+        },
+        customSynonyms
       );
       handleUpdateWorkbookProfile(updated);
       setWorkbookNotice(`Switched Master Sheet to "${sheetName}" and re-studied column mappings.`);
@@ -933,7 +1325,8 @@ export default function App() {
             current: p.current,
             total: p.total,
           });
-        }
+        },
+        customSynonyms
       );
       handleUpdateWorkbookProfile(updated);
       setWorkbookNotice(`Re-studied "${activeWorkbook.fileName}" against "${activeTemplate.name}".`);
@@ -949,7 +1342,7 @@ export default function App() {
     mode: "auto" | "append";
     keepUpdatingWorkbook: boolean;
   }) => {
-    if (!activeWorkbook || !currentExtraction) return;
+    if (!effectiveWorkbook || !currentExtraction) return;
     setIsFillingWorkbook(true);
     setWorkbookError(null);
     setWorkbookNotice(null);
@@ -957,15 +1350,15 @@ export default function App() {
     setTaskProgress({
       active: true,
       label: "Filling Excel workbook",
-      detail: `Preparing ${activeWorkbook.fileName}...`,
+      detail: `Preparing ${effectiveWorkbook.fileName}...`,
       percent: 4,
     });
     try {
-      const buffer = await loadWorkbookBuffer(activeWorkbook.id);
+      const buffer = await loadWorkbookBuffer(effectiveWorkbook.id);
       if (!buffer) throw new Error("Stored workbook file is missing. Please re-upload your .xlsx file.");
       const res = await fillWorkbookSurgically(
         {
-          profile: activeWorkbook,
+          profile: effectiveWorkbook,
           sourceBuffer: buffer,
           extractedValues: currentExtraction.rowValues,
           selectedFieldKeys,
@@ -984,7 +1377,7 @@ export default function App() {
       );
 
       if (opts.keepUpdatingWorkbook) {
-        await saveWorkbookBuffer(activeWorkbook.id, res.buffer, activeWorkbook.fileName);
+        await saveWorkbookBuffer(effectiveWorkbook.id, res.buffer, effectiveWorkbook.fileName);
       }
 
       const logEntry = {
@@ -998,14 +1391,14 @@ export default function App() {
         filledAt: new Date().toISOString(),
       };
       handleUpdateWorkbookProfile({
-        ...activeWorkbook,
+        ...effectiveWorkbook,
         formSheetsReadOnly: true,
         updateFormDirectSlots: false,
         lastUpdatedAt: logEntry.filledAt,
-        fillHistory: [logEntry, ...activeWorkbook.fillHistory].slice(0, 30),
+        fillHistory: [logEntry, ...effectiveWorkbook.fillHistory].slice(0, 30),
       });
 
-      const outFileName = getOutputWorkbookFileName(activeWorkbook.fileName);
+      const outFileName = getOutputWorkbookFileName(effectiveWorkbook.fileName);
       await downloadExcelBuffer(res.buffer, outFileName);
 
       const summary = `${res.mode === "update" ? "Updated" : "Added"} row ${res.rowNumber} in "${res.sheetName}" (${res.updatedCells} cells) → saved copy "${outFileName}". ${res.untouchedSheets.length} form/other ${res.untouchedSheets.length === 1 ? "sheet" : "sheets"} kept read-only.`;
@@ -1102,7 +1495,7 @@ export default function App() {
   };
 
   const handleExportExcel = () => {
-    exportMasterWorkbook(activeTemplate, activeTemplateRows, rawLogs);
+    exportMasterWorkbook(effectiveTemplate, activeTemplateRows, rawLogs);
   };
 
   const handleImportExcel = async (file: File) => {
@@ -1126,7 +1519,14 @@ export default function App() {
   const handleUpdateTemplate = (updated: SheetTemplate) => {
     setTemplates((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
     if (currentPdf && updated.id === activeTemplateId) {
-      setCurrentExtraction(extractFieldsFromDocument(currentPdf, updated, learnedRules));
+      const synced = buildExcelAwareTemplate(
+        updated,
+        activeWorkbook,
+        customSynonyms
+      ).effectiveTemplate;
+      setCurrentExtraction(
+        extractFieldsFromDocument(currentPdf, synced, learnedRules, customSynonyms, aiConfig)
+      );
     }
   };
 
@@ -1162,8 +1562,25 @@ export default function App() {
   const handleResetDefaults = () => {
     setTemplates(DEFAULT_TEMPLATES);
     setActiveTemplateId(DEFAULT_TEMPLATES[0].id);
+    setAiAuditResult(null);
+    setLastLearnedUndo(null);
     if (currentPdf) {
-      setCurrentExtraction(extractFieldsFromDocument(currentPdf, DEFAULT_TEMPLATES[0], learnedRules));
+      const syncedDefault = buildExcelAwareTemplate(
+        DEFAULT_TEMPLATES[0],
+        activeWorkbook,
+        customSynonyms
+      ).effectiveTemplate;
+      const nextExt = extractFieldsFromDocument(
+        currentPdf,
+        syncedDefault,
+        learnedRules,
+        customSynonyms,
+        aiConfig
+      );
+      setCurrentExtraction(nextExt);
+      setSelectedFieldKeys(
+        new Set(nextExt.fields.filter((f) => f.value.trim() !== "").map((f) => f.key))
+      );
     }
   };
 
@@ -1211,7 +1628,9 @@ export default function App() {
       setCurrentPdf(item.pdfDoc);
       setCurrentExtraction(item.extraction);
       setAiAuditResult(null);
-      setActiveTemplateId(item.templateId);
+      if (templates.some((t) => t.id === item.templateId)) {
+        setActiveTemplateId(item.templateId);
+      }
       setApplicantRole(item.applicantRole);
       setCurrentBatchItemId(item.id);
       setSelectedFieldKeys(
@@ -1223,7 +1642,7 @@ export default function App() {
 
   const handleApproveBatchItem = (id: string) => {
     const item = batchItems.find((b) => b.id === id);
-    if (!item || !item.hasTextLayer) return;
+    if (!item || !(item.hasTextLayer || item.ocrUsed)) return;
     setBatchItems((prev) =>
       prev.map((b) =>
         b.id === id ? { ...b, status: "approved", approvedAt: new Date().toISOString() } : b
@@ -1239,7 +1658,7 @@ export default function App() {
     let count = 0;
     setBatchItems((prev) =>
       prev.map((b) => {
-        if (b.status === "pending" && b.errorCount === 0 && b.hasTextLayer) {
+        if (b.status === "pending" && b.errorCount === 0 && (b.hasTextLayer || b.ocrUsed)) {
           count += 1;
           return { ...b, status: "approved", approvedAt: now };
         }
@@ -1317,7 +1736,7 @@ export default function App() {
   };
 
   const handleTransferApprovedToWorkbook = async () => {
-    if (!activeWorkbook) return;
+    if (!effectiveWorkbook) return;
     const approved = batchItems.filter((b) => b.status === "approved");
     if (approved.length === 0) return;
     setIsTransferringBatch(true);
@@ -1325,13 +1744,13 @@ export default function App() {
     setTaskProgress({
       active: true,
       label: `Batch filling ${approved.length} approved records`,
-      detail: `Opening ${activeWorkbook.fileName}...`,
+      detail: `Opening ${effectiveWorkbook.fileName}...`,
       percent: 4,
       current: 0,
       total: approved.length,
     });
     try {
-      let rollingBuffer = await loadWorkbookBuffer(activeWorkbook.id);
+      let rollingBuffer = await loadWorkbookBuffer(effectiveWorkbook.id);
       if (!rollingBuffer) throw new Error("Stored workbook file is missing. Re-upload it in Workbook tab.");
       let totalCells = 0;
       const newLogs = [];
@@ -1339,7 +1758,7 @@ export default function App() {
         const item = approved[i];
         const res = await fillWorkbookSurgically(
           {
-            profile: activeWorkbook,
+            profile: effectiveWorkbook,
             sourceBuffer: rollingBuffer,
             extractedValues: item.extractedValues,
             mode: "auto",
@@ -1369,28 +1788,28 @@ export default function App() {
           filledAt: new Date().toISOString(),
         });
       }
-      await saveWorkbookBuffer(activeWorkbook.id, rollingBuffer, activeWorkbook.fileName);
-      await downloadExcelBuffer(rollingBuffer, getOutputWorkbookFileName(activeWorkbook.fileName));
+      await saveWorkbookBuffer(effectiveWorkbook.id, rollingBuffer, effectiveWorkbook.fileName);
+      await downloadExcelBuffer(rollingBuffer, getOutputWorkbookFileName(effectiveWorkbook.fileName));
       const now = new Date().toISOString();
       const ids = new Set(approved.map((a) => a.id));
       setBatchItems((prev) =>
         prev.map((b) => (ids.has(b.id) ? { ...b, status: "transferred", transferredAt: now } : b))
       );
       handleUpdateWorkbookProfile({
-        ...activeWorkbook,
+        ...effectiveWorkbook,
         lastUpdatedAt: now,
-        fillHistory: [...newLogs, ...activeWorkbook.fillHistory].slice(0, 40),
+        fillHistory: [...newLogs, ...effectiveWorkbook.fillHistory].slice(0, 40),
       });
       setActivityLog((prev) =>
         appendActivity(
           prev,
           "batch-transferred",
-          `Filled ${approved.length} approved records (${totalCells} cells) into "${activeWorkbook.fileName}"`,
-          activeWorkbook.fileName
+          `Filled ${approved.length} approved records (${totalCells} cells) into "${effectiveWorkbook.fileName}"`,
+          effectiveWorkbook.fileName
         )
       );
       setBatchNotice(
-        `Filled ${approved.length} approved records into "${activeWorkbook.fileName}" — other sheets untouched.`
+        `Filled ${approved.length} approved records into "${effectiveWorkbook.fileName}" — other sheets untouched.`
       );
     } catch (err) {
       setLastError(err instanceof Error ? err.message : "Batch Excel fill failed.");
@@ -1408,6 +1827,8 @@ export default function App() {
       learnedRules,
       activityLog,
       activeTemplateId,
+      customSynonyms,
+      aiToolsConfig: aiConfig,
     });
     setActivityLog((prev) =>
       appendActivity(
@@ -1429,6 +1850,12 @@ export default function App() {
       setRows(backup.rows);
       setRawLogs(backup.rawLogs);
       setLearnedRules(backup.learnedRules);
+      if (Array.isArray(backup.customSynonyms)) {
+        setCustomSynonyms(backup.customSynonyms);
+      }
+      if (backup.aiToolsConfig) {
+        setAiConfig(backup.aiToolsConfig);
+      }
       if (Array.isArray(backup.activityLog) && backup.activityLog.length > 0) {
         setActivityLog(
           appendActivity(
@@ -1460,52 +1887,55 @@ export default function App() {
     setView("lookup");
   };
 
-  // Windows desktop keyboard shortcuts: Ctrl+1..7 switch tabs, Ctrl+S exports Excel,
+  // Windows desktop keyboard shortcuts: Ctrl+1..8 switch tabs, Ctrl+S exports Excel,
   // Ctrl+Enter approves active form, Alt+Left/Right steps through batch queue
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    const isEditing =
+      target &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT" ||
+        target.isContentEditable);
+
+    if (e.altKey && !e.ctrlKey && !e.metaKey && view === "extract" && batchPosition) {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        handleStepBatch(-1);
+        return;
+      }
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        handleStepBatch(1);
+        return;
+      }
+    }
+
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      handleExportExcel();
+      return;
+    }
+    if (e.key === "Enter" && view === "extract" && currentPdf && currentExtraction) {
+      e.preventDefault();
+      handleApproveCurrentRecord();
+      return;
+    }
+    if (isEditing) return;
+    const idx = Number(e.key) - 1;
+    if (idx >= 0 && idx < NAV_ITEMS.length) {
+      e.preventDefault();
+      setView(NAV_ITEMS[idx].id);
+    }
+  };
+
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isEditing =
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable);
-
-      if (e.altKey && !e.ctrlKey && !e.metaKey && view === "extract" && batchPosition) {
-        if (e.key === "ArrowLeft") {
-          e.preventDefault();
-          handleStepBatch(-1);
-          return;
-        }
-        if (e.key === "ArrowRight") {
-          e.preventDefault();
-          handleStepBatch(1);
-          return;
-        }
-      }
-
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-      if (e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        handleExportExcel();
-        return;
-      }
-      if (e.key === "Enter" && view === "extract" && currentPdf && currentExtraction) {
-        e.preventDefault();
-        handleApproveCurrentRecord();
-        return;
-      }
-      if (isEditing) return;
-      const idx = Number(e.key) - 1;
-      if (idx >= 0 && idx < NAV_ITEMS.length) {
-        e.preventDefault();
-        setView(NAV_ITEMS[idx].id);
-      }
-    };
+    const onKeyDown = (e: KeyboardEvent) => keyHandlerRef.current(e);
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, []);
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex bg-[#F6F7F9] text-[#0F172A]">
@@ -1683,7 +2113,7 @@ export default function App() {
           {view === "extract" && (
             <ExtractView
               templates={templates}
-              activeTemplate={activeTemplate}
+              activeTemplate={effectiveTemplate}
               onSelectTemplate={handleSelectTemplate}
               autoDetectTemplate={autoDetectTemplate}
               onToggleAutoDetect={setAutoDetectTemplate}
@@ -1713,7 +2143,7 @@ export default function App() {
               onVerifyOnline={handleVerifyOnline}
               selectedFieldKeys={selectedFieldKeys}
               onChangeSelectedFieldKeys={setSelectedFieldKeys}
-              activeWorkbookName={activeWorkbook?.fileName || null}
+              activeWorkbookName={effectiveWorkbook?.fileName || null}
               onFillActiveWorkbook={() =>
                 handleFillWorkbook({ mode: "auto", keepUpdatingWorkbook: true })
               }
@@ -1734,11 +2164,22 @@ export default function App() {
               isAiAuditing={isAiAuditing}
               aiAuditResult={aiAuditResult}
               onAiReadForm={handleAiReadForm}
+              onDeepRescueFields={handleDeepRescueFields}
               onAiAuditRecord={handleAiAuditRecord}
               onApplyAiSuggestion={handleApplyAiSuggestion}
               onApplyAllAiSuggestions={handleApplyAllAiSuggestions}
+              onApplyFieldSuggestion={handleApplyFieldSuggestion}
+              onDismissFieldSuggestion={handleDismissFieldSuggestion}
               onNormalizeFields={handleNormalizeCurrentFields}
               onDismissAiAudit={() => setAiAuditResult(null)}
+              aiConfig={aiConfig}
+              onChangeAiConfig={setAiConfig}
+              customSynonyms={customSynonyms}
+              onAddCustomSynonym={handleAddCustomSynonym}
+              onDeleteCustomSynonym={handleDeleteCustomSynonym}
+              onUndoLastLearn={handleUndoLastLearn}
+              canUndoLearn={Boolean(lastLearnedUndo)}
+              excelSyncedColCount={excelSyncedColCount}
               batchPosition={batchPosition}
               onStepBatch={handleStepBatch}
             />
@@ -1749,7 +2190,7 @@ export default function App() {
               batchItems={batchItems}
               activityLog={activityLog}
               existingMasterRows={rows}
-              activeWorkbookName={activeWorkbook?.fileName || null}
+              activeWorkbookName={effectiveWorkbook?.fileName || null}
               isTransferringBatch={isTransferringBatch}
               onReviewBatchItem={handleReviewBatchItem}
               onApproveBatchItem={handleApproveBatchItem}
@@ -1766,8 +2207,8 @@ export default function App() {
           {view === "workbook" && (
             <WorkbookView
               profiles={workbookProfiles}
-              activeProfile={activeWorkbook}
-              template={activeTemplate}
+              activeProfile={effectiveWorkbook}
+              template={effectiveTemplate}
               currentExtraction={currentExtraction}
               selectedFieldKeys={selectedFieldKeys}
               isStudying={isStudyingWorkbook}
@@ -1791,7 +2232,7 @@ export default function App() {
           {view === "forms" && (
             <FormsPdfView
               profiles={workbookProfiles}
-              activeProfile={activeWorkbook}
+              activeProfile={effectiveWorkbook}
               currentExtraction={currentExtraction}
               currentPdfName={currentPdf?.fileName || null}
               currentRole={applicantRole}
@@ -1810,7 +2251,7 @@ export default function App() {
           {view === "sheet" && (
             <MasterSheetView
               templates={templates}
-              activeTemplate={activeTemplate}
+              activeTemplate={effectiveTemplate}
               onSelectTemplate={handleSelectTemplate}
               rows={rows}
               rawLogs={rawLogs}
@@ -1838,6 +2279,9 @@ export default function App() {
               learnedRules={learnedRules}
               onDeleteLearnedRule={handleDeleteLearnedRule}
               onClearLearnedRules={handleClearLearnedRules}
+              customSynonyms={customSynonyms}
+              aiConfig={aiConfig}
+              excelSyncedColCount={excelSyncedColCount}
             />
           )}
 

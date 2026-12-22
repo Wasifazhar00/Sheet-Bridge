@@ -22,6 +22,7 @@ const MIME_TYPES = {
   ".wasm": "application/wasm",
   ".woff": "font/woff",
   ".woff2": "font/woff2",
+  ".gz": "application/octet-stream",
   ".map": "application/json; charset=utf-8",
 };
 

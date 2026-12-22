@@ -3,7 +3,11 @@ import type {
   AnalyzedSheetInfo,
   ApplicantRole,
   FormPrintConfig,
+  WorkbookBorderEdge,
+  WorkbookCellStyle,
+  WorkbookEmbeddedImage,
   WorkbookProfile,
+  WorkbookSheetVisuals,
 } from "../types";
 import { columnIndexToLetter } from "./excelEngine";
 import { FIELD_ALIASES } from "./offlineAi";
@@ -30,6 +34,8 @@ export interface RenderedSheetCell {
   isRtl: boolean;
   isBold: boolean;
   isTitleRow: boolean;
+  /** Genuine OpenXML cell styling from the original .xlsx workbook */
+  style?: WorkbookCellStyle;
   /** Identifier for one-click per-form, per-field Keep/Skip control */
   fieldId?: string;
   fieldLabel?: string;
@@ -55,6 +61,9 @@ export interface RenderedFormPage {
   applicantRole: string;
   sourceFile: string;
   colWidths: number[];
+  colWidthsChars?: Record<number, number>;
+  rowHeightsPt?: Record<number, number>;
+  images?: WorkbookEmbeddedImage[];
   maxCol: number;
   rows: RenderedSheetCell[][];
 }
@@ -363,22 +372,33 @@ function createFormulaEvaluator(
       }
       if (fn === "LEFT" && args[0]) {
         const txt = evalExpr(args[0], currentSheet, depth + 1);
-        const len = args[1] ? parseInt(evalExpr(args[1], currentSheet, depth + 1), 10) || 1 : 1;
-        return txt.slice(0, len);
+        const parsedLen = args[1] ? parseInt(evalExpr(args[1], currentSheet, depth + 1), 10) : 1;
+        const len = Number.isFinite(parsedLen) ? Math.max(0, parsedLen) : 1;
+        return len === 0 ? "" : txt.slice(0, len);
       }
       if (fn === "RIGHT" && args[0]) {
         const txt = evalExpr(args[0], currentSheet, depth + 1);
-        const len = args[1] ? parseInt(evalExpr(args[1], currentSheet, depth + 1), 10) || 1 : 1;
-        return txt.slice(-len);
+        const parsedLen = args[1] ? parseInt(evalExpr(args[1], currentSheet, depth + 1), 10) : 1;
+        const len = Number.isFinite(parsedLen) ? Math.max(0, parsedLen) : 1;
+        return len === 0 ? "" : txt.slice(Math.max(0, txt.length - len));
       }
       if (fn === "IF" && args.length >= 2) {
         const cond = args[0];
-        const eq = cond.match(/^(.+?)(<>|!=|=)(.+)$/);
+        const eq = cond.match(/^(.+?)(>=|<=|<>|!=|=|>|<)(.+)$/);
         let truth = false;
         if (eq) {
           const left = evalExpr(eq[1], currentSheet, depth + 1);
+          const op = eq[2];
           const right = evalExpr(eq[3], currentSheet, depth + 1);
-          truth = eq[2] === "=" ? left === right : left !== right;
+          const lNum = Number(left.replace(/,/g, ""));
+          const rNum = Number(right.replace(/,/g, ""));
+          const bothNum = left.trim() !== "" && right.trim() !== "" && Number.isFinite(lNum) && Number.isFinite(rNum);
+          if (op === "=") truth = left === right;
+          else if (op === "<>" || op === "!=") truth = left !== right;
+          else if (op === ">=") truth = bothNum ? lNum >= rNum : left >= right;
+          else if (op === "<=") truth = bothNum ? lNum <= rNum : left <= right;
+          else if (op === ">") truth = bothNum ? lNum > rNum : left > right;
+          else if (op === "<") truth = bothNum ? lNum < rNum : left < right;
         } else {
           const val = evalExpr(cond, currentSheet, depth + 1);
           truth = Boolean(val && val !== "0" && val.toUpperCase() !== "FALSE");
@@ -460,6 +480,8 @@ export interface RenderFormsOptions {
   config: FormPrintConfig;
   /** Per-sheet set of fieldIds (cell address e.g. "B4") the operator chose to Skip / keep blank */
   excludedFieldsBySheet?: Record<string, Set<string>>;
+  /** Genuine OpenXML cell styles, widths, heights, and embedded logos extracted read-only */
+  visualsBySheet?: Record<string, WorkbookSheetVisuals>;
 }
 
 /**
@@ -475,6 +497,7 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
     combineJointRecords,
     config,
     excludedFieldsBySheet,
+    visualsBySheet,
   } = opts;
   if (selectedSheetNames.length === 0) return [];
 
@@ -521,6 +544,7 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
       const ws = wb.Sheets[sheetName];
       if (!ws) continue;
       const sheetInfo = profile.sheets.find((s) => s.name === sheetName);
+      const sheetVisuals = visualsBySheet?.[sheetName] || sheetInfo?.visuals;
       const ref = ws["!ref"];
       const range = ref ? XLSX.utils.decode_range(ref) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
       const maxRow = Math.min(
@@ -546,12 +570,15 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
         }
       }
 
-      // Column widths normalized from Excel wch metadata
+      // Column widths normalized from OpenXML <col width> first, then SheetJS wch metadata
       const colMeta = ws["!cols"] || [];
       const colWidths: number[] = [];
       for (let c = 0; c <= maxCol; c++) {
-        const wch = colMeta[c]?.wch;
-        colWidths.push(wch ? Math.max(48, Math.min(280, Math.round(wch * 7.2))) : 112);
+        const wch =
+          sheetVisuals?.colWidthsChars?.[c] ??
+          colMeta[c]?.wch ??
+          sheetVisuals?.defaultColWidthChars;
+        colWidths.push(wch ? Math.max(42, Math.min(320, Math.round(wch * 7.4 + 6))) : 112);
       }
 
       // Map configured formSlots for instant slot-based value injection
@@ -674,8 +701,23 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
 
           if (text.trim() !== "") rowHasContent = true;
 
+          const cellStyle = sheetVisuals?.cellStyleByAddr?.[addr.toUpperCase()];
+          const hasExplicitStyle = Boolean(
+            cellStyle &&
+              (cellStyle.fillColor ||
+                cellStyle.bold ||
+                cellStyle.borderTop ||
+                cellStyle.borderRight ||
+                cellStyle.borderBottom ||
+                cellStyle.borderLeft ||
+                cellStyle.color)
+          );
+
           const isHeaderRow = isMaster && r === profile.headerRow - 1;
-          const isTitleRow = !isMaster && r === 0 && (cover.colSpan > 1 || (maxCol <= 3 && c === 0 && text === text.toUpperCase() && text.length >= 6));
+          const isTitleRow =
+            !isMaster &&
+            r === 0 &&
+            (cover.colSpan > 1 || (maxCol <= 3 && c === 0 && text === text.toUpperCase() && text.length >= 6));
           const isLabel =
             !isMaster &&
             !isTitleRow &&
@@ -683,8 +725,16 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
             c % 2 === 0 &&
             Boolean(text.trim()) &&
             text.length < 48;
-          const isNumeric = Boolean(text.trim()) && /^[\d,.\-]+$/.test(text.trim()) && !/^0\d+/.test(text.trim()) && text.length < 14;
+          const isNumeric =
+            Boolean(text.trim()) &&
+            /^[\d,.\-]+$/.test(text.trim()) &&
+            !/^0\d+/.test(text.trim()) &&
+            text.length < 14;
           const isRtl = hasUrdu(text);
+
+          const resolvedAlign =
+            cellStyle?.align ||
+            (isTitleRow ? "center" : isNumeric ? "right" : isRtl ? "right" : "left");
 
           rowCells.push({
             row: r,
@@ -693,19 +743,21 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
             rowSpan: cover.rowSpan,
             text,
             isHeader: isHeaderRow,
-            isLabel,
+            isLabel: hasExplicitStyle ? false : isLabel,
             isFormulaResult,
-            align: isTitleRow ? "center" : isNumeric ? "right" : isRtl ? "right" : "left",
+            align: resolvedAlign,
             isRtl,
-            isBold: isHeaderRow || isTitleRow || isLabel,
-            isTitleRow,
+            isBold: Boolean(cellStyle?.bold) || isHeaderRow || isTitleRow || isLabel,
+            isTitleRow: hasExplicitStyle ? false : isTitleRow,
+            style: cellStyle,
             fieldId: cellFieldId,
             fieldLabel: cellFieldLabel,
             isExcluded,
           });
         }
 
-        if (config.includeEmptyRows || rowHasContent || r === 0) {
+        const hasRowImages = Boolean(sheetVisuals?.images?.some((img) => img.fromRow === r));
+        if (config.includeEmptyRows || rowHasContent || r === 0 || hasRowImages) {
           renderedRows.push(rowCells);
         }
       }
@@ -728,6 +780,9 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
           : "Template",
         sourceFile: primaryRec?.sourceFile || profile.fileName,
         colWidths,
+        colWidthsChars: sheetVisuals?.colWidthsChars,
+        rowHeightsPt: sheetVisuals?.rowHeightsPt,
+        images: sheetVisuals?.images,
         maxCol,
         rows: renderedRows,
       });
@@ -754,13 +809,60 @@ const MARGIN_CSS: Record<FormPrintConfig["margins"], string> = {
   wide: "20mm",
 };
 
+export function borderEdgeToCss(
+  edge: WorkbookBorderEdge | undefined,
+  fallbackCss: string
+): string {
+  if (!edge) return fallbackCss;
+  const color = edge.color || "#334155";
+  const st = edge.style.toLowerCase();
+  if (st === "thick") return `2.5px solid ${color}`;
+  if (st === "medium" || st === "mediumdashed") return `1.75px solid ${color}`;
+  if (st === "double") return `3px double ${color}`;
+  if (st === "dashed" || st === "dashdot") return `1px dashed ${color}`;
+  if (st === "dotted") return `1px dotted ${color}`;
+  if (st === "hair") return `0.75px solid ${color}`;
+  return `1px solid ${color}`;
+}
+
+export function computeImageOffsetRect(
+  img: WorkbookEmbeddedImage,
+  page: RenderedFormPage
+): { leftPct: number; topPx: number; widthPx: number; heightPx: number } {
+  const totalWidth = Math.max(
+    200,
+    page.colWidths.reduce((acc, w) => acc + w, 0)
+  );
+  let leftPx = 0;
+  for (let c = 0; c < Math.min(img.fromCol, page.colWidths.length); c++) {
+    leftPx += page.colWidths[c] || 100;
+  }
+
+  // Approximate top position from rendered rows up to img.fromRow
+  let topPx = 0;
+  for (const row of page.rows) {
+    const rIdx = row[0]?.row ?? 0;
+    if (rIdx >= img.fromRow) break;
+    const pt = page.rowHeightsPt?.[rIdx];
+    topPx += pt ? Math.max(18, Math.round(pt * 1.33)) : 24;
+  }
+
+  const widthPx = img.widthPx ?? 120;
+  const heightPx = img.heightPx ?? 48;
+  const rawLeftPct = (leftPx / totalWidth) * 100;
+  const maxLeftPct = Math.max(0, 100 - (widthPx / totalWidth) * 100);
+  const leftPct = Math.max(0, Math.min(maxLeftPct, rawLeftPct));
+
+  return { leftPct, topPx, widthPx, heightPx };
+}
+
 export function buildPrintableDocumentHtml(
   pages: RenderedFormPage[],
   config: FormPrintConfig,
   workbookName: string
 ): string {
   const margin = MARGIN_CSS[config.margins];
-  const gridBorder = config.showGridlines ? "1px solid #cbd5e1" : "1px solid #e2e8f0";
+  const fallbackBorder = config.showGridlines ? "1px solid #cbd5e1" : "1px solid transparent";
   const fontSize = config.fitToWidth ? "10px" : "11px";
 
   const pagesHtml = pages
@@ -772,8 +874,32 @@ export function buildPrintableDocumentHtml(
           </div>`
         : "";
 
+      const totalWidthPx = Math.max(
+        1,
+        page.colWidths.reduce((acc, w) => acc + w, 0)
+      );
+      const colgroupHtml = `<colgroup>${page.colWidths
+        .map((w) =>
+          config.fitToWidth
+            ? `<col style="width:${((w / totalWidthPx) * 100).toFixed(2)}%;" />`
+            : `<col style="width:${w}px;" />`
+        )
+        .join("")}</colgroup>`;
+
+      const imagesHtml = (page.images || [])
+        .map((img) => {
+          const rect = computeImageOffsetRect(img, page);
+          return `<img src="${img.dataUrl}" alt="" class="sheet-drawing" style="left:${rect.leftPct.toFixed(2)}%;top:${rect.topPx}px;width:${rect.widthPx}px;height:${rect.heightPx}px;" />`;
+        })
+        .join("");
+
       const rowsHtml = page.rows
         .map((row) => {
+          const excelRowIdx = row[0]?.row;
+          const rowHt =
+            typeof excelRowIdx === "number" ? page.rowHeightsPt?.[excelRowIdx] : undefined;
+          const rowStyleAttr = rowHt ? ` style="height:${rowHt}pt;"` : "";
+
           const cellsHtml = row
             .map((cell) => {
               const classes = [
@@ -787,10 +913,31 @@ export function buildPrintableDocumentHtml(
               const dir = cell.isRtl ? "rtl" : "ltr";
               const colAttr = cell.colSpan > 1 ? ` colspan="${cell.colSpan}"` : "";
               const rowAttr = cell.rowSpan > 1 ? ` rowspan="${cell.rowSpan}"` : "";
-              return `<td${colAttr}${rowAttr} class="${classes}" style="text-align:${cell.align};direction:${dir};">${escapeHtml(cell.text) || "&nbsp;"}</td>`;
+
+              const st = cell.style;
+              const inlineStyles: string[] = [
+                `text-align:${cell.align}`,
+                `direction:${dir}`,
+              ];
+              if (st?.fillColor) inlineStyles.push(`background-color:${st.fillColor}`);
+              if (st?.color) inlineStyles.push(`color:${st.color}`);
+              if (st?.bold || cell.isBold) inlineStyles.push("font-weight:700");
+              if (st?.italic) inlineStyles.push("font-style:italic");
+              if (st?.fontSize) inlineStyles.push(`font-size:${Math.max(8, Math.min(20, st.fontSize))}pt`);
+              if (st?.verticalAlign) inlineStyles.push(`vertical-align:${st.verticalAlign}`);
+              if (st?.borderTop || st?.borderRight || st?.borderBottom || st?.borderLeft) {
+                inlineStyles.push(`border-top:${borderEdgeToCss(st.borderTop, fallbackBorder)}`);
+                inlineStyles.push(`border-right:${borderEdgeToCss(st.borderRight, fallbackBorder)}`);
+                inlineStyles.push(`border-bottom:${borderEdgeToCss(st.borderBottom, fallbackBorder)}`);
+                inlineStyles.push(`border-left:${borderEdgeToCss(st.borderLeft, fallbackBorder)}`);
+              } else {
+                inlineStyles.push(`border:${fallbackBorder}`);
+              }
+
+              return `<td${colAttr}${rowAttr} class="${classes}" style="${inlineStyles.join(";")};">${escapeHtml(cell.text) || "&nbsp;"}</td>`;
             })
             .join("");
-          return `<tr>${cellsHtml}</tr>`;
+          return `<tr${rowStyleAttr}>${cellsHtml}</tr>`;
         })
         .join("");
 
@@ -803,7 +950,10 @@ export function buildPrintableDocumentHtml(
 
       return `<section class="print-page">
         ${headerHtml}
-        <table class="form-table">${rowsHtml}</table>
+        <div class="sheet-stage">
+          ${imagesHtml}
+          <table class="form-table">${colgroupHtml}<tbody>${rowsHtml}</tbody></table>
+        </div>
         ${footerHtml}
       </section>`;
     })
@@ -826,6 +976,8 @@ export function buildPrintableDocumentHtml(
       font-family: "Segoe UI", "Noto Naskh Arabic", Tahoma, Arial, sans-serif;
       color: #0f172a;
       background: #ffffff;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
     }
     .print-page {
       page-break-after: always;
@@ -835,6 +987,16 @@ export function buildPrintableDocumentHtml(
     .print-page:last-child {
       page-break-after: auto;
       break-after: auto;
+    }
+    .sheet-stage {
+      position: relative;
+      width: 100%;
+    }
+    .sheet-drawing {
+      position: absolute;
+      object-fit: contain;
+      pointer-events: none;
+      z-index: 2;
     }
     .sheet-meta {
       display: flex;
@@ -860,8 +1022,7 @@ export function buildPrintableDocumentHtml(
       font-size: ${fontSize};
     }
     .form-table td {
-      border: ${gridBorder};
-      padding: 5px 7px;
+      padding: 4px 6px;
       vertical-align: middle;
       word-wrap: break-word;
       overflow-wrap: anywhere;
@@ -871,7 +1032,7 @@ export function buildPrintableDocumentHtml(
       color: #14532d;
       font-size: 12px;
       font-weight: 700;
-      padding: 8px;
+      padding: 7px 8px;
       border-bottom: 1.5px solid #106c43;
     }
     .cell-header {

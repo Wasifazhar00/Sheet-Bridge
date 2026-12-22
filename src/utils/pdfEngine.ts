@@ -1,8 +1,9 @@
 import * as pdfjsLib from "pdfjs-dist";
 import type { ColumnSide, ParsedPdfDocument, PdfLine, PdfTextToken, ProgressCallback } from "../types";
 
-import { detectScript, hasLatin, hasUrdu, isCorruptedGlyphNoise, normalizeUrduText, stripCorruptedGlyphs } from "./urduText";
 import { extractStructuredFormPairs } from "./tableParser";
+import { recognizeCanvasOfflineOcr } from "./ocrEngine";
+import { detectScript, hasLatin, hasUrdu, isCorruptedGlyphNoise, normalizeUrduText, stripCorruptedGlyphs } from "./urduText";
 
 // Use Vite BASE_URL so both web PWA ("/pdf.worker.min.mjs") and Electron file:// ("./pdf.worker.min.mjs") work offline
 const baseUrl = import.meta.env.BASE_URL || "/";
@@ -195,9 +196,14 @@ function groupItemsIntoLinesAndSegments(
 
 const yieldUi = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
+export interface ParsePdfOptions {
+  enableOfflineOcr?: boolean;
+}
+
 export async function parseFlatPdf(
   file: File,
-  onProgress?: ProgressCallback
+  onProgress?: ProgressCallback,
+  options?: ParsePdfOptions
 ): Promise<ParsedPdfDocument> {
   onProgress?.({ percent: 6, detail: `Reading ${file.name}...` });
   const originalBuffer = await file.arrayBuffer();
@@ -209,44 +215,138 @@ export async function parseFlatPdf(
     useSystemFonts: true,
   });
 
-  const pdf = await loadingTask.promise;
-  const pageCount = pdf.numPages;
+  let pageCount = 0;
   const allLines: PdfLine[] = [];
   const allSegments: PdfLine[] = [];
   const pageTokenList: { page: number; width: number; height: number; tokens: PdfTextToken[] }[] = [];
+  const pageDimensions: Record<number, { width: number; height: number }> = {};
   let totalSplitRows = 0;
+  let ocrUsed = false;
+  let ocrConfSum = 0;
+  let ocrPageCount = 0;
 
-  for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
-    const startPct = 18 + Math.round(((pageNum - 1) / pageCount) * 62);
-    onProgress?.({
-      percent: startPct,
-      detail: `${file.name} — Page ${pageNum} of ${pageCount}`,
-      current: pageNum,
-      total: pageCount,
-    });
-    const page = await pdf.getPage(pageNum);
-    const viewport = page.getViewport({ scale: 1 });
-    const content = await page.getTextContent();
-    const items = content.items as unknown as RawTextItem[];
-    const w = viewport.width || 612;
-    const h = viewport.height || 792;
-    const { lines, segments, rawTokens, splitCount } = groupItemsIntoLinesAndSegments(
-      items,
-      pageNum,
-      w
-    );
-    allLines.push(...lines);
-    allSegments.push(...segments);
-    pageTokenList.push({ page: pageNum, width: w, height: h, tokens: rawTokens });
-    totalSplitRows += splitCount;
-    const endPct = 18 + Math.round((pageNum / pageCount) * 62);
-    onProgress?.({
-      percent: endPct,
-      detail: `${file.name} — Page ${pageNum} of ${pageCount}`,
-      current: pageNum,
-      total: pageCount,
-    });
-    await yieldUi();
+  try {
+    const pdf = await loadingTask.promise;
+    pageCount = pdf.numPages;
+
+    for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
+      const startPct = 16 + Math.round(((pageNum - 1) / pageCount) * 64);
+      onProgress?.({
+        percent: startPct,
+        detail: `${file.name} — Page ${pageNum} of ${pageCount}`,
+        current: pageNum,
+        total: pageCount,
+      });
+      const page = await pdf.getPage(pageNum);
+      try {
+        const viewport = page.getViewport({ scale: 1 });
+        const content = await page.getTextContent();
+        const items = content.items as unknown as RawTextItem[];
+        const w = viewport.width || 612;
+        const h = viewport.height || 792;
+        pageDimensions[pageNum] = { width: Math.round(w), height: Math.round(h) };
+
+        let { lines, segments, rawTokens, splitCount } = groupItemsIntoLinesAndSegments(
+          items,
+          pageNum,
+          w
+        );
+
+        const digitalCharCount = lines
+          .map((l) => l.text)
+          .join("")
+          .replace(/\s+/g, "").length;
+
+        // Automatic 100% offline EN + UR OCR fallback when a PDF page is a scan (no selectable text)
+        if (
+          digitalCharCount < 8 &&
+          options?.enableOfflineOcr !== false &&
+          typeof document !== "undefined"
+        ) {
+          const ocrScale = 2.0;
+          const ocrViewport = page.getViewport({ scale: ocrScale });
+          const offscreen = document.createElement("canvas");
+          offscreen.width = Math.max(1, Math.floor(ocrViewport.width));
+          offscreen.height = Math.max(1, Math.floor(ocrViewport.height));
+          const offCtx = offscreen.getContext("2d");
+
+          try {
+            if (offCtx) {
+              offCtx.fillStyle = "#FFFFFF";
+              offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
+              onProgress?.({
+                percent: startPct + 2,
+                detail: `Offline EN+UR OCR on page ${pageNum} of ${pageCount}...`,
+                current: pageNum,
+                total: pageCount,
+              });
+
+              await page.render({
+                canvas: offscreen,
+                canvasContext: offCtx,
+                viewport: ocrViewport,
+              }).promise;
+
+              const ocrResult = await recognizeCanvasOfflineOcr(
+                offscreen,
+                w,
+                h,
+                ocrScale,
+                (sub) => {
+                  const span = Math.round((64 / pageCount) * sub);
+                  onProgress?.({
+                    percent: Math.min(82, startPct + span),
+                    detail: `Offline EN+UR OCR on page ${pageNum}/${pageCount} (${Math.round(sub * 100)}%)`,
+                    current: pageNum,
+                    total: pageCount,
+                  });
+                }
+              );
+
+              if (ocrResult.tokens.length > 0) {
+                ocrUsed = true;
+                ocrConfSum += ocrResult.avgConfidence;
+                ocrPageCount += 1;
+
+                const fakeItems: RawTextItem[] = ocrResult.tokens.map((tok) => ({
+                  str: tok.text,
+                  transform: [1, 0, 0, tok.height, tok.x, tok.y],
+                  width: tok.width,
+                  height: tok.height,
+                }));
+                const ocrGrouped = groupItemsIntoLinesAndSegments(fakeItems, pageNum, w);
+                lines = ocrGrouped.lines;
+                segments = ocrGrouped.segments;
+                rawTokens = ocrGrouped.rawTokens;
+                splitCount = ocrGrouped.splitCount;
+              }
+            }
+          } catch {
+            // Keep gracefully empty if OCR worker fails on an unusual scan
+          } finally {
+            offscreen.width = 0;
+            offscreen.height = 0;
+          }
+        }
+
+        allLines.push(...lines);
+        allSegments.push(...segments);
+        pageTokenList.push({ page: pageNum, width: w, height: h, tokens: rawTokens });
+        totalSplitRows += splitCount;
+      } finally {
+        page.cleanup?.();
+      }
+      const endPct = 16 + Math.round((pageNum / pageCount) * 64);
+      onProgress?.({
+        percent: endPct,
+        detail: `${file.name} — Page ${pageNum} of ${pageCount}`,
+        current: pageNum,
+        total: pageCount,
+      });
+      await yieldUi();
+    }
+  } finally {
+    await loadingTask.destroy().catch(() => {});
   }
 
   onProgress?.({ percent: 86, detail: "Detecting tables, sections & bilingual fields..." });
@@ -256,8 +356,8 @@ export async function parseFlatPdf(
   const hasTextLayer = fullText.replace(/\s+/g, "").length >= 10;
   const script = detectScript(fullText);
   const hasSideBySideColumns = totalSplitRows >= 2;
+  const ocrConfidence = ocrPageCount > 0 ? Math.round(ocrConfSum / ocrPageCount) : undefined;
 
-  await loadingTask.destroy();
   onProgress?.({ percent: 100, detail: `Finished ${file.name}` });
 
   return {
@@ -269,6 +369,9 @@ export async function parseFlatPdf(
     pairs,
     fullText,
     hasTextLayer,
+    ocrUsed,
+    ocrConfidence,
+    pageDimensions,
     script,
     hasSideBySideColumns,
     hasLegacyEncodedUrdu,
@@ -281,41 +384,51 @@ export async function renderPdfPageToCanvas(
   buffer: ArrayBuffer,
   pageNumber: number,
   canvas: HTMLCanvasElement,
-  scale = 1.4
+  scale = 1.4,
+  shouldAbort?: () => boolean
 ): Promise<{ width: number; height: number }> {
   const loadingTask = pdfjsLib.getDocument({
     data: buffer.slice(0),
     useSystemFonts: true,
   });
-  const pdf = await loadingTask.promise;
-  const safePage = Math.max(1, Math.min(pageNumber, pdf.numPages));
-  const page = await pdf.getPage(safePage);
-  const viewport = page.getViewport({ scale });
+  try {
+    const pdf = await loadingTask.promise;
+    if (shouldAbort?.()) return { width: 0, height: 0 };
+    const safePage = Math.max(1, Math.min(pageNumber, pdf.numPages));
+    const page = await pdf.getPage(safePage);
+    try {
+      if (shouldAbort?.()) return { width: 0, height: 0 };
+      const viewport = page.getViewport({ scale });
 
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
-    await loadingTask.destroy();
-    throw new Error("Canvas context unavailable");
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        throw new Error("Canvas context unavailable");
+      }
+
+      const outputScale = window.devicePixelRatio || 1;
+      canvas.width = Math.floor(viewport.width * outputScale);
+      canvas.height = Math.floor(viewport.height * outputScale);
+      canvas.style.width = `${Math.floor(viewport.width)}px`;
+      canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+      ctx.setTransform(outputScale, 0, 0, outputScale, 0, 0);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, viewport.width, viewport.height);
+
+      const renderTask = page.render({
+        canvas,
+        canvasContext: ctx,
+        viewport,
+      });
+      await renderTask.promise;
+
+      return { width: viewport.width, height: viewport.height };
+    } finally {
+      page.cleanup?.();
+    }
+  } finally {
+    await loadingTask.destroy().catch(() => {});
   }
-
-  const outputScale = window.devicePixelRatio || 1;
-  canvas.width = Math.floor(viewport.width * outputScale);
-  canvas.height = Math.floor(viewport.height * outputScale);
-  canvas.style.width = `${Math.floor(viewport.width)}px`;
-  canvas.style.height = `${Math.floor(viewport.height)}px`;
-
-  ctx.setTransform(outputScale, 0, 0, outputScale, 0, 0);
-  ctx.fillStyle = "#FFFFFF";
-  ctx.fillRect(0, 0, viewport.width, viewport.height);
-
-  await page.render({
-    canvas,
-    canvasContext: ctx,
-    viewport,
-  }).promise;
-
-  await loadingTask.destroy();
-  return { width: viewport.width, height: viewport.height };
 }
 
 /**

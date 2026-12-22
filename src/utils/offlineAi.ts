@@ -1,12 +1,21 @@
 import type {
   AiAuditFinding,
   AiAuditResult,
+  AiFieldSuggestion,
+  AiMiniToolsConfig,
+  CustomSynonymEntry,
   ExtractedFieldValue,
   LearnedRule,
   ParsedPdfDocument,
   SheetTemplate,
   WorkbookColumnInfo,
 } from "../types";
+import {
+  classifyValueEntity,
+  DEFAULT_AI_TOOLS_CONFIG,
+  explainFieldToLabel,
+  suggestOcrDigitRepair,
+} from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
 import { isValidIbanMod97 } from "./validation";
 
@@ -18,6 +27,9 @@ export interface OfflineAiReadItem {
   confidence: number;
   normX?: number;
   normY?: number;
+  normW?: number;
+  normH?: number;
+  aiReason?: string;
 }
 
 export interface OfflineAiReadResponse {
@@ -404,22 +416,42 @@ function scoreFieldForLabel(
   fieldKey: string,
   fieldLabel: string,
   anchors: string[],
-  learnedAliases: string[] = []
-): number {
-  const candidates = [
+  learnedAliases: string[] = [],
+  customSynonyms: CustomSynonymEntry[] = [],
+  matchingMode: AiMiniToolsConfig["matchingMode"] = "balanced"
+): { score: number; reason: string } {
+  const combinedAnchors = Array.from(
+    new Set([
+      ...anchors,
+      ...learnedAliases,
+      ...(FIELD_ALIASES[fieldKey] ?? []),
+    ])
+  );
+  const sem = explainFieldToLabel(
+    fieldKey,
     fieldLabel,
-    fieldKey.replace(/_/g, " "),
-    ...anchors,
-    ...learnedAliases,
-    ...(FIELD_ALIASES[fieldKey] ?? []),
-  ];
-  let best = 0;
+    combinedAnchors,
+    rawLabel,
+    customSynonyms,
+    matchingMode
+  );
+  if (sem.score >= 64) {
+    return { score: sem.score, reason: sem.reason };
+  }
+
+  // Backup token/fuzzy check against extended alias list
+  let best = sem.score;
+  let bestReason = sem.reason;
+  const candidates = [fieldLabel, fieldKey.replace(/_/g, " "), ...combinedAnchors];
   for (const c of candidates) {
     const s = fuzzyScore(rawLabel, c);
-    if (s > best) best = s;
-    if (best === 100) return 100;
+    if (s > best) {
+      best = s;
+      bestReason = `Phrase match · "${rawLabel}" ↔ "${c}"`;
+    }
+    if (best === 100) break;
   }
-  return best;
+  return { score: best, reason: bestReason };
 }
 
 function matchesValueType(value: string, fieldKey: string, fieldType: string): boolean {
@@ -467,18 +499,22 @@ function contradictsFieldType(value: string, fieldKey: string, fieldType: string
   return false;
 }
 
-// ---------- 1. Offline AI Smart Re-Read (Digital Urdu/English PDFs) ----------
+// ---------- 1. Offline AI Smart Re-Read (Digital & OCR Urdu/English PDFs) ----------
 
 export function offlineSmartExtract(
   doc: ParsedPdfDocument,
   template: SheetTemplate,
   currentFields: ExtractedFieldValue[],
-  learnedRules: LearnedRule[] = []
+  learnedRules: LearnedRule[] = [],
+  customSynonyms: CustomSynonymEntry[] = [],
+  aiConfig: AiMiniToolsConfig = DEFAULT_AI_TOOLS_CONFIG
 ): OfflineAiReadResponse {
-  if (!doc.hasTextLayer) {
+  const hasAnyContent =
+    doc.hasTextLayer || doc.pairs.length > 0 || doc.lines.length > 0;
+  if (!hasAnyContent) {
     return {
       fields: [],
-      summary: "No embedded text layer found (scanned PDF). Enter values manually or use local OCR on Windows.",
+      summary: "No digital text or OCR tokens found on this document.",
     };
   }
 
@@ -487,29 +523,42 @@ export function offlineSmartExtract(
   const groundedBlankKeys = new Set<string>();
   const currentByKey = new Map(currentFields.map((f) => [f.key, f]));
   const tplLearned = learnedRules.filter((r) => r.templateId === template.id);
+  const mode = aiConfig?.matchingMode || "balanced";
+  const minThreshold = mode === "strict" ? 84 : mode === "broad" ? 72 : 76;
 
   // Pass 0: Reserve pairs already bound to existing extracted fields & detect genuinely blank cells in PDF
   for (const field of currentFields) {
     const curVal = field.value.trim();
     const curLabel = field.sourceLabel ? normalizeText(field.sourceLabel) : "";
-    for (const pair of doc.pairs) {
-      if (curLabel && normalizeText(pair.label) === curLabel) {
-        usedPairs.add(pair.id);
-        if (!pair.value.trim() && !curVal) {
-          groundedBlankKeys.add(field.key);
-        }
-        break;
+    const exactLabelPair = curLabel
+      ? doc.pairs.find(
+          (pair) =>
+            normalizeText(pair.label) === curLabel &&
+            (!field.occurrence || pair.occurrence === field.occurrence) &&
+            (!field.page || pair.page === field.page)
+        ) || doc.pairs.find((pair) => normalizeText(pair.label) === curLabel)
+      : undefined;
+
+    if (exactLabelPair) {
+      usedPairs.add(exactLabelPair.id);
+      if (!exactLabelPair.value.trim() && !curVal) {
+        groundedBlankKeys.add(field.key);
       }
-      if (curVal && pair.value.trim() && normalizeText(pair.value) === normalizeText(curVal)) {
-        usedPairs.add(pair.id);
-        break;
+      continue;
+    }
+
+    if (curVal) {
+      const matchedValPair = doc.pairs.find(
+        (pair) => pair.value.trim() && normalizeText(pair.value) === normalizeText(curVal)
+      );
+      if (matchedValPair) {
+        usedPairs.add(matchedValPair.id);
       }
     }
   }
 
   for (const rule of template.fields) {
     const existing = currentByKey.get(rule.key);
-    // Keep operator's manual or learned entries untouched
     if (existing && (existing.source === "manual" || existing.source === "learned") && existing.value.trim()) {
       continue;
     }
@@ -518,23 +567,25 @@ export function offlineSmartExtract(
       .filter((r) => r.fieldKey === rule.key && r.sourceLabel)
       .map((r) => r.sourceLabel);
 
-    // Check if PDF explicitly contains this label with a blank cell — keep blank strictly!
     let hasExplicitBlankCell = groundedBlankKeys.has(rule.key);
     let bestPairScore = 0;
+    let bestPairReason = "";
     let bestPair: (typeof doc.pairs)[number] | null = null;
 
     for (const pair of doc.pairs) {
-      const labelScore = scoreFieldForLabel(
+      const { score: labelScore, reason } = scoreFieldForLabel(
         pair.label,
         rule.key,
         rule.label,
         rule.anchors,
-        learnedAliases
+        learnedAliases,
+        customSynonyms,
+        mode
       );
-      if (labelScore < 74) continue;
+      if (labelScore < minThreshold - 6) continue;
 
       if (!pair.value || !pair.value.trim()) {
-        if (labelScore >= 78 && (!usedPairs.has(pair.id) || existing?.sourceLabel === pair.label)) {
+        if (labelScore >= minThreshold && (!usedPairs.has(pair.id) || existing?.sourceLabel === pair.label)) {
           hasExplicitBlankCell = true;
         }
         continue;
@@ -561,15 +612,15 @@ export function offlineSmartExtract(
       if (score > bestPairScore) {
         bestPairScore = score;
         bestPair = pair;
+        bestPairReason = reason;
       }
     }
 
     if (hasExplicitBlankCell && !existing?.value.trim()) {
-      // Label exists in the PDF with a blank cell — respect PDF reality and keep blank!
       continue;
     }
 
-    if (bestPair && bestPairScore >= 82) {
+    if (bestPair && bestPairScore >= minThreshold) {
       const cleanedVal =
         rule.type === "text" && rule.key.includes("address")
           ? applySpacingCleanup(bestPair.value)
@@ -578,27 +629,33 @@ export function offlineSmartExtract(
       const curVal = existing?.value.trim() ?? "";
       if (!curVal || (existing?.source === "mini-ai" && curVal !== cleanedVal)) {
         usedPairs.add(bestPair.id);
+        const conf = Math.min(98, Math.max(70, Math.round(bestPairScore * 0.94)));
         out.push({
           key: rule.key,
           value: cleanedVal,
           sourceLabel: bestPair.label,
           page: bestPair.page,
-          confidence: Math.min(97, Math.max(72, Math.round(bestPairScore * 0.9))),
+          confidence: conf,
           normX: bestPair.normX,
           normY: bestPair.normY,
+          normW: bestPair.normW,
+          normH: bestPair.normH,
+          aiReason: bestPairReason
+            ? `${bestPairReason} · p.${bestPair.page} · ${conf}%`
+            : `Semantic match · "${bestPair.label}" · p.${bestPair.page}`,
         });
       }
       continue;
     }
 
-    // Strict fallback shape scan only for unmistakable globally formatted identifiers (IBAN & Email)
+    // Strict fallback shape scan only for globally unambiguous formats (IBAN & Email)
     if (!existing?.value.trim() && !hasExplicitBlankCell) {
-      let shapeMatch: { text: string; page: number } | null = null;
+      let shapeMatch: { text: string; page: number; lineText: string } | null = null;
       if (rule.key === "iban") {
         for (const line of doc.lines) {
           const m = line.text.replace(/\s+/g, "").match(/PK\d{2}[A-Z]{4}\d{16}/i);
           if (m) {
-            shapeMatch = { text: m[0].toUpperCase(), page: line.page };
+            shapeMatch = { text: m[0].toUpperCase(), page: line.page, lineText: line.text };
             break;
           }
         }
@@ -606,7 +663,7 @@ export function offlineSmartExtract(
         for (const line of doc.lines) {
           const m = line.text.match(/\b[^\s@]+@[^\s@]+\.[^\s@]{2,}\b/);
           if (m) {
-            shapeMatch = { text: m[0], page: line.page };
+            shapeMatch = { text: m[0], page: line.page, lineText: line.text };
             break;
           }
         }
@@ -618,6 +675,7 @@ export function offlineSmartExtract(
           value: shapeMatch.text,
           page: shapeMatch.page,
           confidence: 86,
+          aiReason: `Format detected on p.${shapeMatch.page} · 86%`,
         });
       }
     }
@@ -627,9 +685,196 @@ export function offlineSmartExtract(
     fields: out,
     summary:
       out.length > 0
-        ? "Offline fuzzy matching & spacing cleanup complete (blank cells kept blank)."
+        ? `Offline Semantic AI matched ${out.length} field${out.length === 1 ? "" : "s"} (blank cells kept blank).`
         : "All extractable fields already look up to date.",
   };
+}
+
+/**
+ * Context Value Rescue ("Deep Rescue"): hunts unconsumed PDF boxes/lines when
+ * target fields are still missing without overwriting explicitly blank form labels.
+ * Returns preview suggestions only so operator retains full 1-click control.
+ */
+export function runValueContextRescue(
+  doc: ParsedPdfDocument,
+  currentFields: ExtractedFieldValue[],
+  template: SheetTemplate,
+  customSynonyms: CustomSynonymEntry[] = [],
+  aiConfig: AiMiniToolsConfig = DEFAULT_AI_TOOLS_CONFIG
+): Record<string, AiFieldSuggestion> {
+  const suggestions: Record<string, AiFieldSuggestion> = {};
+  const usedValues = new Set(
+    currentFields
+      .map((f) => normalizeText(f.value))
+      .filter((v) => v.length >= 2)
+  );
+  const usedLabels = new Set(
+    currentFields
+      .map((f) => (f.sourceLabel ? normalizeText(f.sourceLabel) : ""))
+      .filter(Boolean)
+  );
+
+  for (const field of currentFields) {
+    // Only rescue truly missing fields that were NOT grounded as blank cells on the PDF
+    if (field.value.trim() || field.sourceLabel) continue;
+    const rule = template.fields.find((r) => r.key === field.key);
+    if (!rule) continue;
+
+    // 1. Check unconsumed Key-Value pairs with broad semantic/entity similarity
+    let bestCandidate: {
+      val: string;
+      reason: string;
+      sourceLabel?: string;
+      page: number;
+      normX?: number;
+      normY?: number;
+      normW?: number;
+      normH?: number;
+      score: number;
+    } | null = null;
+
+    for (const pair of doc.pairs) {
+      if (!pair.value.trim()) continue;
+      if (usedValues.has(normalizeText(pair.value))) continue;
+      if (usedLabels.has(normalizeText(pair.label))) continue;
+      if (contradictsFieldType(pair.value, rule.key, rule.type)) continue;
+
+      const { score: labelScore, reason } = scoreFieldForLabel(
+        pair.label,
+        rule.key,
+        rule.label,
+        rule.anchors,
+        [],
+        customSynonyms,
+        "broad"
+      );
+      const entity = classifyValueEntity(pair.value);
+      let entityBonus = 0;
+      if ((rule.key.includes("cnic") || rule.key.includes("identity")) && entity === "cnic") entityBonus = 22;
+      else if (rule.key === "iban" && entity === "iban") entityBonus = 25;
+      else if (rule.type === "phone" && entity === "mobile") entityBonus = 20;
+      else if (rule.key.includes("city") && entity === "city") entityBonus = 22;
+      else if (rule.key === "occupation" && entity === "occupation") entityBonus = 20;
+      else if (rule.type === "email" && entity === "email") entityBonus = 25;
+
+      const total = labelScore + entityBonus;
+      if (total >= 68 && (!bestCandidate || total > bestCandidate.score)) {
+        bestCandidate = {
+          val: pair.value.trim(),
+          reason:
+            reason ||
+            `Context rescue · PDF box "${pair.label}" matches ${entity !== "unknown" ? entity : rule.label}`,
+          sourceLabel: pair.label,
+          page: pair.page,
+          normX: pair.normX,
+          normY: pair.normY,
+          normW: pair.normW,
+          normH: pair.normH,
+          score: total,
+        };
+      }
+    }
+
+    // 2. Fallback: look at raw lines for unmistakable gazetteer/entity values if still unfound
+    if (!bestCandidate && aiConfig.valueContextRescue) {
+      for (const line of doc.lines) {
+        const cleanLine = line.text.trim();
+        if (!cleanLine || cleanLine.length > 80) continue;
+        if (usedValues.has(normalizeText(cleanLine))) continue;
+        const entity = classifyValueEntity(cleanLine);
+
+        const matchesCity = rule.key.includes("city") && entity === "city";
+        const matchesOcc = rule.key === "occupation" && entity === "occupation";
+        const matchesBank = rule.key === "branch" && entity === "bank";
+        if (matchesCity || matchesOcc || matchesBank) {
+          bestCandidate = {
+            val: cleanLine,
+            reason: `Gazetteer rescue · recognized ${entity} "${cleanLine}" on p.${line.page}`,
+            page: line.page,
+            score: 72,
+          };
+          break;
+        }
+      }
+    }
+
+    if (bestCandidate) {
+      suggestions[field.key] = {
+        suggestedValue: bestCandidate.val,
+        reason: bestCandidate.reason,
+        kind: "context-rescue",
+        sourceLabel: bestCandidate.sourceLabel,
+        page: bestCandidate.page,
+        normX: bestCandidate.normX,
+        normY: bestCandidate.normY,
+        normW: bestCandidate.normW,
+        normH: bestCandidate.normH,
+      };
+    }
+  }
+
+  return suggestions;
+}
+
+/**
+ * Generates non-destructive inline preview fix hints (OCR glyph repairs,
+ * spacing cleanup, CNIC dash normalization) without mutating extracted values automatically.
+ */
+export function enrichPreviewSuggestions(
+  doc: ParsedPdfDocument,
+  fields: ExtractedFieldValue[],
+  template: SheetTemplate,
+  customSynonyms: CustomSynonymEntry[] = [],
+  aiConfig: AiMiniToolsConfig = DEFAULT_AI_TOOLS_CONFIG
+): ExtractedFieldValue[] {
+  const rescueMap = aiConfig.valueContextRescue
+    ? runValueContextRescue(doc, fields, template, customSynonyms, aiConfig)
+    : {};
+
+  return fields.map((f) => {
+    if (f.aiSuggestion) return f;
+
+    if (f.value.trim()) {
+      if (aiConfig.ocrDigitRepair) {
+        const repaired = suggestOcrDigitRepair(f.value, f.key, f.type);
+        if (repaired) {
+          return {
+            ...f,
+            aiSuggestion: {
+              suggestedValue: repaired.repaired,
+              reason: repaired.reason,
+              kind: "ocr-repair",
+            },
+          };
+        }
+      }
+
+      if (f.type === "text" && f.value.length >= 4) {
+        const cleaned = applySpacingCleanup(f.value);
+        if (cleaned !== f.value.trim()) {
+          return {
+            ...f,
+            aiSuggestion: {
+              suggestedValue: cleaned,
+              reason: `Fix broken PDF spacing → "${cleaned}"`,
+              kind: "format",
+            },
+          };
+        }
+      }
+      return f;
+    }
+
+    const rescued = rescueMap[f.key];
+    if (rescued) {
+      return {
+        ...f,
+        aiSuggestion: rescued,
+      };
+    }
+
+    return f;
+  });
 }
 
 // ---------- 2. Offline AI Checker Officer (Semantic Audit, 100% Local) ----------
@@ -869,7 +1114,8 @@ export function offlineAuditRecord(
 export function offlineSmartMapWorkbook(
   columns: WorkbookColumnInfo[],
   template: SheetTemplate,
-  learnedRules: LearnedRule[] = []
+  learnedRules: LearnedRule[] = [],
+  customSynonyms: CustomSynonymEntry[] = []
 ): { letter: string; fieldKey: string; confidence: number }[] {
   const results: { letter: string; fieldKey: string; confidence: number }[] = [];
   const tplLearned = learnedRules.filter((r) => r.templateId === template.id);
@@ -884,12 +1130,14 @@ export function offlineSmartMapWorkbook(
       const learnedAliases = tplLearned
         .filter((r) => r.fieldKey === field.key && r.sourceLabel)
         .map((r) => r.sourceLabel);
-      const score = scoreFieldForLabel(
+      const { score } = scoreFieldForLabel(
         col.header,
         field.key,
         field.label,
         field.anchors,
-        learnedAliases
+        learnedAliases,
+        customSynonyms,
+        "balanced"
       );
       if (score > bestScore) {
         bestScore = score;

@@ -1,4 +1,6 @@
 import type {
+  AiMiniToolsConfig,
+  CustomSynonymEntry,
   ExtractedFieldValue,
   ExtractionResult,
   FieldRule,
@@ -13,7 +15,15 @@ import type {
   SheetTemplate,
 } from "../types";
 import { matchLearnedRuleToPair } from "./learningEngine";
-import { FIELD_ALIASES } from "./offlineAi";
+import {
+  enrichPreviewSuggestions,
+  FIELD_ALIASES,
+  offlineSmartExtract,
+} from "./offlineAi";
+import {
+  DEFAULT_AI_TOOLS_CONFIG,
+  explainFieldToLabel,
+} from "./semanticBrain";
 import {
   cleanBilingualEdge,
   hasUrdu,
@@ -118,13 +128,15 @@ function scoreValuePlausibility(value: string, rule: FieldRule): number {
 }
 
 /**
- * Tier 2: Offline Mini AI matching against structured FormKeyValuePairs.
- * Handles 2-column & 4-column tables, repeated labels (Present vs Permanent City),
- * section context (PEP vs Next of Kin), and leaves blank cells genuinely empty!
+ * Tier 2: Offline Semantic & Spatial Form/Table Pair Matcher.
+ * Handles 2-column & 4-column tables, acronyms/synonyms, custom user synonyms,
+ * repeated labels (Present vs Permanent City), section context, and keeps blanks blank.
  */
 function trySmartTableMatch(
   rule: FieldRule,
-  pairs: FormKeyValuePair[]
+  pairs: FormKeyValuePair[],
+  customSynonyms: CustomSynonymEntry[] = [],
+  matchingMode: AiMiniToolsConfig["matchingMode"] = "balanced"
 ): ExtractedFieldValue | null {
   if (pairs.length === 0) return null;
 
@@ -133,16 +145,33 @@ function trySmartTableMatch(
     .map((a) => a.trim())
     .filter(Boolean);
 
+  const minSemThreshold = matchingMode === "strict" ? 76 : matchingMode === "broad" ? 64 : 68;
   let bestPair: FormKeyValuePair | null = null;
   let bestScore = 0;
+  let bestReason = "";
 
   for (const pair of pairs) {
-    let labelScore = 0;
-    for (const anchor of candidateAnchors) {
-      const s = scoreLabelSimilarity(pair.label, anchor);
-      if (s > labelScore) labelScore = s;
+    const sem = explainFieldToLabel(
+      rule.key,
+      rule.label,
+      candidateAnchors,
+      pair.label,
+      customSynonyms,
+      matchingMode
+    );
+    let labelScore = sem.score;
+    let labelReason = sem.reason;
+
+    if (labelScore < minSemThreshold) {
+      for (const anchor of candidateAnchors) {
+        const s = scoreLabelSimilarity(pair.label, anchor);
+        if (s > labelScore) {
+          labelScore = s;
+          labelReason = `Table label · "${pair.label}" ↔ "${anchor}"`;
+        }
+      }
     }
-    if (labelScore < 68) continue;
+    if (labelScore < minSemThreshold) continue;
 
     let totalScore = labelScore;
 
@@ -166,7 +195,6 @@ function trySmartTableMatch(
       }
     }
 
-    // Bonus for non-empty plausible values, but keep strong exact-label blank cells so we don't steal wrong fields!
     if (pair.value) {
       totalScore += scoreValuePlausibility(pair.value, rule);
     }
@@ -174,14 +202,14 @@ function trySmartTableMatch(
     if (totalScore > bestScore) {
       bestScore = totalScore;
       bestPair = pair;
+      bestReason = labelReason;
     }
   }
 
-  if (!bestPair || bestScore < 72) return null;
+  if (!bestPair || bestScore < 70) return null;
 
-  // If the best matched form cell is genuinely empty (e.g. Email Address, Next of Kin CNIC, Employer No),
-  // return an empty smart-table result so lower-tier heuristics do NOT pollute it with a wrong value!
   const value = bestPair.value ? cleanValueByType(bestPair.value, rule.type) : "";
+  const conf = value ? Math.min(99, Math.max(62, Math.round(bestScore * 0.85))) : 0;
 
   return {
     fieldId: rule.id,
@@ -197,7 +225,12 @@ function trySmartTableMatch(
     page: bestPair.page,
     normX: bestPair.normX,
     normY: bestPair.normY,
-    confidence: value ? Math.min(99, Math.max(60, Math.round(bestScore * 0.8))) : 0,
+    normW: bestPair.normW,
+    normH: bestPair.normH,
+    confidence: conf,
+    aiReason: value
+      ? `${bestReason || `Matched "${bestPair.label}"`} · p.${bestPair.page} · ${conf}%`
+      : `PDF label "${bestPair.label}" is blank on p.${bestPair.page}`,
   };
 }
 
@@ -256,9 +289,11 @@ function findAnchorInLine(
     return null;
   }
 
+  const cleanAnchor = normalizeUrduText(anchor);
+  if (!cleanAnchor) return null;
   const boundaryPrefix = matchAnchor === "total" ? "(?<!sub\\s?)(?<!sub-)" : "";
   const inlineRe = new RegExp(
-    `${boundaryPrefix}\\b${escapeRegExp(anchor)}\\b\\s*(?:[:\\-#=]|\\s{2,})\\s*(.+)$`,
+    `${boundaryPrefix}(?<![A-Za-z0-9_])${escapeRegExp(cleanAnchor)}(?![A-Za-z0-9_])\\s*(?:[:\\-#=]|\\s{2,})\\s*(.+)$`,
     "i"
   );
   const inlineMatch = normLine.match(inlineRe);
@@ -363,6 +398,10 @@ function tryAnchorMatch(
             sourceLabel: anchor,
             page: line.page,
             column: line.column,
+            normX: line.tokens[0] ? Math.round((line.tokens[0].x / 612) * 1000) / 1000 : undefined,
+            normY: Math.round((1 - line.y / 792) * 1000) / 1000,
+            normW: 0.35,
+            normH: 0.025,
             confidence: 84,
           };
         }
@@ -392,6 +431,10 @@ function tryAnchorMatch(
               sourceLabel: anchor,
               page: nextLine.page,
               column: nextLine.column,
+              normX: nextLine.tokens[0] ? Math.round((nextLine.tokens[0].x / 612) * 1000) / 1000 : undefined,
+              normY: Math.round((1 - nextLine.y / 792) * 1000) / 1000,
+              normW: 0.35,
+              normH: 0.025,
               confidence: 72,
             };
           }
@@ -500,12 +543,15 @@ export function detectBestTemplate(
 export function extractFieldsFromDocument(
   doc: ParsedPdfDocument,
   template: SheetTemplate,
-  learnedRules: LearnedRule[] = []
+  learnedRules: LearnedRule[] = [],
+  customSynonyms: CustomSynonymEntry[] = [],
+  aiConfig: AiMiniToolsConfig = DEFAULT_AI_TOOLS_CONFIG
 ): ExtractionResult {
   const fields: ExtractedFieldValue[] = [];
   const rowValues: Record<string, string> = {};
   const candidateLines = doc.segments.length > 0 ? doc.segments : doc.lines;
   const tplLearned = learnedRules.filter((r) => r.templateId === template.id);
+  const matchingMode = aiConfig?.matchingMode || "balanced";
 
   const allKnownAnchors = new Set<string>();
   for (const f of template.fields) {
@@ -517,6 +563,12 @@ export function extractFieldsFromDocument(
     for (const alias of FIELD_ALIASES[f.key] ?? []) {
       const norm = normalizeForMatching(alias);
       if (norm) allKnownAnchors.add(norm);
+    }
+    for (const syn of customSynonyms) {
+      if (syn.targetKey === f.key) {
+        const norm = normalizeForMatching(syn.phrase);
+        if (norm) allKnownAnchors.add(norm);
+      }
     }
   }
 
@@ -541,7 +593,12 @@ export function extractFieldsFromDocument(
           page: pairHit.page,
           normX: pairHit.normX,
           normY: pairHit.normY,
+          normW: pairHit.normW,
+          normH: pairHit.normH,
           confidence: cleaned ? 100 : 0,
+          aiReason: cleaned
+            ? `Learned memory · "${pairHit.label}" · p.${pairHit.page} · 100%`
+            : `Learned label "${pairHit.label}" is blank on p.${pairHit.page}`,
           originalValue: cleaned,
           learnedRuleId: learnedRule.id,
         });
@@ -550,12 +607,15 @@ export function extractFieldsFromDocument(
       }
     }
 
-    // Tier 2: Offline Mini AI Spatial Form/Table Pair Match
-    const smartHit = trySmartTableMatch(rule, doc.pairs);
+    // Tier 2: Offline Semantic & Spatial Form/Table Pair Match
+    const smartHit = trySmartTableMatch(rule, doc.pairs, customSynonyms, matchingMode);
     if (smartHit) {
-      // If the exact form cell exists and is blank, keep it strictly blank! Never invent defaults.
       if (smartHit.source === "smart-table" && smartHit.value) {
-        fields.push({ ...smartHit, originalValue: smartHit.value });
+        fields.push({
+          ...smartHit,
+          ocrConfidence: doc.ocrUsed ? doc.ocrConfidence : undefined,
+          originalValue: smartHit.value,
+        });
         rowValues[rule.key] = smartHit.value;
         continue;
       }
@@ -578,7 +638,18 @@ export function extractFieldsFromDocument(
       tryHeuristicMatch(rule, candidateLines);
 
     if (match) {
-      fields.push({ ...match, originalValue: match.value });
+      const reason =
+        match.source === "regex"
+          ? `Pattern regex match${match.page ? ` · p.${match.page}` : ""} · ${match.confidence ?? 90}%`
+          : match.source === "heuristic"
+          ? `Format heuristic${match.page ? ` · p.${match.page}` : ""} · ${match.confidence ?? 70}%`
+          : `Label anchor "${match.sourceLabel || rule.label}"${match.page ? ` · p.${match.page}` : ""} · ${match.confidence ?? 80}%`;
+      fields.push({
+        ...match,
+        aiReason: reason,
+        ocrConfidence: doc.ocrUsed ? doc.ocrConfidence : undefined,
+        originalValue: match.value,
+      });
       rowValues[rule.key] = match.value;
     } else {
       fields.push({
@@ -595,16 +666,62 @@ export function extractFieldsFromDocument(
     }
   }
 
+  // Tier 6 (Auto-run default): Semantic Mini AI pass across unresolved fields + preview fix suggestions
+  let finalFields = fields;
+  if (aiConfig?.autoMatchOnDrop !== false) {
+    const aiResp = offlineSmartExtract(
+      doc,
+      template,
+      finalFields,
+      learnedRules,
+      customSynonyms,
+      aiConfig
+    );
+    if (aiResp.fields.length > 0) {
+      const aiMap = new Map(aiResp.fields.map((item) => [item.key, item]));
+      finalFields = finalFields.map((f) => {
+        if (f.value.trim() || f.sourceLabel) return f;
+        const hit = aiMap.get(f.key);
+        if (!hit || !hit.value.trim()) return f;
+        rowValues[f.key] = hit.value;
+        return {
+          ...f,
+          value: hit.value,
+          source: "mini-ai",
+          sourceLabel: hit.sourceLabel || f.sourceLabel,
+          page: hit.page ?? f.page,
+          normX: hit.normX ?? f.normX,
+          normY: hit.normY ?? f.normY,
+          normW: hit.normW ?? f.normW,
+          normH: hit.normH ?? f.normH,
+          confidence: hit.confidence,
+          aiReason: hit.aiReason || `Semantic AI · ${hit.confidence}%`,
+          originalValue: hit.value,
+        };
+      });
+    }
+
+    finalFields = enrichPreviewSuggestions(
+      doc,
+      finalFields,
+      template,
+      customSynonyms,
+      aiConfig
+    );
+  }
+
   return {
     templateId: template.id,
     templateName: template.name,
     fileName: doc.fileName,
     extractedAt: doc.extractedAt,
-    fields,
+    fields: finalFields,
     rowValues,
     rawText: doc.fullText,
     pageCount: doc.pageCount,
     hasTextLayer: doc.hasTextLayer,
+    ocrUsed: doc.ocrUsed,
+    ocrConfidence: doc.ocrConfidence,
     script: doc.script,
     hasSideBySideColumns: doc.hasSideBySideColumns,
     hasLegacyEncodedUrdu: doc.hasLegacyEncodedUrdu,

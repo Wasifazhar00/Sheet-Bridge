@@ -2,6 +2,7 @@ import JSZip from "jszip";
 import * as XLSX from "xlsx";
 import type {
   AnalyzedSheetInfo,
+  CustomSynonymEntry,
   FormSheetSlot,
   ProgressCallback,
   SheetRole,
@@ -10,77 +11,8 @@ import type {
   WorkbookProfile,
 } from "../types";
 import { columnIndexToLetter } from "./excelEngine";
+import { explainFieldToLabel } from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
-
-const BANK_FIELD_SYNONYMS: Record<string, string[]> = {
-  account_number: [
-    "account number", "account no", "acct no", "acc no", "a/c no", "ac no",
-    "a/c #", "account #", "acc#", "اکاؤنٹ نمبر",
-  ],
-  iban: ["iban", "iban no", "iban number", "international bank account"],
-  cif_no: [
-    "cif", "cif no", "cif number", "customer id", "cust id", "customer no",
-    "client id", "سی آئی ایف",
-  ],
-  title_of_account: [
-    "title of account", "account title", "account name", "customer name",
-    "client name", "applicant name", "holder name", "full name", "name",
-    "name as per cnic", "اکاؤنٹ ٹائٹل", "نام",
-  ],
-  father_husband_name: [
-    "father name", "father/ husband name", "father / husband name", "f/h name",
-    "guardian name", "husband name", "s/o", "d/o", "w/o", "والد کا نام",
-  ],
-  mother_name: ["mother name", "mother's name", "والدہ کا نام"],
-  identity_no: [
-    "cnic", "cnic no", "cnic number", "nic", "nic no", "id no", "id card",
-    "identity no", "identity number", "snic", "national id", "شناختی نمبر",
-  ],
-  cnic_issue_date: ["cnic issue date", "issue date", "date of issue", "issued on"],
-  cnic_expiry_date: ["cnic expiry date", "expiry date", "date of expiry", "valid till", "valid upto"],
-  date_of_birth: ["date of birth", "dob", "birth date", "birthday", "تاریخ پیدائش"],
-  place_of_birth: ["place of birth", "pob", "birth place"],
-  mobile_no: [
-    "mobile", "mobile no", "mobile number", "cell", "cell no", "phone",
-    "phone no", "contact", "contact no", "tel", "telephone", "موبائل",
-  ],
-  email_address: ["email", "e-mail", "email address", "mail id", "ای میل"],
-  present_address: [
-    "present address", "current address", "mailing address", "residential address",
-    "correspondence address", "address", "پتہ",
-  ],
-  present_city: ["present city", "current city", "city", "شہر"],
-  permanent_address: ["permanent address", "home address", "مستقل پتہ"],
-  permanent_city: ["permanent city"],
-  gender: ["gender", "sex", "جنس"],
-  religion: ["religion", "مذہب"],
-  marital_status: ["marital status", "married", "ازدواجی حیثیت"],
-  nationality: ["nationality", "citizenship", "شہریت"],
-  residence_status: ["residence status", "residency", "residential status"],
-  occupation: ["occupation", "profession", "job", "employment type", "پیشہ"],
-  employer_name: ["employer name", "employer", "company", "organization", "department name"],
-  employer_group: ["employer group", "sector"],
-  consumer_segment: ["consumer segment", "segment", "customer segment"],
-  department: ["department", "dept", "محکمہ"],
-  designation: ["designation", "rank", "post", "job title", "عہدہ"],
-  monthly_income: ["monthly income", "income", "salary", "annual income", "آمدنی"],
-  account_type: ["account type", "product", "product name", "type of account", "اکاؤنٹ کی قسم"],
-  currency: ["currency", "ccy", "کرنسی"],
-  opening_date: ["opening date", "account opening date", "a/c opening date", "date", "تاریخ"],
-  customer_type: ["customer type", "client type"],
-  zakat_exempted: ["zakat", "zakat exempt", "zakat exempted", "cz-50"],
-  purpose_of_account: ["purpose of account", "purpose", "account purpose"],
-  source_of_income: ["source of income", "source of funds", "income source"],
-  next_of_kin_name: ["next of kin", "nok name", "nominee", "nominee name", "kin name"],
-  next_of_kin_cnic: ["next of kin cnic", "nok cnic", "nominee cnic"],
-  next_of_kin_relation: ["next of kin relation", "nok relation", "nominee relation", "relationship"],
-  next_of_kin_contact: ["next of kin contact", "nok contact", "nok mobile", "nominee mobile"],
-  debit_card: ["debit card", "atm card", "card preference", "card type"],
-  cheque_book: ["cheque book", "check book", "cheque book required"],
-  fatca_status: ["fatca", "fatca status"],
-  branch: ["branch", "branch name", "branch code", "br code", "br name", "برانچ"],
-  opening_officer: ["opening officer", "account opening officer", "officer", "officer name", "prepared by"],
-};
 
 function decodeXmlEntities(text: string): string {
   return text
@@ -142,65 +74,50 @@ async function sheetHasDrawingsOrMedia(zip: JSZip, xmlPath: string): Promise<boo
   return /drawing|image|chart|oleObject|vmlDrawing/i.test(relsXml);
 }
 
-function scoreLabelMatch(rawLabel: string, fieldKey: string, fieldLabel: string, anchors: string[]): number {
+function scoreLabelMatch(
+  rawLabel: string,
+  fieldKey: string,
+  fieldLabel: string,
+  anchors: string[],
+  customSynonyms: CustomSynonymEntry[] = []
+): number {
   const norm = normalizeForMatching(rawLabel)
     .replace(/[:?()\[\]]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (!norm || norm.length < 2) return 0;
 
-  const candidates = new Set<string>([
-    normalizeForMatching(fieldLabel),
-    normalizeForMatching(fieldKey.replace(/_/g, " ")),
-    ...anchors.map((a) => normalizeForMatching(a)),
-    ...(BANK_FIELD_SYNONYMS[fieldKey] ?? []).map((s) => normalizeForMatching(s)),
-  ]);
-
-  let best = 0;
-  for (const cand of candidates) {
-    if (!cand || cand.length < 2) continue;
-    if (norm === cand) return 100;
-    if (norm.includes(cand) && cand.length >= 4) {
-      best = Math.max(best, 84);
-    } else if (cand.includes(norm) && norm.length >= 4) {
-      best = Math.max(best, 76);
-    } else {
-      const aTokens = norm.split(" ").filter((w) => w.length >= 2);
-      const bTokens = cand.split(" ").filter((w) => w.length >= 2);
-      if (aTokens.length > 0 && bTokens.length > 0) {
-        let hits = 0;
-        for (const t of aTokens) {
-          if (bTokens.includes(t)) hits += 1;
-        }
-        const ratio = hits / Math.max(aTokens.length, bTokens.length);
-        if (hits >= 1 && ratio >= 0.5) {
-          best = Math.max(best, Math.round(52 + ratio * 30));
-        }
-      }
-    }
-  }
-  return best;
+  return explainFieldToLabel(
+    fieldKey,
+    fieldLabel,
+    anchors,
+    rawLabel,
+    customSynonyms,
+    "balanced"
+  ).score;
 }
 
 /**
- * Offline AI matcher: picks the best PDF template field key for a given Excel header or Form Sheet label.
+ * Unified Offline Semantic AI matcher: picks the best PDF field key for a given
+ * Excel header or Form Sheet label using acronyms, custom synonyms, and vectors.
  */
 export function suggestFieldKeyForLabel(
   label: string,
-  template: SheetTemplate
+  template: SheetTemplate,
+  customSynonyms: CustomSynonymEntry[] = []
 ): { fieldKey: string; confidence: number } {
   let bestKey = "";
   let bestScore = 0;
 
   for (const field of template.fields) {
-    const score = scoreLabelMatch(label, field.key, field.label, field.anchors);
+    const score = scoreLabelMatch(label, field.key, field.label, field.anchors, customSynonyms);
     if (score > bestScore) {
       bestScore = score;
       bestKey = field.key;
     }
   }
 
-  return bestScore >= 60 ? { fieldKey: bestKey, confidence: bestScore } : { fieldKey: "", confidence: 0 };
+  return bestScore >= 64 ? { fieldKey: bestKey, confidence: bestScore } : { fieldKey: "", confidence: 0 };
 }
 
 /**
@@ -269,7 +186,8 @@ function formulaReferencesSheet(formula: string, targetSheetName: string): boole
 function extractMasterColumns(
   ws: XLSX.WorkSheet,
   headerRow: number,
-  template: SheetTemplate
+  template: SheetTemplate,
+  customSynonyms: CustomSynonymEntry[] = []
 ): WorkbookColumnInfo[] {
   const ref = ws["!ref"];
   if (!ref) return [];
@@ -298,7 +216,7 @@ function extractMasterColumns(
       }
     }
 
-    const suggestion = suggestFieldKeyForLabel(header, template);
+    const suggestion = suggestFieldKeyForLabel(header, template, customSynonyms);
     cols.push({
       index: c,
       letter: columnIndexToLetter(c),
@@ -320,7 +238,8 @@ function extractMasterColumns(
 function extractFormSlots(
   ws: XLSX.WorkSheet,
   template: SheetTemplate,
-  masterSheetName: string
+  masterSheetName: string,
+  customSynonyms: CustomSynonymEntry[] = []
 ): FormSheetSlot[] {
   const ref = ws["!ref"];
   if (!ref) return [];
@@ -351,7 +270,7 @@ function extractFormSlots(
       // Skip numbers/dates/codes acting as values
       if (/^[\d.,/\-:+\s]+$/.test(rawText)) continue;
 
-      const suggestion = suggestFieldKeyForLabel(rawText, template);
+      const suggestion = suggestFieldKeyForLabel(rawText, template, customSynonyms);
       if (!suggestion.fieldKey || suggestion.confidence < 72) continue;
 
       // Target value cell is immediately after the merged span of this label cell
@@ -367,7 +286,7 @@ function extractFormSlots(
 
       // Don't pick another text label as a value cell
       if (!hasFormula && currentValue) {
-        const nextMatch = suggestFieldKeyForLabel(currentValue, template);
+        const nextMatch = suggestFieldKeyForLabel(currentValue, template, customSynonyms);
         if (nextMatch.confidence >= 84 && nextMatch.fieldKey !== suggestion.fieldKey) {
           continue;
         }
@@ -416,7 +335,8 @@ export async function analyzeExcelWorkbook(
   template: SheetTemplate,
   existingId?: string,
   forcedMasterSheetName?: string,
-  onProgress?: ProgressCallback
+  onProgress?: ProgressCallback,
+  customSynonyms: CustomSynonymEntry[] = []
 ): Promise<WorkbookProfile> {
   onProgress?.({ percent: 8, detail: `Opening ${fileName}...` });
   await yieldUi();
@@ -497,7 +417,7 @@ export async function analyzeExcelWorkbook(
       const ws = wb.Sheets[sp.name];
       if (!ws) continue;
       const { headerRow, rowCount } = detectHeaderRow(ws);
-      const cols = extractMasterColumns(ws, headerRow, template);
+      const cols = extractMasterColumns(ws, headerRow, template, customSynonyms);
       const mappedCount = cols.filter((c) => Boolean(c.mappedFieldKey)).length;
       const incoming = incomingLinkCounts.get(sp.name) ?? 0;
       const hasMerges = (ws["!merges"]?.length ?? 0) > 0;
@@ -569,8 +489,8 @@ export async function analyzeExcelWorkbook(
       role = "form";
     }
 
-    const columns = role === "master" ? extractMasterColumns(ws, headerRow, template) : [];
-    const formSlots = role === "form" ? extractFormSlots(ws, template, bestMasterName) : [];
+    const columns = role === "master" ? extractMasterColumns(ws, headerRow, template, customSynonyms) : [];
+    const formSlots = role === "form" ? extractFormSlots(ws, template, bestMasterName, customSynonyms) : [];
 
     sheets.push({
       name: sp.name,
@@ -617,7 +537,8 @@ export async function reanalyzeWorkbookWithOptions(
   buffer: ArrayBuffer,
   template: SheetTemplate,
   masterSheetName?: string,
-  onProgress?: ProgressCallback
+  onProgress?: ProgressCallback,
+  customSynonyms: CustomSynonymEntry[] = []
 ): Promise<WorkbookProfile> {
   const fresh = await analyzeExcelWorkbook(
     profile.fileName,
@@ -625,7 +546,8 @@ export async function reanalyzeWorkbookWithOptions(
     template,
     profile.id,
     masterSheetName || profile.masterSheetName,
-    onProgress
+    onProgress,
+    customSynonyms
   );
   return {
     ...fresh,

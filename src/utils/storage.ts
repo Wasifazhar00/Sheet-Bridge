@@ -157,6 +157,11 @@ export async function parseAndVerifyPortableBackup(
       data.templates.some((t) => t.id === data.activeTemplateId)
         ? data.activeTemplateId
         : data.templates[0]?.id || DEFAULT_TEMPLATES[0].id,
+    customSynonyms: Array.isArray(data.customSynonyms) ? data.customSynonyms : undefined,
+    aiToolsConfig:
+      data.aiToolsConfig && typeof data.aiToolsConfig === "object"
+        ? data.aiToolsConfig
+        : undefined,
   };
 
   const check = await verifyBackupChecksum(normalized);

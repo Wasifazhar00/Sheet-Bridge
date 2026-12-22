@@ -1,0 +1,1077 @@
+import type {
+  AiMiniToolsConfig,
+  CustomSynonymEntry,
+  FieldRule,
+  FieldType,
+} from "../types";
+import { normalizeForMatching } from "./urduText";
+
+const CUSTOM_SYNONYMS_KEY = "sheetbridge_custom_synonyms_v1";
+const AI_CONFIG_KEY = "sheetbridge_ai_tools_config_v1";
+
+export const DEFAULT_AI_TOOLS_CONFIG: AiMiniToolsConfig = {
+  autoMatchOnDrop: true,
+  autoLearnSingleEdit: true,
+  ocrDigitRepair: true,
+  valueContextRescue: true,
+  matchingMode: "balanced",
+};
+
+interface SemanticPackJson {
+  version: number;
+  name: string;
+  axes: string[];
+  acronyms: Record<string, string>;
+  romanUrduEquiv: Record<string, string>;
+  gazetteer: {
+    cities: string[];
+    banks: string[];
+    occupations: string[];
+    honorifics: string[];
+  };
+  vocabVectors: Record<string, number[]>;
+  trigramVectors: Record<string, number[]>;
+  phraseContextWeights: Record<string, { v: number[]; tag: string }>;
+}
+
+// ---------- Compact built-in fallback knowledge (available immediately from frame 0) ----------
+
+const FALLBACK_ACRONYMS: Record<string, string> = {
+  cnic: "computerized national identity card",
+  snic: "smart national identity card",
+  nic: "national identity card",
+  nicop: "national identity card overseas pakistanis",
+  dob: "date of birth",
+  pob: "place of birth",
+  doi: "date of issue",
+  doe: "date of expiry",
+  nok: "next of kin",
+  ntn: "national tax number",
+  tin: "taxpayer identification number",
+  iban: "international bank account number",
+  cif: "customer information file",
+  ac: "account",
+  "a/c": "account",
+  acct: "account",
+  acc: "account",
+  acnt: "account",
+  br: "branch",
+  brcode: "branch code",
+  brname: "branch name",
+  mob: "mobile",
+  tel: "telephone",
+  occ: "occupation",
+  desig: "designation",
+  dept: "department",
+  emp: "employer",
+  sal: "salary",
+  inc: "income",
+  perm: "permanent",
+  pres: "present",
+  res: "residential",
+  addr: "address",
+  rel: "relation",
+  ccy: "currency",
+  curr: "currency",
+  chq: "cheque",
+  atm: "debit card",
+  pep: "politically exposed person",
+  zkt: "zakat",
+  "s/o": "son of father name",
+  "d/o": "daughter of father name",
+  "w/o": "wife of husband name",
+  "f/h": "father husband name",
+  ao: "account opening officer",
+  shanakhti: "identity card",
+  walid: "father",
+  walida: "mother",
+  shohar: "husband",
+  pata: "address",
+  shehar: "city",
+  amadni: "income",
+  tankhwa: "salary",
+  pesha: "occupation",
+  mazhab: "religion",
+  jins: "gender",
+  waris: "next of kin",
+};
+
+const STOPWORDS = new Set([
+  "of", "the", "and", "or", "for", "to", "in", "on", "by", "as", "per", "with",
+  "no", "num", "number", "no.", "#", "details", "detail", "info", "information",
+  "please", "enter", "if", "any", "applicable",
+]);
+
+const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
+  identity_no: [
+    "cnic", "snic", "nic", "nicop", "poc", "computerized national identity card",
+    "national identity card", "national id", "national id card", "identity card",
+    "identity number", "identity no", "id card", "id card no", "id no", "id number",
+    "nadra id", "citizen id", "shanakhti card", "shanakhti number", "شناختی کارڈ", "شناختی نمبر",
+  ],
+  title_of_account: [
+    "title of account", "account title", "account name", "holder name", "applicant name",
+    "customer name", "client name", "full name", "name as per cnic", "name of applicant",
+    "name of customer", "account holder", "signatory name", "نام", "اکاؤنٹ ٹائٹل",
+  ],
+  father_husband_name: [
+    "father husband name", "father name", "fathers name", "husband name", "guardian name",
+    "parent name", "f/h name", "s/o", "d/o", "w/o", "son of", "daughter of", "wife of",
+    "walid ka naam", "walidiyat", "shohar ka naam", "والد کا نام", "شوہر کا نام", "ولدیت",
+  ],
+  mother_name: [
+    "mother name", "mothers name", "maiden name", "mother maiden name", "walida ka naam", "والدہ کا نام",
+  ],
+  account_number: [
+    "account number", "account no", "acct no", "acc no", "a/c no", "ac no", "acnt no",
+    "bank account number", "bank account no", "account id", "khata number", "اکاؤنٹ نمبر", "کھاتہ نمبر",
+  ],
+  iban: [
+    "iban", "iban number", "iban no", "international bank account number", "بین الاقوامی اکاؤنٹ نمبر",
+  ],
+  cif_no: [
+    "cif", "cif no", "cif number", "customer id", "cust id", "client id", "customer number", "سی آئی ایف",
+  ],
+  date_of_birth: [
+    "date of birth", "dob", "birth date", "birthday", "birthdate", "tareekh e paidaish", "تاریخ پیدائش",
+  ],
+  place_of_birth: [
+    "place of birth", "pob", "birth place", "birthplace", "city of birth", "jagah paidaish", "جائے پیدائش",
+  ],
+  cnic_issue_date: [
+    "cnic issue date", "issue date", "date of issue", "issued on", "issuance date", "اجراء کی تاریخ",
+  ],
+  cnic_expiry_date: [
+    "cnic expiry date", "expiry date", "date of expiry", "valid till", "valid upto", "valid until",
+    "exp date", "expiration date", "میعاد ختم",
+  ],
+  mobile_no: [
+    "mobile", "mobile no", "mobile number", "mob", "mob no", "cell", "cell no", "cell number",
+    "phone", "phone no", "phone number", "contact", "contact no", "contact number",
+    "tel", "telephone", "rabta number", "موبائل", "فون نمبر",
+  ],
+  email_address: [
+    "email", "e-mail", "email address", "email id", "mail id", "ای میل",
+  ],
+  present_address: [
+    "present address", "current address", "residential address", "res address", "mailing address",
+    "correspondence address", "postal address", "temporary address", "address", "mojoda pata", "موجودہ پتہ", "پتہ",
+  ],
+  permanent_address: [
+    "permanent address", "perm address", "home address", "native address", "mustaqil pata", "مستقل پتہ",
+  ],
+  present_city: ["present city", "current city", "city", "town", "municipality", "shehar", "شہر"],
+  permanent_city: ["permanent city", "perm city", "home city"],
+  gender: ["gender", "sex", "jins", "جنس"],
+  religion: ["religion", "faith", "creed", "mazhab", "مذہب"],
+  marital_status: ["marital status", "married", "civil status", "izdawaji haisiyat", "ازدواجی حیثیت"],
+  nationality: ["nationality", "citizenship", "country of citizenship", "shehriyat", "شہریت"],
+  residence_status: ["residence status", "residency", "resident status", "residential status", "رہائشی حیثیت"],
+  occupation: ["occupation", "occ", "profession", "job", "employment type", "vocation", "pesha", "پیشہ"],
+  employer_name: [
+    "employer name", "employer", "company name", "company", "organization", "org name", "workplace", "آجر کا نام",
+  ],
+  designation: ["designation", "desig", "rank", "post", "job title", "position", "عہدہ"],
+  department: ["department", "dept", "division", "محکمہ"],
+  monthly_income: [
+    "monthly income", "income", "salary", "monthly salary", "gross income", "annual income",
+    "remuneration", "emoluments", "earnings", "mahana amadni", "tankhwa", "آمدنی",
+  ],
+  account_type: ["account type", "type of account", "product", "product name", "scheme", "acc type", "اکاؤنٹ کی قسم"],
+  currency: ["currency", "ccy", "curr", "account currency", "کرنسی"],
+  opening_date: ["opening date", "account opening date", "date of opening", "a/c opening date", "date op", "تاریخ"],
+  branch: ["branch", "branch name", "branch code", "br code", "br name", "برانچ"],
+  opening_officer: ["opening officer", "account opening officer", "officer", "officer name", "prepared by"],
+  zakat_exempted: ["zakat", "zkt", "zakat exempt", "zakat exempted", "cz 50", "cz50", "زکوٰۃ"],
+  next_of_kin_name: ["next of kin", "nok", "nok name", "nominee", "nominee name", "kin name", "waris ka naam"],
+  next_of_kin_cnic: ["next of kin cnic", "nok cnic", "nominee cnic", "nok id"],
+  next_of_kin_relation: ["next of kin relation", "nok relation", "nominee relation", "relationship", "waris se rishta"],
+  next_of_kin_contact: ["next of kin contact", "nok contact", "nok mobile", "nominee contact", "nominee mobile"],
+  debit_card: ["debit card", "atm card", "atm", "card preference", "card type"],
+  name_on_debit_card: ["name on debit card", "card name", "name on card"],
+  cheque_book: ["cheque book", "check book", "chq book", "cheque book required"],
+  fatca_status: ["fatca", "fatca status", "us indicia"],
+  pep_exposed: ["pep", "pep exposed", "politically exposed", "politically exposed person"],
+  ntn: ["ntn", "national tax number", "tax number", "filer status", "tax status", "tin"],
+};
+
+const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
+  [["title", "titl"], ["no", "num", "number", "nmbr"]],
+  [["name"], ["cnic", "nic", "no", "number"]],
+  [["present", "current", "mailing", "correspondence"], ["permanent", "perm"]],
+  [["city", "town", "tehsil"], ["identity", "cnic", "address", "street"]],
+  [["issue", "issued", "issuance"], ["expiry", "expired", "expiration", "exp", "valid"]],
+  [["debit"], ["credit"]],
+  [["father", "husband", "guardian", "walid", "shohar"], ["mother", "walida", "maiden"]],
+  [["applicant", "customer", "holder"], ["kin", "nominee", "nok", "waris"]],
+  [["opening"], ["birth", "dob"]],
+  [["email", "mail"], ["address", "residential", "permanent"]],
+  [["branch", "br"], ["title", "cnic", "birth"]],
+];
+
+let loadedPack: SemanticPackJson | null = null;
+let loadPromise: Promise<{ loaded: boolean; sizeBytes: number; vocabCount: number }> | null = null;
+let loadedSizeBytes = 0;
+
+let citySet = new Set<string>([
+  "karachi", "lahore", "islamabad", "rawalpindi", "faisalabad", "multan", "peshawar",
+  "quetta", "sialkot", "gujranwala", "hyderabad", "bahawalpur", "sargodha", "sukkur",
+  "sadiqabad", "rahim yar khan", "gujrat", "jhelum", "abbottabad", "mardan",
+]);
+let bankSet = new Set<string>([
+  "national bank of pakistan", "nbp", "habib bank", "hbl", "mcb", "ubl", "meezan bank",
+  "bank alfalah", "allied bank", "bank al habib", "faysal bank", "js bank", "askari bank",
+]);
+let occupationSet = new Set<string>([
+  "salaried", "business", "self employed", "farmer", "engineer", "doctor", "teacher",
+  "government servant", "housewife", "retired", "student", "lawyer", "accountant",
+]);
+let honorificSet = new Set<string>([
+  "mr", "mrs", "ms", "miss", "mst", "dr", "engr", "prof", "syed", "haji", "hafiz",
+]);
+
+function hydratePack(pack: SemanticPackJson, sizeBytes: number): void {
+  loadedPack = pack;
+  loadedSizeBytes = sizeBytes;
+  if (pack.gazetteer?.cities?.length) citySet = new Set(pack.gazetteer.cities);
+  if (pack.gazetteer?.banks?.length) bankSet = new Set(pack.gazetteer.banks);
+  if (pack.gazetteer?.occupations?.length) occupationSet = new Set(pack.gazetteer.occupations);
+  if (pack.gazetteer?.honorifics?.length) honorificSet = new Set(pack.gazetteer.honorifics);
+}
+
+/**
+ * Loads the ~1.4 MB offline semantic vector & gazetteer pack cleanly in browser,
+ * Electron portable build, or Node test runners. Always resolves gracefully.
+ */
+export async function initSemanticBrain(): Promise<{
+  loaded: boolean;
+  sizeBytes: number;
+  vocabCount: number;
+}> {
+  if (loadedPack) {
+    return {
+      loaded: true,
+      sizeBytes: loadedSizeBytes,
+      vocabCount: Object.keys(loadedPack.vocabVectors || {}).length,
+    };
+  }
+  if (loadPromise) return loadPromise;
+
+  loadPromise = (async () => {
+    try {
+      if (typeof fetch !== "undefined" && typeof window !== "undefined") {
+        const base =
+          typeof import.meta !== "undefined" &&
+          (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL
+            ? (import.meta as { env?: { BASE_URL?: string } }).env!.BASE_URL!
+            : "./";
+        const cleanBase = base.endsWith("/") ? base : `${base}/`;
+        const resp = await fetch(`${cleanBase}ai-pack/semantic-brain-v1.json`);
+        if (resp.ok) {
+          const text = await resp.text();
+          const parsed = JSON.parse(text) as SemanticPackJson;
+          hydratePack(parsed, text.length);
+          return {
+            loaded: true,
+            sizeBytes: text.length,
+            vocabCount: Object.keys(parsed.vocabVectors || {}).length,
+          };
+        }
+      }
+    } catch {
+      // Fallback gracefully below
+    }
+
+    // Node/tsx environment fallback (for deterministic CLI tests)
+    try {
+      const nodeRequire = (0, eval)("require") as (id: string) => unknown;
+      const fsMod = nodeRequire("fs") as { existsSync: (p: string) => boolean; readFileSync: (p: string, enc: string) => string };
+      const pathMod = nodeRequire("path") as { resolve: (...p: string[]) => string };
+      const candidate = pathMod.resolve(process.cwd(), "public/ai-pack/semantic-brain-v1.json");
+      if (fsMod.existsSync(candidate)) {
+        const text = fsMod.readFileSync(candidate, "utf8");
+        const parsed = JSON.parse(text) as SemanticPackJson;
+        hydratePack(parsed, Buffer.byteLength(text, "utf8"));
+        return {
+          loaded: true,
+          sizeBytes: Buffer.byteLength(text, "utf8"),
+          vocabCount: Object.keys(parsed.vocabVectors || {}).length,
+        };
+      }
+    } catch {
+      // Ignore in browser sandboxes
+    }
+
+    return { loaded: false, sizeBytes: 0, vocabCount: 0 };
+  })();
+
+  return loadPromise;
+}
+
+export function getSemanticBrainStatus(): {
+  loaded: boolean;
+  sizeBytes: number;
+  vocabCount: number;
+  gazetteerCount: number;
+} {
+  return {
+    loaded: Boolean(loadedPack),
+    sizeBytes: loadedSizeBytes,
+    vocabCount: loadedPack ? Object.keys(loadedPack.vocabVectors || {}).length : Object.keys(FALLBACK_ACRONYMS).length,
+    gazetteerCount: citySet.size + bankSet.size + occupationSet.size + honorificSet.size,
+  };
+}
+
+// ---------- Persistence: Custom Synonyms & AI Mini Tools Config ----------
+
+export function loadCustomSynonyms(): CustomSynonymEntry[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_SYNONYMS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomSynonyms(items: CustomSynonymEntry[]): void {
+  try {
+    localStorage.setItem(CUSTOM_SYNONYMS_KEY, JSON.stringify(items));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
+export function upsertCustomSynonym(
+  existing: CustomSynonymEntry[],
+  params: {
+    phrase: string;
+    targetKey: string;
+    targetLabel: string;
+    origin: CustomSynonymEntry["origin"];
+  }
+): { list: CustomSynonymEntry[]; added: CustomSynonymEntry | null } {
+  const cleanPhrase = params.phrase.replace(/\s+/g, " ").trim();
+  const norm = normalizeBasic(cleanPhrase);
+  if (!norm || norm.length < 2 || !params.targetKey) {
+    return { list: existing, added: null };
+  }
+
+  const idx = existing.findIndex(
+    (s) => normalizeBasic(s.phrase) === norm && s.targetKey === params.targetKey
+  );
+  const now = new Date().toISOString();
+
+  if (idx >= 0) {
+    const updatedItem: CustomSynonymEntry = {
+      ...existing[idx],
+      phrase: cleanPhrase,
+      targetLabel: params.targetLabel || existing[idx].targetLabel,
+      useCount: (existing[idx].useCount || 0) + 1,
+    };
+    const nextList = existing.map((s, i) => (i === idx ? updatedItem : s));
+    return { list: nextList, added: updatedItem };
+  }
+
+  const newEntry: CustomSynonymEntry = {
+    id: `syn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    phrase: cleanPhrase,
+    targetKey: params.targetKey,
+    targetLabel: params.targetLabel,
+    origin: params.origin,
+    createdAt: now,
+    useCount: 1,
+  };
+  return { list: [newEntry, ...existing].slice(0, 400), added: newEntry };
+}
+
+export function loadAiMiniToolsConfig(): AiMiniToolsConfig {
+  try {
+    const raw = localStorage.getItem(AI_CONFIG_KEY);
+    if (!raw) return DEFAULT_AI_TOOLS_CONFIG;
+    return { ...DEFAULT_AI_TOOLS_CONFIG, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_AI_TOOLS_CONFIG;
+  }
+}
+
+export function saveAiMiniToolsConfig(cfg: AiMiniToolsConfig): void {
+  try {
+    localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(cfg));
+  } catch {
+    // Ignore cleanly
+  }
+}
+
+// ---------- Normalization, Acronym Expansion & Initialisms ----------
+
+export function normalizeBasic(raw: string): string {
+  return normalizeForMatching(raw)
+    .toLowerCase()
+    .replace(/([a-z])\.([a-z])/g, "$1$2") // c.n.i.c -> cnic
+    .replace(/[:?()\[\]{}/\\.,;_#*]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function canonicalizePhrase(raw: string): {
+  normalized: string;
+  expanded: string;
+  tokens: string[];
+  meaningfulTokens: string[];
+  initialism: string;
+} {
+  const normalized = normalizeBasic(raw);
+  if (!normalized) {
+    return { normalized: "", expanded: "", tokens: [], meaningfulTokens: [], initialism: "" };
+  }
+
+  const acronymDict = loadedPack?.acronyms || FALLBACK_ACRONYMS;
+  const rawTokens = normalized.split(" ").filter(Boolean);
+
+  // Check bigram contractions like "a c" -> "account", "s o" -> "son of father name"
+  const expandedTokens: string[] = [];
+  for (let i = 0; i < rawTokens.length; i++) {
+    const t = rawTokens[i];
+    const next = rawTokens[i + 1];
+    if (next) {
+      const slashPair = `${t}/${next}`;
+      const spacePair = `${t}${next}`;
+      if (acronymDict[slashPair]) {
+        expandedTokens.push(...acronymDict[slashPair].split(" "));
+        i += 1;
+        continue;
+      }
+      if ((t === "a" && next === "c") || (t === "br" && (next === "cd" || next === "no"))) {
+        if (acronymDict[spacePair]) {
+          expandedTokens.push(...acronymDict[spacePair].split(" "));
+          i += 1;
+          continue;
+        }
+      }
+    }
+    if (acronymDict[t]) {
+      expandedTokens.push(...acronymDict[t].split(" "));
+    } else {
+      expandedTokens.push(t);
+    }
+  }
+
+  const meaningfulTokens = expandedTokens.filter((t) => t.length >= 2 && !STOPWORDS.has(t));
+  const initialismSource = expandedTokens.filter((t) => /^[a-z]{2,}$/.test(t) && !STOPWORDS.has(t));
+  const initialism =
+    initialismSource.length >= 2 && initialismSource.length <= 6
+      ? initialismSource.map((w) => w[0]).join("")
+      : "";
+
+  return {
+    normalized,
+    expanded: expandedTokens.join(" "),
+    tokens: expandedTokens,
+    meaningfulTokens: meaningfulTokens.length > 0 ? meaningfulTokens : expandedTokens,
+    initialism,
+  };
+}
+
+function jaroWinkler(a: string, b: string): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const maxDist = Math.max(0, Math.floor(Math.max(a.length, b.length) / 2) - 1);
+  const aMatched = new Array<boolean>(a.length).fill(false);
+  const bMatched = new Array<boolean>(b.length).fill(false);
+  let matches = 0;
+  for (let i = 0; i < a.length; i++) {
+    const start = Math.max(0, i - maxDist);
+    const end = Math.min(i + maxDist + 1, b.length);
+    for (let j = start; j < end; j++) {
+      if (bMatched[j] || a[i] !== b[j]) continue;
+      aMatched[i] = true;
+      bMatched[j] = true;
+      matches += 1;
+      break;
+    }
+  }
+  if (matches === 0) return 0;
+  let transpositions = 0;
+  let k = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (!aMatched[i]) continue;
+    while (!bMatched[k]) k += 1;
+    if (a[i] !== b[k]) transpositions += 1;
+    k += 1;
+  }
+  const m = matches;
+  const jaro = (m / a.length + m / b.length + (m - transpositions / 2) / m) / 3;
+  let prefix = 0;
+  for (let i = 0; i < Math.min(4, a.length, b.length); i++) {
+    if (a[i] === b[i]) prefix += 1;
+    else break;
+  }
+  return jaro + prefix * 0.1 * (1 - jaro);
+}
+
+function hasConflictingTokens(aWords: string[], bWords: string[]): boolean {
+  const aSet = new Set(aWords);
+  const bSet = new Set(bWords);
+  for (const [groupA, groupB] of CONFLICTING_TOKEN_PAIRS) {
+    const aHas1 = groupA.some((t) => aSet.has(t));
+    const aHas2 = groupB.some((t) => aSet.has(t));
+    const bHas1 = groupA.some((t) => bSet.has(t));
+    const bHas2 = groupB.some((t) => bSet.has(t));
+    if ((aHas1 && !aHas2 && bHas2 && !bHas1) || (aHas2 && !aHas1 && bHas1 && !bHas2)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ---------- 32-Axis Vector Semantic Similarity ----------
+
+function embedPhrase(phraseTokens: string[], normalized: string): Float64Array | null {
+  if (!loadedPack) return null;
+  const vocab = loadedPack.vocabVectors;
+  const trigrams = loadedPack.trigramVectors;
+  const phrases = loadedPack.phraseContextWeights;
+  const vec = new Float64Array(32);
+  let totalWt = 0;
+
+  if (phrases && phrases[normalized]) {
+    const pv = phrases[normalized].v;
+    for (let i = 0; i < 32; i++) vec[i] += pv[i] * 2.0;
+    totalWt += 2.0;
+  }
+
+  for (let idx = 0; idx < phraseTokens.length; idx++) {
+    const tok = phraseTokens[idx];
+    const nextTok = phraseTokens[idx + 1];
+    if (nextTok && phrases?.[`${tok} ${nextTok}`]) {
+      const pv = phrases[`${tok} ${nextTok}`].v;
+      for (let i = 0; i < 32; i++) vec[i] += pv[i] * 1.5;
+      totalWt += 1.5;
+    }
+
+    const vv = vocab?.[tok];
+    if (vv) {
+      for (let i = 0; i < 32; i++) vec[i] += vv[i];
+      totalWt += 1;
+    } else if (trigrams && tok.length >= 3) {
+      const padded = ` ${tok} `;
+      const triSum = new Float64Array(32);
+      let triHits = 0;
+      for (let j = 0; j <= padded.length - 3; j++) {
+        const tri = padded.slice(j, j + 3);
+        const tv = trigrams[tri];
+        if (tv) {
+          for (let d = 0; d < 32; d++) triSum[d] += tv[d];
+          triHits += 1;
+        }
+      }
+      if (triHits > 0) {
+        for (let d = 0; d < 32; d++) vec[d] += (triSum[d] / triHits) * 0.72;
+        totalWt += 0.72;
+      }
+    }
+  }
+
+  if (totalWt === 0) return null;
+  return vec;
+}
+
+function vectorCosineScore(a: Float64Array, b: Float64Array): number {
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < 32; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  if (normA === 0 || normB === 0) return 0;
+  const cos = dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  if (cos <= 0.45) return 0;
+  return Math.min(93, Math.round(58 + cos * 35));
+}
+
+// ---------- Public Semantic Matching & Explanation API ----------
+
+export interface SemanticMatchResult {
+  score: number;
+  mechanism:
+    | "custom-synonym"
+    | "exact"
+    | "acronym"
+    | "concept-cluster"
+    | "vector-semantic"
+    | "fuzzy"
+    | "substring"
+    | "conflict-blocked"
+    | "none";
+  reason: string;
+}
+
+export function scoreSemanticLabelPair(
+  pdfLabel: string,
+  targetCandidate: string,
+  targetKey?: string,
+  customSynonyms: CustomSynonymEntry[] = [],
+  mode: AiMiniToolsConfig["matchingMode"] = "balanced"
+): SemanticMatchResult {
+  const canA = canonicalizePhrase(pdfLabel);
+  const canB = canonicalizePhrase(targetCandidate);
+  if (!canA.normalized || !canB.normalized) {
+    return { score: 0, mechanism: "none", reason: "" };
+  }
+
+  // 0. Instant user-taught custom synonyms for targetKey
+  if (targetKey && customSynonyms.length > 0) {
+    for (const syn of customSynonyms) {
+      if (syn.targetKey !== targetKey) continue;
+      const synNorm = normalizeBasic(syn.phrase);
+      if (!synNorm) continue;
+      if (synNorm === canA.normalized) {
+        return {
+          score: 99,
+          mechanism: "custom-synonym",
+          reason: `Taught synonym · "${pdfLabel}" → "${syn.targetLabel}"`,
+        };
+      }
+      if (jaroWinkler(synNorm, canA.normalized) >= 0.91 && synNorm.length >= 4) {
+        return {
+          score: 95,
+          mechanism: "custom-synonym",
+          reason: `Taught synonym · "${pdfLabel}" ≈ "${syn.phrase}"`,
+        };
+      }
+    }
+  }
+
+  // 1. Exact literal normalization
+  if (canA.normalized === canB.normalized) {
+    return {
+      score: 100,
+      mechanism: "exact",
+      reason: `Exact label match · "${pdfLabel}"`,
+    };
+  }
+
+  // Guard against opposing semantic modifiers (Present vs Permanent, Title vs Number, etc.)
+  if (
+    hasConflictingTokens(canA.tokens, canB.tokens) ||
+    hasConflictingTokens(canA.normalized.split(" "), canB.normalized.split(" "))
+  ) {
+    return { score: 0, mechanism: "conflict-blocked", reason: "" };
+  }
+
+  // 2. Acronym & expanded form match ("cnic" <-> "computerized national identity card")
+  if (canA.expanded && canA.expanded === canB.expanded) {
+    return {
+      score: 97,
+      mechanism: "acronym",
+      reason: `Acronym match · "${pdfLabel}" ↔ "${targetCandidate}"`,
+    };
+  }
+  if (
+    (canA.normalized.length >= 2 && canA.normalized === canB.initialism) ||
+    (canB.normalized.length >= 2 && canB.normalized === canA.initialism)
+  ) {
+    return {
+      score: 95,
+      mechanism: "acronym",
+      reason: `Initialism match · "${pdfLabel}" ↔ "${targetCandidate}"`,
+    };
+  }
+
+  // Roman Urdu pack mapping shortcut
+  if (targetKey && loadedPack?.romanUrduEquiv?.[canA.normalized] === targetKey) {
+    return {
+      score: 94,
+      mechanism: "concept-cluster",
+      reason: `Bilingual Roman-Urdu match · "${pdfLabel}"`,
+    };
+  }
+
+  // 3. Shared core concept cluster hit
+  if (targetKey && CORE_CONCEPT_CLUSTERS[targetKey]) {
+    const cluster = CORE_CONCEPT_CLUSTERS[targetKey];
+    for (const c of cluster) {
+      const cNorm = normalizeBasic(c);
+      if (cNorm === canA.normalized) {
+        return {
+          score: 95,
+          mechanism: "concept-cluster",
+          reason: `Banking concept match · "${pdfLabel}"`,
+        };
+      }
+      if (cNorm === canA.expanded) {
+        return {
+          score: 94,
+          mechanism: "acronym",
+          reason: `Expanded banking term · "${pdfLabel}"`,
+        };
+      }
+    }
+  }
+
+  // 4. Meaningful token overlap & Jaro-Winkler alignment (stopword-cleaned)
+  const aM = canA.meaningfulTokens;
+  const bM = canB.meaningfulTokens;
+  if (aM.length > 0 && bM.length > 0) {
+    let hits = 0;
+    let jwSum = 0;
+    for (const aw of aM) {
+      let best = 0;
+      for (const bw of bM) {
+        if (aw === bw) {
+          best = 1;
+          break;
+        }
+        if (aw.length >= 3 && bw.length >= 3) {
+          const jw = jaroWinkler(aw, bw);
+          if (jw > best) best = jw;
+        }
+      }
+      if (best >= 0.82) {
+        hits += 1;
+        jwSum += best;
+      }
+    }
+    const overlapRatio = hits / Math.max(aM.length, bM.length);
+    if (overlapRatio >= 0.5) {
+      const avgQuality = jwSum / Math.max(1, hits);
+      const tokenScore = Math.min(
+        96,
+        Math.round(52 + overlapRatio * 34 + (avgQuality - 0.82) * 50)
+      );
+      if (tokenScore >= 72) {
+        return {
+          score: tokenScore,
+          mechanism: hits === aM.length && hits === bM.length ? "acronym" : "fuzzy",
+          reason: `Word match · "${pdfLabel}" ↔ "${targetCandidate}"`,
+        };
+      }
+    }
+  }
+
+  // 5. Substring match on concise labels
+  if (
+    canA.normalized.includes(canB.normalized) &&
+    canB.normalized.length >= 4 &&
+    aM.length <= 4 &&
+    bM.length <= 4
+  ) {
+    return {
+      score: Math.round(72 + (canB.normalized.length / canA.normalized.length) * 20),
+      mechanism: "substring",
+      reason: `Partial phrase · "${pdfLabel}" contains "${targetCandidate}"`,
+    };
+  }
+  if (
+    canB.normalized.includes(canA.normalized) &&
+    canA.normalized.length >= 4 &&
+    aM.length <= 4 &&
+    bM.length <= 4
+  ) {
+    return {
+      score: Math.round(66 + (canA.normalized.length / canB.normalized.length) * 20),
+      mechanism: "substring",
+      reason: `Short label · "${pdfLabel}" matches "${targetCandidate}"`,
+    };
+  }
+
+  // 6. Multi-MB Offline Quantized 32-Axis Vector Semantic Similarity
+  const vecA = embedPhrase(canA.meaningfulTokens, canA.normalized);
+  const vecB = embedPhrase(canB.meaningfulTokens, canB.normalized);
+  if (vecA && vecB) {
+    const semScore = vectorCosineScore(vecA, vecB);
+    const minCutoff = mode === "strict" ? 84 : mode === "broad" ? 68 : 76;
+    if (semScore >= minCutoff) {
+      return {
+        score: semScore,
+        mechanism: "vector-semantic",
+        reason: `Semantic AI (${semScore}%) · "${pdfLabel}" ≈ "${targetCandidate}"`,
+      };
+    }
+  }
+
+  // 7. Full-string typo resilience fallback (e.g., "cnci" -> "cnic", "emial" -> "email")
+  const wholeJw = jaroWinkler(canA.normalized, canB.normalized);
+  const jwThreshold = mode === "strict" ? 0.9 : mode === "broad" ? 0.8 : 0.85;
+  if (wholeJw >= jwThreshold && Math.min(canA.normalized.length, canB.normalized.length) >= 4) {
+    const fuzzyVal = Math.round(wholeJw * 92);
+    return {
+      score: fuzzyVal,
+      mechanism: "fuzzy",
+      reason: `Typo-tolerant match · "${pdfLabel}" ≈ "${targetCandidate}"`,
+    };
+  }
+
+  return { score: 0, mechanism: "none", reason: "" };
+}
+
+export function explainFieldToLabel(
+  fieldKey: string,
+  fieldLabel: string,
+  anchors: string[],
+  pdfLabel: string,
+  customSynonyms: CustomSynonymEntry[] = [],
+  mode: AiMiniToolsConfig["matchingMode"] = "balanced"
+): SemanticMatchResult {
+  const canPdf = canonicalizePhrase(pdfLabel);
+  if (!canPdf.normalized) {
+    return { score: 0, mechanism: "none", reason: "" };
+  }
+
+  // 0. Check explicit user-taught custom synonyms first (always honored for this field)
+  if (fieldKey && customSynonyms.length > 0) {
+    for (const syn of customSynonyms) {
+      if (syn.targetKey !== fieldKey) continue;
+      const synNorm = normalizeBasic(syn.phrase);
+      if (!synNorm) continue;
+      if (synNorm === canPdf.normalized) {
+        return {
+          score: 99,
+          mechanism: "custom-synonym",
+          reason: `Taught synonym · "${pdfLabel}" → "${syn.targetLabel}"`,
+        };
+      }
+      if (jaroWinkler(synNorm, canPdf.normalized) >= 0.91 && synNorm.length >= 4) {
+        return {
+          score: 95,
+          mechanism: "custom-synonym",
+          reason: `Taught synonym · "${pdfLabel}" ≈ "${syn.phrase}"`,
+        };
+      }
+    }
+  }
+
+  // Guard field primary identity against opposing modifiers even if a generic anchor (e.g. "address", "پتہ") exists
+  const canFieldId = canonicalizePhrase(`${fieldLabel} ${fieldKey.replace(/_/g, " ")}`);
+  if (
+    hasConflictingTokens(canPdf.tokens, canFieldId.tokens) ||
+    hasConflictingTokens(canPdf.normalized.split(" "), canFieldId.normalized.split(" "))
+  ) {
+    return { score: 0, mechanism: "conflict-blocked", reason: "" };
+  }
+
+  const candidates = Array.from(
+    new Set([
+      fieldLabel,
+      fieldKey.replace(/_/g, " "),
+      ...anchors,
+      ...(CORE_CONCEPT_CLUSTERS[fieldKey] ?? []).slice(0, 12),
+    ])
+  )
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  let best: SemanticMatchResult = { score: 0, mechanism: "none", reason: "" };
+  for (const cand of candidates) {
+    const hit = scoreSemanticLabelPair(pdfLabel, cand, fieldKey, customSynonyms, mode);
+    if (hit.score > best.score) {
+      best = hit;
+    }
+    if (best.score >= 99) break;
+  }
+  return best;
+}
+
+// ---------- Value Entity Classifier & Gazetteer Helper ----------
+
+export type DetectedEntityKind =
+  | "cnic"
+  | "iban"
+  | "mobile"
+  | "email"
+  | "date"
+  | "city"
+  | "bank"
+  | "occupation"
+  | "gender"
+  | "currency"
+  | "amount"
+  | "person_name"
+  | "address"
+  | "unknown";
+
+export function classifyValueEntity(raw: string): DetectedEntityKind {
+  const v = raw.trim();
+  if (!v) return "unknown";
+  const lower = v.toLowerCase();
+
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v)) return "email";
+  if (/^PK\d{2}[A-Z]{4}\d{16}$/i.test(v.replace(/\s+/g, ""))) return "iban";
+  if (/^\d{5}-\d{7}-\d$/.test(v) || /^\d{13}$/.test(v)) return "cnic";
+  if (/^(?:\+92|0092|0)3\d{2}[-\s]?\d{7}$/.test(v)) return "mobile";
+  if (
+    /^\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}$/.test(v) ||
+    /^\d{1,2}[-\/.]\d{1,2}[-\/.]\d{4}$/.test(v)
+  ) {
+    return "date";
+  }
+  if (/^(male|female|transgender|m|f)$/i.test(v)) return "gender";
+  if (/^(pkr|usd|eur|gbp|aed|sar)$/i.test(v)) return "currency";
+  if (citySet.has(lower)) return "city";
+  if (bankSet.has(lower) || Array.from(bankSet).some((b) => b.length >= 5 && lower.includes(b))) {
+    return "bank";
+  }
+  if (occupationSet.has(lower)) return "occupation";
+  if (/^(?:rs\.?|pkr)?\s*\d{1,3}(?:,\d{3})+(?:\.\d{2})?$/i.test(v)) return "amount";
+  if (
+    /\b(?:house|plot|street|st\.?|mohallah|colony|sector|phase|block|tehsil|distt|district|road|ave)\b/i.test(v)
+  ) {
+    return "address";
+  }
+  const words = lower.split(/\s+/).filter(Boolean);
+  if (
+    words.length >= 2 &&
+    words.length <= 5 &&
+    !/\d/.test(v) &&
+    (honorificSet.has(words[0].replace(".", "")) || /^[A-Za-z.\s]+$/.test(v))
+  ) {
+    return "person_name";
+  }
+  return "unknown";
+}
+
+// ---------- OCR Digit & Format Repair Doctor ----------
+
+const OCR_CHAR_TO_DIGIT: Record<string, string> = {
+  O: "0",
+  o: "0",
+  Q: "0",
+  D: "0",
+  I: "1",
+  l: "1",
+  "|": "1",
+  Z: "2",
+  z: "2",
+  S: "5",
+  s: "5",
+  G: "6",
+  B: "8",
+};
+
+function fixDigitsOnly(s: string): string {
+  return s
+    .split("")
+    .map((ch) => OCR_CHAR_TO_DIGIT[ch] ?? ch)
+    .join("");
+}
+
+export function suggestOcrDigitRepair(
+  rawValue: string,
+  fieldKey: string,
+  fieldType: FieldType
+): { repaired: string; reason: string } | null {
+  const v = rawValue.trim();
+  if (!v) return null;
+
+  if (fieldKey === "identity_no" || fieldKey === "next_of_kin_cnic") {
+    const fixed = fixDigitsOnly(v);
+    const digits = fixed.replace(/\D/g, "");
+    if (digits.length === 13) {
+      const formatted = `${digits.slice(0, 5)}-${digits.slice(5, 12)}-${digits.slice(12)}`;
+      if (formatted !== v) {
+        return {
+          repaired: formatted,
+          reason:
+            fixed !== v
+              ? `OCR glyph fix & NADRA format (${formatted})`
+              : `Format as 13-digit NADRA CNIC (${formatted})`,
+        };
+      }
+    }
+  }
+
+  if (fieldKey === "iban") {
+    const compact = v.replace(/\s+/g, "").toUpperCase();
+    if (compact.length >= 22 && compact.startsWith("PK")) {
+      const fixedTail =
+        compact.slice(0, 2) +
+        fixDigitsOnly(compact.slice(2, 4)) +
+        compact.slice(4, 8) +
+        fixDigitsOnly(compact.slice(8));
+      if (fixedTail !== v && /^PK\d{2}[A-Z]{4}\d{16}$/.test(fixedTail)) {
+        return {
+          repaired: fixedTail,
+          reason: `Cleaned IBAN spacing & OCR digit confusion (${fixedTail})`,
+        };
+      }
+    }
+  }
+
+  if (fieldKey === "mobile_no" || fieldKey === "next_of_kin_contact" || fieldType === "phone") {
+    const fixed = fixDigitsOnly(v).replace(/[\s\-()]/g, "");
+    let normalized = fixed;
+    if (normalized.startsWith("+92")) normalized = `0${normalized.slice(3)}`;
+    else if (normalized.startsWith("0092")) normalized = `0${normalized.slice(4)}`;
+    if (/^03\d{9}$/.test(normalized) && normalized !== v) {
+      return {
+        repaired: normalized,
+        reason: `Standardized Pakistan mobile format (${normalized})`,
+      };
+    }
+  }
+
+  if (fieldType === "date") {
+    const fixed = fixDigitsOnly(v).replace(/\./g, "/");
+    if (
+      fixed !== v &&
+      (/^\d{1,2}[-\/]\d{1,2}[-\/]\d{2,4}$/.test(fixed) ||
+        /^\d{4}[-\/]\d{1,2}[-\/]\d{1,2}$/.test(fixed))
+    ) {
+      return {
+        repaired: fixed,
+        reason: `Repaired OCR characters inside date (${fixed})`,
+      };
+    }
+  }
+
+  return null;
+}
+
+// ---------- Interactive Phrase Sandbox Tester ----------
+
+export interface PhraseTestHit {
+  fieldKey: string;
+  fieldLabel: string;
+  excelHeader?: string;
+  score: number;
+  mechanism: SemanticMatchResult["mechanism"];
+  reason: string;
+}
+
+export function testPhraseAgainstFields(
+  phrase: string,
+  fields: FieldRule[],
+  customSynonyms: CustomSynonymEntry[] = [],
+  mode: AiMiniToolsConfig["matchingMode"] = "balanced"
+): PhraseTestHit[] {
+  const clean = phrase.trim();
+  if (!clean) return [];
+
+  const hits: PhraseTestHit[] = [];
+  for (const field of fields) {
+    const res = explainFieldToLabel(
+      field.key,
+      field.label,
+      field.anchors,
+      clean,
+      customSynonyms,
+      mode
+    );
+    if (res.score >= 55) {
+      hits.push({
+        fieldKey: field.key,
+        fieldLabel: field.label,
+        excelHeader: field.excelHeader,
+        score: res.score,
+        mechanism: res.mechanism,
+        reason: res.reason || `Semantic candidate (${res.score}%)`,
+      });
+    }
+  }
+
+  return hits.sort((a, b) => b.score - a.score).slice(0, 5);
+}

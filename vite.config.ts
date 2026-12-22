@@ -22,6 +22,7 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
           'pdf.worker.min.mjs',
+          'ai-pack/semantic-brain-v1.json',
         ],
         manifest: {
           id: '/',
@@ -56,8 +57,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2}'],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,gz}'],
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
@@ -110,6 +111,70 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+        },
+      },
+      // Serves & bundles lightweight offline OCR worker, LSTM WASM cores, and EN+UR traineddata locally
+      {
+        name: 'bundle-offline-ocr',
+        configureServer(server) {
+          server.middlewares.use('/ocr', (req, res, next) => {
+            const urlPath = (req.url || '').split('?')[0];
+            const rootDir = process.cwd();
+            const map: Record<string, { file: string; type: string }> = {
+              '/worker.min.js': {
+                file: path.join(rootDir, 'node_modules/tesseract.js/dist/worker.min.js'),
+                type: 'application/javascript; charset=utf-8',
+              },
+              '/tesseract-core-lstm.wasm.js': {
+                file: path.join(rootDir, 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js'),
+                type: 'application/javascript; charset=utf-8',
+              },
+              '/tesseract-core-simd-lstm.wasm.js': {
+                file: path.join(rootDir, 'node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js'),
+                type: 'application/javascript; charset=utf-8',
+              },
+              '/tesseract-core-relaxedsimd-lstm.wasm.js': {
+                file: path.join(rootDir, 'node_modules/tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js'),
+                type: 'application/javascript; charset=utf-8',
+              },
+              '/lang/eng.traineddata.gz': {
+                file: path.join(rootDir, 'node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'),
+                type: 'application/octet-stream',
+              },
+              '/lang/urd.traineddata.gz': {
+                file: path.join(rootDir, 'node_modules/@tesseract.js-data/urd/4.0.0_best_int/urd.traineddata.gz'),
+                type: 'application/octet-stream',
+              },
+            };
+            const hit = map[urlPath];
+            if (!hit || !fs.existsSync(hit.file)) {
+              next();
+              return;
+            }
+            res.setHeader('Content-Type', hit.type);
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+            fs.createReadStream(hit.file).pipe(res);
+          });
+        },
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const rootDir = process.cwd();
+          const ocrDir = path.resolve(rootDir, 'dist/ocr');
+          const langDir = path.resolve(ocrDir, 'lang');
+          fs.mkdirSync(langDir, {recursive: true});
+          const copies: [string, string][] = [
+            [path.join(rootDir, 'node_modules/tesseract.js/dist/worker.min.js'), path.join(ocrDir, 'worker.min.js')],
+            [path.join(rootDir, 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js'), path.join(ocrDir, 'tesseract-core-lstm.wasm.js')],
+            [path.join(rootDir, 'node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js'), path.join(ocrDir, 'tesseract-core-simd-lstm.wasm.js')],
+            [path.join(rootDir, 'node_modules/tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js'), path.join(ocrDir, 'tesseract-core-relaxedsimd-lstm.wasm.js')],
+            [path.join(rootDir, 'node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'), path.join(langDir, 'eng.traineddata.gz')],
+            [path.join(rootDir, 'node_modules/@tesseract.js-data/urd/4.0.0_best_int/urd.traineddata.gz'), path.join(langDir, 'urd.traineddata.gz')],
+          ];
+          for (const [src, dest] of copies) {
+            if (fs.existsSync(src)) {
+              fs.copyFileSync(src, dest);
+            }
           }
         },
       },

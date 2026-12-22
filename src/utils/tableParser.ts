@@ -137,6 +137,12 @@ export function extractStructuredFormPairs(
     const nextOcc = (labelOccurrences.get(norm) ?? 0) + 1;
     labelOccurrences.set(norm, nextOcc);
 
+    const safeW = pageWidth || 612;
+    const safeH = pageHeight || 792;
+    const estValW = Math.max(48, Math.min(safeW * 0.42, (value.length || label.length) * 5.8 + 16));
+    const normXRaw = (value ? valueX : labelX) / safeW;
+    const normW = Math.round(Math.min(0.92 - normXRaw, estValW / safeW) * 1000) / 1000;
+
     pairs.push({
       id: `kv-p${page}-${pairs.length}`,
       page,
@@ -147,8 +153,10 @@ export function extractStructuredFormPairs(
       labelX: Math.round(labelX),
       valueX: Math.round(valueX),
       y: Math.round(y),
-      normX: Math.round((labelX / (pageWidth || 612)) * 1000) / 1000,
-      normY: Math.round((1 - y / (pageHeight || 792)) * 1000) / 1000,
+      normX: Math.round(normXRaw * 1000) / 1000,
+      normY: Math.round((1 - y / safeH) * 1000) / 1000,
+      normW: Math.max(0.06, normW),
+      normH: 0.026,
     });
   };
 
