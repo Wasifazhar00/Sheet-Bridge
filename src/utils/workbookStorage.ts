@@ -20,11 +20,83 @@ function openWorkbookDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveWorkbookBuffer(id: string, buffer: ArrayBuffer): Promise<void> {
+interface ElectronVaultApi {
+  isElectron?: boolean;
+  saveWorkingCopy?: (payload: {
+    id: string;
+    fileName: string;
+    data: Uint8Array;
+  }) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
+  readWorkingCopy?: (id: string) => Promise<Uint8Array | number[] | null>;
+  deleteWorkingCopy?: (id: string) => Promise<boolean>;
+}
+
+export interface SaveWorkingCopyResult {
+  originalSha256: string;
+  workingCopyPath?: string;
+  workingCopyStorage: "desktop-vault" | "browser-vault";
+}
+
+function getDesktopVaultApi(): ElectronVaultApi | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as unknown as { sheetBridgeDesktop?: ElectronVaultApi }).sheetBridgeDesktop;
+}
+
+export async function computeBufferSha256(buffer: ArrayBuffer): Promise<string> {
+  try {
+    if (typeof crypto !== "undefined" && crypto.subtle) {
+      const digest = await crypto.subtle.digest("SHA-256", buffer.slice(0));
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+    }
+  } catch {
+    // Fallback below for constrained non-secure contexts
+  }
+  const view = new Uint8Array(buffer);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < view.length; i++) {
+    h1 ^= view[i];
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= view[view.length - 1 - i];
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
+export async function saveWorkbookBuffer(
+  id: string,
+  buffer: ArrayBuffer,
+  fileName?: string
+): Promise<SaveWorkingCopyResult> {
+  const copy = buffer.slice(0);
+  const originalSha256 = await computeBufferSha256(copy);
+
+  let workingCopyPath: string | undefined;
+  let workingCopyStorage: "desktop-vault" | "browser-vault" = "browser-vault";
+
+  const desktop = getDesktopVaultApi();
+  if (desktop?.isElectron && typeof desktop.saveWorkingCopy === "function") {
+    try {
+      const res = await desktop.saveWorkingCopy({
+        id,
+        fileName: fileName || `${id}.xlsx`,
+        data: new Uint8Array(copy),
+      });
+      if (res?.saved) {
+        workingCopyPath = res.filePath;
+        workingCopyStorage = "desktop-vault";
+      }
+    } catch {
+      // Fall back cleanly to browser IndexedDB vault
+    }
+  }
+
   const db = await openWorkbookDb();
-  return new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(buffer.slice(0), id);
+    tx.objectStore(STORE_NAME).put(copy, id);
     tx.oncomplete = () => {
       db.close();
       resolve();
@@ -34,9 +106,30 @@ export async function saveWorkbookBuffer(id: string, buffer: ArrayBuffer): Promi
       reject(tx.error || new Error("Failed to save workbook offline"));
     };
   });
+
+  return {
+    originalSha256,
+    workingCopyPath,
+    workingCopyStorage,
+  };
 }
 
 export async function loadWorkbookBuffer(id: string): Promise<ArrayBuffer | null> {
+  const desktop = getDesktopVaultApi();
+  if (desktop?.isElectron && typeof desktop.readWorkingCopy === "function") {
+    try {
+      const bytes = await desktop.readWorkingCopy(id);
+      if (bytes && bytes.length > 0) {
+        const u8 = new Uint8Array(bytes);
+        const copy = new Uint8Array(u8.byteLength);
+        copy.set(u8);
+        return copy.buffer;
+      }
+    } catch {
+      // Fall back to IndexedDB
+    }
+  }
+
   const db = await openWorkbookDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readonly");
@@ -58,6 +151,15 @@ export async function loadWorkbookBuffer(id: string): Promise<ArrayBuffer | null
 }
 
 export async function deleteWorkbookBuffer(id: string): Promise<void> {
+  const desktop = getDesktopVaultApi();
+  if (desktop?.isElectron && typeof desktop.deleteWorkingCopy === "function") {
+    try {
+      await desktop.deleteWorkingCopy(id);
+    } catch {
+      // Continue deleting IndexedDB copy
+    }
+  }
+
   const db = await openWorkbookDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");

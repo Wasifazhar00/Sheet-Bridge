@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Crosshair,
   Download,
   Eye,
@@ -18,6 +19,7 @@ import {
   ShieldCheck,
   Sparkles,
   Upload,
+  Wand2,
   X,
 } from "lucide-react";
 import type {
@@ -91,7 +93,11 @@ interface ExtractViewProps {
   onAiReadForm: () => void;
   onAiAuditRecord: () => void;
   onApplyAiSuggestion: (fieldKey: string, suggestedValue: string) => void;
+  onApplyAllAiSuggestions: () => void;
+  onNormalizeFields: () => void;
   onDismissAiAudit: () => void;
+  batchPosition?: { index: number; total: number };
+  onStepBatch?: (delta: -1 | 1) => void;
 }
 
 const CORE_BANKING_KEYS = new Set([
@@ -170,7 +176,11 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   onAiReadForm,
   onAiAuditRecord,
   onApplyAiSuggestion,
+  onApplyAllAiSuggestions,
+  onNormalizeFields,
   onDismissAiAudit,
+  batchPosition,
+  onStepBatch,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -179,7 +189,9 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   const [pageNumber, setPageNumber] = useState(1);
   const [textFilter, setTextFilter] = useState("");
   const [columnFilter, setColumnFilter] = useState<"all" | "left" | "right">("all");
-  const [fieldFilter, setFieldFilter] = useState<"all" | "core" | "filled" | "blank">("all");
+  const [fieldFilter, setFieldFilter] = useState<"all" | "core" | "filled" | "blank" | "issues">("all");
+  const [copiedFieldKey, setCopiedFieldKey] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
   const [highlightField, setHighlightField] = useState<ExtractedFieldValue | null>(null);
   const [pickingFieldKey, setPickingFieldKey] = useState<string | null>(null);
   const [guidedTeachStep, setGuidedTeachStep] = useState<"idle" | "pick-label" | "pick-value" | "confirm">("idle");
@@ -388,7 +400,43 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     onChangeSelectedFieldKeys(next);
   };
 
-  const handleQuickSelect = (mode: "all" | "core" | "filled" | "none") => {
+  const IDENTITY_FIELD_KEYS = new Set([
+    "title_of_account",
+    "name_as_per_cnic",
+    "father_husband_name",
+    "mother_name",
+    "identity_no",
+    "cnic_issue_date",
+    "cnic_expiry_date",
+    "date_of_birth",
+    "place_of_birth",
+    "gender",
+    "religion",
+    "marital_status",
+    "nationality",
+    "mobile_no",
+    "email_address",
+    "present_address",
+    "present_city",
+    "permanent_address",
+  ]);
+  const ACCOUNT_FIELD_KEYS = new Set([
+    "account_number",
+    "iban",
+    "cif_no",
+    "title_of_account",
+    "account_type",
+    "currency",
+    "opening_date",
+    "branch",
+    "opening_officer",
+    "customer_type",
+    "zakat_exempted",
+    "cheque_book",
+    "debit_card",
+  ]);
+
+  const handleQuickSelect = (mode: "all" | "core" | "identity" | "account" | "filled" | "none") => {
     if (!currentExtraction) return;
     if (mode === "none") {
       onChangeSelectedFieldKeys(new Set());
@@ -404,10 +452,16 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
       );
       return;
     }
-    const core = currentExtraction.fields
-      .filter((f) => CORE_BANKING_KEYS.has(f.key))
+    const targetSet =
+      mode === "identity"
+        ? IDENTITY_FIELD_KEYS
+        : mode === "account"
+        ? ACCOUNT_FIELD_KEYS
+        : CORE_BANKING_KEYS;
+    const matched = currentExtraction.fields
+      .filter((f) => targetSet.has(f.key))
       .map((f) => f.key);
-    onChangeSelectedFieldKeys(new Set(core));
+    onChangeSelectedFieldKeys(new Set(matched));
   };
 
   const handleStartPicking = (fieldKey: string) => {
@@ -449,13 +503,63 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     return line.text.toLowerCase().includes(textFilter.trim().toLowerCase());
   });
 
+  const currentIssues = useMemo(() => {
+    if (!currentExtraction || !currentPdf) return [];
+    return validateExtractedFields(
+      currentExtraction.fields,
+      activeTemplate,
+      currentPdf.hasTextLayer
+    );
+  }, [currentExtraction, currentPdf, activeTemplate]);
+
+  const issueFieldKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const iss of currentIssues) {
+      if (iss.fieldKey !== "_document") set.add(iss.fieldKey);
+    }
+    return set;
+  }, [currentIssues]);
+
   const visibleFields = useMemo(() => {
     if (!currentExtraction) return [];
     if (fieldFilter === "core") return currentExtraction.fields.filter((f) => CORE_BANKING_KEYS.has(f.key));
     if (fieldFilter === "filled") return currentExtraction.fields.filter((f) => f.value.trim() !== "");
     if (fieldFilter === "blank") return currentExtraction.fields.filter((f) => f.value.trim() === "");
+    if (fieldFilter === "issues") return currentExtraction.fields.filter((f) => issueFieldKeys.has(f.key));
     return currentExtraction.fields;
-  }, [currentExtraction, fieldFilter]);
+  }, [currentExtraction, fieldFilter, issueFieldKeys]);
+
+  const handleCopyFieldValue = async (fieldKey: string, val: string) => {
+    if (!val.trim()) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedFieldKey(fieldKey);
+      window.setTimeout(() => {
+        setCopiedFieldKey((prev) => (prev === fieldKey ? null : prev));
+      }, 1200);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const handleCopySummary = async () => {
+    if (!currentExtraction || !currentPdf) return;
+    const lines = [
+      `SheetBridge Verification Summary — ${currentPdf.fileName}`,
+      `Template: ${activeTemplate.name} | Role: ${applicantRole}`,
+      "",
+      ...currentExtraction.fields
+        .filter((f) => f.value.trim() !== "" && selectedFieldKeys.has(f.key))
+        .map((f) => `${f.label}: ${f.value}`),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopiedSummary(true);
+      window.setTimeout(() => setCopiedSummary(false), 1600);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
 
   const isAnyPickMode = Boolean(pickingFieldKey) || guidedTeachStep === "pick-label" || guidedTeachStep === "pick-value";
 
@@ -945,20 +1049,49 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
           <div className="xl:col-span-7 bg-white border border-[#E2E6EC] rounded-lg flex flex-col min-w-0">
             <div className="px-4 py-3 border-b border-[#ECEFF4] space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#0F172A]">
-                    Extracted fields
-                  </h3>
-                  <p className="text-xs text-[#64748B] tabular-nums">
-                    {matchedCount} of {totalFieldCount} filled
-                    <span className="mx-1.5" aria-hidden="true">·</span>
-                    <span className="text-[#106C43] font-medium">
-                      {selectedFieldKeys.size} selected
-                    </span>
-                  </p>
+                <div className="flex items-center gap-3 min-w-0">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#0F172A]">
+                      Extracted fields
+                    </h3>
+                    <p className="text-xs text-[#64748B] tabular-nums">
+                      {matchedCount} of {totalFieldCount} filled
+                      <span className="mx-1.5" aria-hidden="true">·</span>
+                      <span className="text-[#106C43] font-medium">
+                        {selectedFieldKeys.size} selected
+                      </span>
+                    </p>
+                  </div>
+                  {batchPosition && batchPosition.total > 1 && onStepBatch && (
+                    <div className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#F1F5F9] rounded-md text-[11px] font-mono text-[#334155] shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onStepBatch(-1)}
+                        disabled={batchPosition.index <= 0}
+                        title="Previous queued PDF (Alt+←)"
+                        aria-label="Previous queued PDF"
+                        className="p-0.5 rounded hover:bg-white disabled:opacity-35"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="px-1 tabular-nums">
+                        {batchPosition.index + 1}/{batchPosition.total}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onStepBatch(1)}
+                        disabled={batchPosition.index >= batchPosition.total - 1}
+                        title="Next queued PDF (Alt+→)"
+                        aria-label="Next queued PDF"
+                        className="p-0.5 rounded hover:bg-white disabled:opacity-35"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={onAiReadForm}
@@ -984,14 +1117,16 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   </button>
 
                   <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md shrink-0">
-                    {(["all", "core", "filled", "blank"] as const).map((mode) => (
+                    {(["all", "core", "filled", "blank", "issues"] as const).map((mode) => (
                       <button
                         key={mode}
                         type="button"
                         onClick={() => setFieldFilter(mode)}
-                        className={`px-2 py-1 text-[11px] font-medium rounded transition-colors ${
+                        className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
                           fieldFilter === mode
                             ? "bg-white text-[#0F172A] shadow-sm"
+                            : mode === "issues" && issueFieldKeys.size > 0
+                            ? "text-[#991B1B] hover:text-[#7F1D1D]"
                             : "text-[#475569] hover:text-[#0F172A]"
                         }`}
                       >
@@ -1000,23 +1135,41 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                           : mode === "core"
                           ? "Core"
                           : mode === "filled"
-                          ? `Filled`
-                          : `Blank`}
+                          ? "Filled"
+                          : mode === "blank"
+                          ? "Blank"
+                          : `Issues${issueFieldKeys.size > 0 ? ` (${issueFieldKeys.size})` : ""}`}
                       </button>
                     ))}
                   </div>
                 </div>
               </div>
 
-              {/* Easy quick-select links for Excel filling */}
+              {/* Easy quick-select links & instant formatting helpers for Excel filling */}
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#64748B]">
-                <span>Select for Excel:</span>
+                <span>Select:</span>
                 <button
                   type="button"
                   onClick={() => handleQuickSelect("core")}
                   className="text-[#106C43] font-medium hover:underline"
                 >
-                  Core Banking
+                  Core
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => handleQuickSelect("identity")}
+                  className="text-[#334155] font-medium hover:underline"
+                >
+                  Identity
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => handleQuickSelect("account")}
+                  className="text-[#334155] font-medium hover:underline"
+                >
+                  Account
                 </button>
                 <span aria-hidden="true">·</span>
                 <button
@@ -1024,7 +1177,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   onClick={() => handleQuickSelect("filled")}
                   className="text-[#334155] font-medium hover:underline"
                 >
-                  All filled
+                  Filled
                 </button>
                 <span aria-hidden="true">·</span>
                 <button
@@ -1041,6 +1194,36 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   className="text-[#64748B] hover:text-[#0F172A] hover:underline"
                 >
                   None
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={onNormalizeFields}
+                  title="Format CNIC dashes, uppercase IBAN, normalize +92 mobile to 03..., and clean extra spaces"
+                  className="inline-flex items-center gap-1 text-[#0F172A] font-medium hover:text-[#106C43]"
+                >
+                  <Wand2 className="w-3 h-3" aria-hidden="true" />
+                  Clean format
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={handleCopySummary}
+                  disabled={selectedFieldKeys.size === 0}
+                  title="Copy selected fields as a clean text summary"
+                  className="inline-flex items-center gap-1 text-[#0F172A] font-medium hover:text-[#106C43] disabled:opacity-40"
+                >
+                  {copiedSummary ? (
+                    <>
+                      <Check className="w-3 h-3 text-[#106C43]" aria-hidden="true" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" aria-hidden="true" />
+                      Copy summary
+                    </>
+                  )}
                 </button>
                 <span className="ml-auto inline-flex items-center gap-1.5">
                   <span>Role:</span>
@@ -1145,14 +1328,26 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onDismissAiAudit}
-                    aria-label="Dismiss AI Check findings"
-                    className="p-1 text-[#64748B] hover:text-[#0F172A] rounded"
-                  >
-                    <X className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {aiAuditResult.findings.filter((f) => f.suggestedValue && f.fieldKey).length > 1 && (
+                      <button
+                        type="button"
+                        onClick={onApplyAllAiSuggestions}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-[#106C43] rounded hover:bg-[#0D5A37] transition-colors whitespace-nowrap"
+                      >
+                        <Check className="w-3 h-3" aria-hidden="true" />
+                        Apply all
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onDismissAiAudit}
+                      aria-label="Dismiss AI Check findings"
+                      className="p-1 text-[#64748B] hover:text-[#0F172A] rounded"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
 
                 {aiAuditResult.findings.length > 0 && (
@@ -1328,6 +1523,22 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                         <span className="text-[11px] font-medium text-[#106C43] whitespace-nowrap shrink-0 px-1">
                           Saved
                         </span>
+                      )}
+
+                      {field.value.trim() !== "" && (
+                        <button
+                          type="button"
+                          title={copiedFieldKey === field.key ? "Copied!" : `Copy ${field.label}`}
+                          onClick={() => handleCopyFieldValue(field.key, field.value)}
+                          className="p-1.5 rounded-md border bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#106C43] transition-colors shrink-0"
+                          aria-label={`Copy ${field.label}`}
+                        >
+                          {copiedFieldKey === field.key ? (
+                            <Check className="w-3.5 h-3.5 text-[#106C43]" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
                       )}
 
                       {canHighlight && (

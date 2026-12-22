@@ -7,6 +7,7 @@ import {
   ListChecks,
   Menu,
   Monitor,
+  Printer,
   SlidersHorizontal,
   WifiOff,
   X,
@@ -31,9 +32,10 @@ import type {
 } from "./types";
 import { appendActivity, loadActivityLog, saveActivityLog } from "./utils/activityLog";
 import { offlineAuditRecord, offlineSmartExtract, offlineSmartMapWorkbook } from "./utils/offlineAi";
-import { computeAverageConfidence, validateExtractedFields } from "./utils/validation";
+import { computeAverageConfidence, normalizeBankingFieldValue, validateExtractedFields } from "./utils/validation";
 import { exportMasterWorkbook, importExistingMasterSheet } from "./utils/excelEngine";
 import { detectBestTemplate, extractFieldsFromDocument } from "./utils/extractor";
+import { extractAllApplicantsFromDocument } from "./utils/jointExtractor";
 import { loadLearnedRules, saveLearnedRules, upsertLearnedRule } from "./utils/learningEngine";
 import { createSampleFlatInvoicePdf, parseFlatPdf } from "./utils/pdfEngine";
 import { analyzeExcelWorkbook, reanalyzeWorkbookWithOptions } from "./utils/workbookAnalyzer";
@@ -47,7 +49,11 @@ import {
   saveWorkbookBuffer,
   saveWorkbookProfiles,
 } from "./utils/workbookStorage";
-import { downloadExcelBuffer, fillWorkbookSurgically } from "./utils/workbookSurgicalFill";
+import {
+  downloadExcelBuffer,
+  fillWorkbookSurgically,
+  getOutputWorkbookFileName,
+} from "./utils/workbookSurgicalFill";
 import {
   exportPortableBackup,
   loadActiveTemplateId,
@@ -65,6 +71,7 @@ import {
 import { BatchHistoryView } from "./components/BatchHistoryView";
 import { ExtractView } from "./components/ExtractView";
 import { FieldRulesView } from "./components/FieldRulesView";
+import { FormsPdfView } from "./components/FormsPdfView";
 import { MasterSheetView } from "./components/MasterSheetView";
 import { OnlineLookupView } from "./components/OnlineLookupView";
 import { PortableWindowsView } from "./components/PortableWindowsView";
@@ -77,6 +84,7 @@ const NAV_ITEMS: { id: AppView; label: string; icon: typeof FileText }[] = [
   { id: "extract", label: "Extract PDF", icon: FileText },
   { id: "batch", label: "Batch & Log", icon: ListChecks },
   { id: "workbook", label: "Workbook (.xlsx)", icon: Layers },
+  { id: "forms", label: "Forms PDF", icon: Printer },
   { id: "sheet", label: "Master Sheet", icon: FileSpreadsheet },
   { id: "rules", label: "Rules & Memory", icon: SlidersHorizontal },
   { id: "lookup", label: "Online Lookup", icon: Globe },
@@ -87,6 +95,7 @@ const VIEW_TITLES: Record<AppView, string> = {
   extract: "Extract PDF",
   batch: "Batch Register & History",
   workbook: "Excel Workbook Automation",
+  forms: "Export & Print Forms (PDF)",
   sheet: "Master Sheet",
   rules: "Rules & Memory",
   lookup: "Online Lookup",
@@ -291,73 +300,91 @@ export default function App() {
             ? detectBestTemplate(parsed, templates, activeTemplateId)
             : activeTemplate;
 
-          const result = extractFieldsFromDocument(parsed, matchedTpl, learnedRules);
-          const issues = validateExtractedFields(result.fields, matchedTpl, parsed.hasTextLayer);
-          const errorCount = issues.filter((i) => i.severity === "error").length;
-          const warningCount = issues.filter((i) => i.severity === "warning").length;
-          const avgConfidence = computeAverageConfidence(result.fields);
-          const filledCount = result.fields.filter((f) => f.value.trim() !== "").length;
+          const detectedHolders = extractAllApplicantsFromDocument(
+            parsed,
+            matchedTpl,
+            learnedRules,
+            applicantRole
+          );
+          const isMultiHolder = detectedHolders.length > 1;
 
-          const batchItem: BatchQueueItem = {
-            id: `bqi-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            fileName: parsed.fileName,
-            templateId: matchedTpl.id,
-            templateName: matchedTpl.name,
-            applicantRole,
-            pageCount: parsed.pageCount,
-            hasTextLayer: parsed.hasTextLayer,
-            filledCount,
-            totalFields: result.fields.length,
-            avgConfidence,
-            errorCount,
-            warningCount,
-            status: parsed.hasTextLayer ? "pending" : "needs-ocr",
-            addedAt: new Date().toISOString(),
-            extractedValues: { ...result.rowValues },
-            pdfDoc: parsed,
-            extraction: result,
-          };
-          newBatchEntries.push(batchItem);
+          for (const holder of detectedHolders) {
+            const result = holder.extraction;
+            const issues = validateExtractedFields(result.fields, matchedTpl, parsed.hasTextLayer);
+            const errorCount = issues.filter((i) => i.severity === "error").length;
+            const warningCount = issues.filter((i) => i.severity === "warning").length;
+            const avgConfidence = computeAverageConfidence(result.fields);
+            const filledCount = result.fields.filter((f) => f.value.trim() !== "").length;
+
+            const displayFileName = isMultiHolder
+              ? `${parsed.fileName} (${holder.role})`
+              : parsed.fileName;
+
+            const batchItem: BatchQueueItem = {
+              id: `bqi-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              fileName: displayFileName,
+              templateId: matchedTpl.id,
+              templateName: matchedTpl.name,
+              applicantRole: holder.role,
+              pageCount: holder.pageNumbers.length || parsed.pageCount,
+              hasTextLayer: parsed.hasTextLayer,
+              filledCount,
+              totalFields: result.fields.length,
+              avgConfidence,
+              errorCount,
+              warningCount,
+              status: parsed.hasTextLayer ? "pending" : "needs-ocr",
+              addedAt: new Date().toISOString(),
+              extractedValues: { ...result.rowValues },
+              pdfDoc: parsed,
+              extraction: result,
+            };
+            newBatchEntries.push(batchItem);
+
+            if (autoAppendRows && parsed.hasTextLayer) {
+              newRows.push({
+                id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                templateId: matchedTpl.id,
+                sourceFile: displayFileName,
+                addedAt: new Date().toISOString(),
+                pageCount: holder.pageNumbers.length || parsed.pageCount,
+                applicantRole: holder.role,
+                values: { ...result.rowValues },
+              });
+            }
+          }
 
           lastDoc = parsed;
-          lastResult = result;
+          lastResult = detectedHolders[0].extraction;
           lastTplId = matchedTpl.id;
 
           newLogs.push({
             id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             sourceFile: parsed.fileName,
-            templateName: matchedTpl.name,
+            templateName: isMultiHolder
+              ? `${matchedTpl.name} (${detectedHolders.length} applicants)`
+              : matchedTpl.name,
             pageCount: parsed.pageCount,
             extractedAt: parsed.extractedAt,
             textPreview: parsed.fullText.slice(0, 2000),
             charCount: parsed.fullText.length,
           });
-
-          if (autoAppendRows && parsed.hasTextLayer) {
-            newRows.push({
-              id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-              templateId: matchedTpl.id,
-              sourceFile: parsed.fileName,
-              addedAt: new Date().toISOString(),
-              pageCount: parsed.pageCount,
-              applicantRole,
-              values: { ...result.rowValues },
-            });
-          }
         }
 
         if (newBatchEntries.length > 0) {
           setBatchItems((prev) => [...newBatchEntries, ...prev]);
-          const lastEntry = newBatchEntries[newBatchEntries.length - 1];
-          setCurrentBatchItemId(lastEntry.id);
+          const focusEntry = newBatchEntries[0];
+          setCurrentBatchItemId(focusEntry.id);
           setActivityLog((prev) =>
             appendActivity(
               prev,
               "pdf-imported",
               newBatchEntries.length === 1
-                ? `Imported "${lastEntry.fileName}" (${lastEntry.filledCount}/${lastEntry.totalFields} fields, ${lastEntry.avgConfidence}% avg confidence)`
-                : `Imported batch of ${newBatchEntries.length} PDF forms`,
-              lastEntry.fileName
+                ? `Imported "${focusEntry.fileName}" (${focusEntry.filledCount}/${focusEntry.totalFields} fields, ${focusEntry.avgConfidence}% avg confidence)`
+                : files.length === 1
+                  ? `Detected ${newBatchEntries.length} applicants in joint PDF "${files[0].name}"`
+                  : `Imported batch of ${files.length} PDFs (${newBatchEntries.length} applicant records)`,
+              focusEntry.fileName
             )
           );
         }
@@ -381,11 +408,15 @@ export default function App() {
           setBatchNotice(
             newRows.length === 1
               ? `Extracted ${newRows[0].sourceFile} and added 1 row.`
-              : `Processed ${newRows.length} PDF files and added ${newRows.length} rows.`
+              : files.length === 1
+                ? `Detected ${newRows.length} applicants in joint PDF — added ${newRows.length} separate rows.`
+                : `Processed ${files.length} PDF files (${newRows.length} applicant rows added).`
           );
         } else if (newBatchEntries.length > 1) {
           setBatchNotice(
-            `Added ${newBatchEntries.length} PDFs to the Batch Register for review & approval.`
+            files.length === 1
+              ? `Detected ${newBatchEntries.length} applicants in joint PDF — queued separately for review.`
+              : `Added ${newBatchEntries.length} applicant records to the Batch Register for review & approval.`
           );
         }
       } catch (err) {
@@ -501,7 +532,7 @@ export default function App() {
     setLastError(null);
     setBatchNotice(null);
     try {
-      const result = offlineSmartExtract(currentPdf, activeTemplate, currentExtraction.fields);
+      const result = offlineSmartExtract(currentPdf, activeTemplate, currentExtraction.fields, learnedRules);
       const aiByKey = new Map(
         result.fields
           .filter((item) => item && typeof item.key === "string" && item.value?.trim())
@@ -623,6 +654,58 @@ export default function App() {
     setBatchNotice(`Applied offline AI suggestion for "${fieldKey}".`);
   };
 
+  const handleApplyAllAiSuggestions = () => {
+    if (!currentExtraction || !aiAuditResult) return;
+    const fixes = aiAuditResult.findings.filter((f) => f.suggestedValue && f.fieldKey);
+    if (fixes.length === 0) return;
+    const fixMap = new Map<string, string>();
+    for (const f of fixes) {
+      if (!fixMap.has(f.fieldKey)) fixMap.set(f.fieldKey, f.suggestedValue);
+    }
+    const nextFields = currentExtraction.fields.map((field) => {
+      const nextVal = fixMap.get(field.key);
+      return nextVal !== undefined
+        ? { ...field, value: nextVal, source: "mini-ai" as const, confidence: Math.max(field.confidence ?? 0, 95) }
+        : field;
+    });
+    const nextRowValues = { ...currentExtraction.rowValues };
+    fixMap.forEach((val, key) => {
+      nextRowValues[key] = val;
+    });
+    setCurrentExtraction({ ...currentExtraction, fields: nextFields, rowValues: nextRowValues });
+    setAiAuditResult((prev) =>
+      prev
+        ? {
+            ...prev,
+            findings: prev.findings.filter((f) => !(f.suggestedValue && f.fieldKey)),
+          }
+        : null
+    );
+    setBatchNotice(`Applied ${fixMap.size} offline AI ${fixMap.size === 1 ? "fix" : "fixes"}.`);
+  };
+
+  const handleNormalizeCurrentFields = () => {
+    if (!currentExtraction) return;
+    let changedCount = 0;
+    const nextFields = currentExtraction.fields.map((field) => {
+      if (!field.value.trim()) return field;
+      const normalized = normalizeBankingFieldValue(field.key, field.value);
+      if (normalized !== field.value) {
+        changedCount += 1;
+        return { ...field, value: normalized };
+      }
+      return field;
+    });
+    if (changedCount === 0) {
+      setBatchNotice("All extracted fields are already cleanly formatted.");
+      return;
+    }
+    const nextRowValues: Record<string, string> = {};
+    for (const f of nextFields) nextRowValues[f.key] = f.value;
+    setCurrentExtraction({ ...currentExtraction, fields: nextFields, rowValues: nextRowValues });
+    setBatchNotice(`Cleaned & formatted ${changedCount} ${changedCount === 1 ? "field" : "fields"} (CNIC, IBAN, mobile & spacing).`);
+  };
+
   const handleAiMapColumns = () => {
     if (!activeWorkbook) return;
     const masterSheet = activeWorkbook.sheets.find(
@@ -633,7 +716,7 @@ export default function App() {
     setWorkbookError(null);
     setWorkbookNotice(null);
     try {
-      const mappings = offlineSmartMapWorkbook(masterSheet.columns, activeTemplate);
+      const mappings = offlineSmartMapWorkbook(masterSheet.columns, activeTemplate, learnedRules);
       const validKeys = new Set(activeTemplate.fields.map((f) => f.key));
       const mapByLetter = new Map(
         mappings
@@ -737,12 +820,20 @@ export default function App() {
             });
           }
         );
-        await saveWorkbookBuffer(profile.id, buffer);
-        setWorkbookProfiles((prev) => [profile, ...prev]);
-        setActiveWorkbookId(profile.id);
-        const otherCount = Math.max(0, profile.sheets.length - 1);
+        const vaultMeta = await saveWorkbookBuffer(profile.id, buffer, file.name);
+        const protectedProfile: WorkbookProfile = {
+          ...profile,
+          formSheetsReadOnly: true,
+          updateFormDirectSlots: false,
+          originalSha256: vaultMeta.originalSha256,
+          workingCopyPath: vaultMeta.workingCopyPath,
+          workingCopyStorage: vaultMeta.workingCopyStorage,
+        };
+        setWorkbookProfiles((prev) => [protectedProfile, ...prev]);
+        setActiveWorkbookId(protectedProfile.id);
+        const otherCount = Math.max(0, protectedProfile.sheets.length - 1);
         setWorkbookNotice(
-          `Studied "${file.name}": Master sheet "${profile.masterSheetName}" ready, ${otherCount} other ${otherCount === 1 ? "sheet" : "sheets"} protected.`
+          `Copied "${file.name}" into app working vault (original master untouched). Master sheet "${protectedProfile.masterSheetName}" editable; ${otherCount} other ${otherCount === 1 ? "sheet" : "sheets"} locked read-only.`
         );
       } catch (err) {
         setWorkbookError(
@@ -893,7 +984,7 @@ export default function App() {
       );
 
       if (opts.keepUpdatingWorkbook) {
-        await saveWorkbookBuffer(activeWorkbook.id, res.buffer);
+        await saveWorkbookBuffer(activeWorkbook.id, res.buffer, activeWorkbook.fileName);
       }
 
       const logEntry = {
@@ -908,13 +999,16 @@ export default function App() {
       };
       handleUpdateWorkbookProfile({
         ...activeWorkbook,
+        formSheetsReadOnly: true,
+        updateFormDirectSlots: false,
         lastUpdatedAt: logEntry.filledAt,
         fillHistory: [logEntry, ...activeWorkbook.fillHistory].slice(0, 30),
       });
 
-      downloadExcelBuffer(res.buffer, activeWorkbook.fileName);
+      const outFileName = getOutputWorkbookFileName(activeWorkbook.fileName);
+      await downloadExcelBuffer(res.buffer, outFileName);
 
-      const summary = `${res.mode === "update" ? "Updated" : "Added"} row ${res.rowNumber} in "${res.sheetName}" (${res.updatedCells} cells) — ${res.untouchedSheets.length} other ${res.untouchedSheets.length === 1 ? "sheet" : "sheets"} kept untouched.`;
+      const summary = `${res.mode === "update" ? "Updated" : "Added"} row ${res.rowNumber} in "${res.sheetName}" (${res.updatedCells} cells) → saved copy "${outFileName}". ${res.untouchedSheets.length} form/other ${res.untouchedSheets.length === 1 ? "sheet" : "sheets"} kept read-only.`;
       setWorkbookNotice(summary);
       setBatchNotice(summary);
     } catch (err) {
@@ -976,6 +1070,27 @@ export default function App() {
         values: emptyValues,
       },
     ]);
+  };
+
+  const handleDuplicateRow = (rowId: string) => {
+    const source = rows.find((r) => r.id === rowId);
+    if (!source) return;
+    const copy: MasterRow = {
+      ...source,
+      id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      sourceFile: `${source.sourceFile} (copy)`,
+      addedAt: new Date().toISOString(),
+      updatedAt: undefined,
+      approvedAt: undefined,
+      values: { ...source.values },
+    };
+    setRows((prev) => {
+      const idx = prev.findIndex((r) => r.id === rowId);
+      if (idx === -1) return [...prev, copy];
+      const next = [...prev];
+      next.splice(idx + 1, 0, copy);
+      return next;
+    });
   };
 
   const handleDeleteRow = (rowId: string) => {
@@ -1143,6 +1258,34 @@ export default function App() {
     if (currentBatchItemId === id) setCurrentBatchItemId(null);
   };
 
+  const handleUpdateBatchItemRole = (id: string, role: ApplicantRole) => {
+    setBatchItems((prev) =>
+      prev.map((b) => (b.id === id ? { ...b, applicantRole: role } : b))
+    );
+    if (currentBatchItemId === id) {
+      setApplicantRole(role);
+    }
+  };
+
+  const reviewableBatchItems = useMemo(
+    () => batchItems.filter((b) => Boolean(b.pdfDoc && b.extraction)),
+    [batchItems]
+  );
+
+  const batchPosition = useMemo(() => {
+    if (!currentBatchItemId || reviewableBatchItems.length < 2) return undefined;
+    const index = reviewableBatchItems.findIndex((b) => b.id === currentBatchItemId);
+    if (index === -1) return undefined;
+    return { index, total: reviewableBatchItems.length };
+  }, [currentBatchItemId, reviewableBatchItems]);
+
+  const handleStepBatch = (delta: -1 | 1) => {
+    if (!batchPosition) return;
+    const nextIdx = batchPosition.index + delta;
+    if (nextIdx < 0 || nextIdx >= reviewableBatchItems.length) return;
+    handleReviewBatchItem(reviewableBatchItems[nextIdx]);
+  };
+
   const handleClearBatch = () => {
     setBatchItems([]);
     setCurrentBatchItemId(null);
@@ -1226,8 +1369,8 @@ export default function App() {
           filledAt: new Date().toISOString(),
         });
       }
-      await saveWorkbookBuffer(activeWorkbook.id, rollingBuffer);
-      downloadExcelBuffer(rollingBuffer, activeWorkbook.fileName);
+      await saveWorkbookBuffer(activeWorkbook.id, rollingBuffer, activeWorkbook.fileName);
+      await downloadExcelBuffer(rollingBuffer, getOutputWorkbookFileName(activeWorkbook.fileName));
       const now = new Date().toISOString();
       const ids = new Set(approved.map((a) => a.id));
       setBatchItems((prev) =>
@@ -1317,10 +1460,10 @@ export default function App() {
     setView("lookup");
   };
 
-  // Windows desktop keyboard shortcuts: Ctrl+1..7 switch tabs, Ctrl+S exports Excel
+  // Windows desktop keyboard shortcuts: Ctrl+1..7 switch tabs, Ctrl+S exports Excel,
+  // Ctrl+Enter approves active form, Alt+Left/Right steps through batch queue
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const target = e.target as HTMLElement | null;
       const isEditing =
         target &&
@@ -1328,9 +1471,29 @@ export default function App() {
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
           target.isContentEditable);
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey && view === "extract" && batchPosition) {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          handleStepBatch(-1);
+          return;
+        }
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          handleStepBatch(1);
+          return;
+        }
+      }
+
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       if (e.key.toLowerCase() === "s") {
         e.preventDefault();
         handleExportExcel();
+        return;
+      }
+      if (e.key === "Enter" && view === "extract" && currentPdf && currentExtraction) {
+        e.preventDefault();
+        handleApproveCurrentRecord();
         return;
       }
       if (isEditing) return;
@@ -1573,7 +1736,11 @@ export default function App() {
               onAiReadForm={handleAiReadForm}
               onAiAuditRecord={handleAiAuditRecord}
               onApplyAiSuggestion={handleApplyAiSuggestion}
+              onApplyAllAiSuggestions={handleApplyAllAiSuggestions}
+              onNormalizeFields={handleNormalizeCurrentFields}
               onDismissAiAudit={() => setAiAuditResult(null)}
+              batchPosition={batchPosition}
+              onStepBatch={handleStepBatch}
             />
           )}
 
@@ -1581,11 +1748,13 @@ export default function App() {
             <BatchHistoryView
               batchItems={batchItems}
               activityLog={activityLog}
+              existingMasterRows={rows}
               activeWorkbookName={activeWorkbook?.fileName || null}
               isTransferringBatch={isTransferringBatch}
               onReviewBatchItem={handleReviewBatchItem}
               onApproveBatchItem={handleApproveBatchItem}
               onApproveAllClean={handleApproveAllClean}
+              onUpdateBatchItemRole={handleUpdateBatchItemRole}
               onRemoveBatchItem={handleRemoveBatchItem}
               onClearBatch={handleClearBatch}
               onTransferApprovedToSheet={handleTransferApprovedToSheet}
@@ -1619,6 +1788,25 @@ export default function App() {
             />
           )}
 
+          {view === "forms" && (
+            <FormsPdfView
+              profiles={workbookProfiles}
+              activeProfile={activeWorkbook}
+              currentExtraction={currentExtraction}
+              currentPdfName={currentPdf?.fileName || null}
+              currentRole={applicantRole}
+              batchItems={batchItems}
+              masterRows={rows}
+              activeTemplateId={activeTemplate.id}
+              onSelectProfile={(id) => setActiveWorkbookId(id)}
+              onUploadWorkbook={handleUploadWorkbook}
+              onLoadSampleWorkbook={handleLoadSampleWorkbook}
+              onRecordExportActivity={(summary, target) =>
+                setActivityLog((prev) => appendActivity(prev, "forms-pdf-exported", summary, target))
+              }
+            />
+          )}
+
           {view === "sheet" && (
             <MasterSheetView
               templates={templates}
@@ -1628,6 +1816,7 @@ export default function App() {
               rawLogs={rawLogs}
               onUpdateCell={handleUpdateCell}
               onAddBlankRow={handleAddBlankRow}
+              onDuplicateRow={handleDuplicateRow}
               onDeleteRow={handleDeleteRow}
               onClearSheet={handleClearSheet}
               onExportExcel={handleExportExcel}

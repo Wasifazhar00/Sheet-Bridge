@@ -239,3 +239,87 @@ export function computeAverageConfidence(fields: ExtractedFieldValue[]): number 
   }, 0);
   return Math.round(sum / filled.length);
 }
+
+/**
+ * Normalizes a single banking field value deterministically offline:
+ * - CNIC / SNIC: XXXXX-XXXXXXX-X
+ * - IBAN: uppercase, spaceless
+ * - Mobile / Phone: Pakistani +92 / 0092 normalized to 03XXXXXXXXX
+ * - Names / Titles: collapsed spaces & uppercase
+ * - All others: trimmed & collapsed internal whitespace (preserving Urdu)
+ */
+export function normalizeBankingFieldValue(fieldKey: string, raw: string): string {
+  const trimmed = raw.replace(/\s+/g, " ").trim();
+  if (!trimmed) return "";
+
+  if (fieldKey === "identity_no" || fieldKey === "next_of_kin_cnic") {
+    const digits = trimmed.replace(/\D/g, "");
+    if (digits.length === 13) {
+      return `${digits.slice(0, 5)}-${digits.slice(5, 12)}-${digits.slice(12)}`;
+    }
+    return trimmed;
+  }
+
+  if (fieldKey === "iban") {
+    return trimmed.replace(/\s+/g, "").toUpperCase();
+  }
+
+  if (fieldKey === "account_number") {
+    const noSpaces = trimmed.replace(/\s+/g, "");
+    return /^[\d-]+$/.test(noSpaces) ? noSpaces.replace(/-/g, "") : trimmed;
+  }
+
+  if (fieldKey === "mobile_no" || fieldKey === "next_of_kin_contact") {
+    let digits = trimmed.replace(/\D/g, "");
+    if (digits.startsWith("0092") && digits.length === 14) {
+      digits = `0${digits.slice(4)}`;
+    } else if (digits.startsWith("92") && digits.length === 12) {
+      digits = `0${digits.slice(2)}`;
+    }
+    return digits.length >= 10 && digits.length <= 11 ? digits : trimmed;
+  }
+
+  if (fieldKey === "gender") {
+    const lower = trimmed.toLowerCase();
+    if (lower === "m" || lower === "male") return "MALE";
+    if (lower === "f" || lower === "female") return "FEMALE";
+    return trimmed;
+  }
+
+  if (
+    fieldKey === "title_of_account" ||
+    fieldKey === "name_as_per_cnic" ||
+    fieldKey === "father_husband_name" ||
+    fieldKey === "mother_name" ||
+    fieldKey === "next_of_kin_name"
+  ) {
+    // Only uppercase pure-ASCII Latin names so Urdu text stays untouched
+    if (/^[\x00-\x7F]+$/.test(trimmed)) {
+      return trimmed.toUpperCase();
+    }
+    return trimmed;
+  }
+
+  return trimmed;
+}
+
+/**
+ * Returns normalized duplicate-check tokens (Account#, IBAN, CNIC, Invoice#) for a record.
+ */
+export function getDuplicateSignatures(values: Record<string, string>): string[] {
+  const keys = ["account_number", "iban", "identity_no", "invoice_no"];
+  const sigs: string[] = [];
+  for (const k of keys) {
+    const raw = (values[k] ?? "").trim();
+    if (!raw) continue;
+    const norm =
+      k === "iban"
+        ? raw.replace(/\s+/g, "").toUpperCase()
+        : raw.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+    if (norm.length >= 5) {
+      sigs.push(`${k}:${norm}`);
+    }
+  }
+  return sigs;
+}
+

@@ -371,9 +371,14 @@ export function extractStructuredFormPairs(
 
           let vText = joinCluster(vTokens);
           const vX = vTokens[0]?.x ?? cols.leftValStart;
+          const rightFirstX = workingRight[0]?.x ?? 9999;
+          const rightStartsCloseToLeftVal =
+            vTokens.length > 0 &&
+            (rightFirstX < cols.rightValStart ||
+              rightFirstX - (vTokens[vTokens.length - 1].x + vTokens[vTokens.length - 1].width) < 75);
           if (!wRightHasLabel && rightHasValue && !/^(Present|Permanent|Employer|FATCA|Country\s+of\s+Tax|Account|Title|Mode|Estimated|IBAN|Source|Purpose|Beneficial|Debit|Cheque|Name|Father|Mother)/i.test(lText)) {
             // Leave split normally
-          } else if (!wRightHasLabel && workingRight.length > 0) {
+          } else if (!wRightHasLabel && workingRight.length > 0 && rightStartsCloseToLeftVal) {
             const combinedRight = joinCluster(workingRight);
             vText = vText ? `${vText} ${combinedRight}` : combinedRight;
           }

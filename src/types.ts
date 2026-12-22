@@ -1,6 +1,6 @@
 export type FieldType = "text" | "number" | "currency" | "date" | "email" | "phone";
 
-export type AppView = "extract" | "batch" | "workbook" | "sheet" | "rules" | "lookup" | "portable";
+export type AppView = "extract" | "batch" | "workbook" | "forms" | "sheet" | "rules" | "lookup" | "portable";
 
 export type ApplicantRole =
   | "Primary Applicant"
@@ -307,6 +307,10 @@ export interface WorkbookProfile {
   matchKeyColumn: string;
   preserveOtherSheets: boolean;
   updateFormDirectSlots: boolean;
+  formSheetsReadOnly?: boolean;
+  originalSha256?: string;
+  workingCopyPath?: string;
+  workingCopyStorage?: "desktop-vault" | "browser-vault";
   sheets: AnalyzedSheetInfo[];
   fillHistory: WorkbookFillLogEntry[];
 }
@@ -350,7 +354,8 @@ export type ActivityAction =
   | "backup-restored"
   | "ai-read"
   | "ai-audit"
-  | "ai-mapped";
+  | "ai-mapped"
+  | "forms-pdf-exported";
 
 export interface ActivityLogEntry {
   id: string;
@@ -358,6 +363,19 @@ export interface ActivityLogEntry {
   action: ActivityAction;
   summary: string;
   target?: string;
+}
+
+export interface FormPrintConfig {
+  paperSize: "A4" | "Letter" | "Legal";
+  orientation: "portrait" | "landscape";
+  margins: "narrow" | "normal" | "wide";
+  fitToWidth: boolean;
+  showGridlines: boolean;
+  showHeaderFooter: boolean;
+  headerTitle: string;
+  autoFillFormSlots: boolean;
+  includeEmptyRows: boolean;
+  pageRange: string;
 }
 
 export interface AiAuditFinding {

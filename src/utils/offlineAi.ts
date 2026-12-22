@@ -2,6 +2,7 @@ import type {
   AiAuditFinding,
   AiAuditResult,
   ExtractedFieldValue,
+  LearnedRule,
   ParsedPdfDocument,
   SheetTemplate,
   WorkbookColumnInfo,
@@ -74,39 +75,131 @@ function levenshtein(a: string, b: string): number {
   return prev[b.length];
 }
 
+function jaroWinkler(a: string, b: string): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const maxDist = Math.max(0, Math.floor(Math.max(a.length, b.length) / 2) - 1);
+  const aMatched = new Array<boolean>(a.length).fill(false);
+  const bMatched = new Array<boolean>(b.length).fill(false);
+  let matches = 0;
+  for (let i = 0; i < a.length; i++) {
+    const start = Math.max(0, i - maxDist);
+    const end = Math.min(i + maxDist + 1, b.length);
+    for (let j = start; j < end; j++) {
+      if (bMatched[j] || a[i] !== b[j]) continue;
+      aMatched[i] = true;
+      bMatched[j] = true;
+      matches += 1;
+      break;
+    }
+  }
+  if (matches === 0) return 0;
+  let transpositions = 0;
+  let k = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (!aMatched[i]) continue;
+    while (!bMatched[k]) k += 1;
+    if (a[i] !== b[k]) transpositions += 1;
+    k += 1;
+  }
+  const m = matches;
+  const jaro = (m / a.length + m / b.length + (m - transpositions / 2) / m) / 3;
+  let prefix = 0;
+  for (let i = 0; i < Math.min(4, a.length, b.length); i++) {
+    if (a[i] === b[i]) prefix += 1;
+    else break;
+  }
+  return jaro + prefix * 0.1 * (1 - jaro);
+}
+
+const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
+  [["title", "titl"], ["no", "num", "number", "nmbr"]],
+  [["name"], ["cnic", "nic", "no", "number"]],
+  [["present", "current"], ["permanent", "perm"]],
+  [["city"], ["identity", "cnic", "address"]],
+  [["issue", "issued"], ["expiry", "expired", "exp"]],
+  [["debit"], ["credit"]],
+  [["father", "husband"], ["mother"]],
+  [["applicant", "customer", "holder"], ["kin", "nominee", "nok"]],
+  [["opening"], ["birth", "dob"]],
+  [["email"], ["address", "residential", "permanent"]],
+];
+
+function hasConflictingTokens(aWords: string[], bWords: string[]): boolean {
+  const aSet = new Set(aWords);
+  const bSet = new Set(bWords);
+  for (const [groupA, groupB] of CONFLICTING_TOKEN_PAIRS) {
+    const aHas1 = groupA.some((t) => aSet.has(t));
+    const aHas2 = groupB.some((t) => aSet.has(t));
+    const bHas1 = groupA.some((t) => bSet.has(t));
+    const bHas2 = groupB.some((t) => bSet.has(t));
+    if ((aHas1 && !aHas2 && bHas2 && !bHas1) || (aHas2 && !aHas1 && bHas1 && !bHas2)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function fuzzyScore(rawA: string, rawB: string): number {
   const a = normalizeText(rawA);
   const b = normalizeText(rawB);
   if (!a || !b) return 0;
   if (a === b) return 100;
-  if (a.includes(b) && b.length >= 4) return 88;
-  if (b.includes(a) && a.length >= 4) return 80;
 
   const aWords = a.split(" ").filter((w) => w.length >= 2);
   const bWords = b.split(" ").filter((w) => w.length >= 2);
+
+  if (hasConflictingTokens(aWords, bWords)) {
+    return 0;
+  }
+
+  if (a.includes(b) && b.length >= 4 && aWords.length <= 3 && bWords.length <= 3) return 88;
+  if (b.includes(a) && a.length >= 4 && aWords.length <= 3 && bWords.length <= 3) return 82;
+
   let tokenOverlap = 0;
+  let tokenJwSum = 0;
   if (aWords.length > 0 && bWords.length > 0) {
     let hits = 0;
     for (const w of aWords) {
-      if (bWords.some((bw) => bw === w || (w.length >= 4 && levenshtein(w, bw) <= 1))) {
+      let bestTokJw = 0;
+      for (const bw of bWords) {
+        if (w === bw) {
+          bestTokJw = 1;
+          break;
+        }
+        if (w.length >= 3 && bw.length >= 3) {
+          const tokJw = jaroWinkler(w, bw);
+          if (tokJw > bestTokJw) bestTokJw = tokJw;
+        }
+      }
+      if (bestTokJw >= 0.82) {
         hits += 1;
+        tokenJwSum += bestTokJw;
       }
     }
     tokenOverlap = hits / Math.max(aWords.length, bWords.length);
   }
 
   const dice = diceSimilarity(a, b);
+  const isMultiWordMismatch = aWords.length > 1 && bWords.length > 1 && tokenOverlap < 0.45;
+  if (isMultiWordMismatch) {
+    return Math.round(Math.max(dice * 78, tokenOverlap * 80));
+  }
+
   const lev =
     Math.max(a.length, b.length) <= 24
       ? Math.max(0, 1 - levenshtein(a, b) / Math.max(a.length, b.length))
       : 0;
+  const jw = jaroWinkler(a, b);
+  const avgMatchedTokenScore =
+    tokenOverlap >= 0.85 ? (tokenJwSum / Math.max(1, Math.max(aWords.length, bWords.length))) * 94 : 0;
 
-  return Math.round(Math.max(dice * 92, tokenOverlap * 90, lev * 95));
+  return Math.round(Math.max(dice * 90, tokenOverlap * 90, lev * 94, jw * 90, avgMatchedTokenScore));
 }
 
 // ---------- Compact banking knowledge base (Pakistan / Urdu / English) ----------
 
-const FIELD_ALIASES: Record<string, string[]> = {
+export const FIELD_ALIASES: Record<string, string[]> = {
   account_number: [
     "account number", "account no", "acct no", "acc no", "a c no", "ac no", "acc#", "a c#",
     "bank account", "acnt no", "account id", "اکاؤنٹ نمبر", "کھاتہ نمبر",
@@ -310,12 +403,14 @@ function scoreFieldForLabel(
   rawLabel: string,
   fieldKey: string,
   fieldLabel: string,
-  anchors: string[]
+  anchors: string[],
+  learnedAliases: string[] = []
 ): number {
   const candidates = [
     fieldLabel,
     fieldKey.replace(/_/g, " "),
     ...anchors,
+    ...learnedAliases,
     ...(FIELD_ALIASES[fieldKey] ?? []),
   ];
   let best = 0;
@@ -336,11 +431,40 @@ function matchesValueType(value: string, fieldKey: string, fieldType: string): b
   }
   if (fieldKey === "mobile_no" || fieldKey === "next_of_kin_contact") {
     const d = v.replace(/\D/g, "");
-    return d.length >= 10 && d.length <= 13;
+    return d.length >= 10 && d.length <= 13 && !/^\d{5}-\d{7}-\d$/.test(v);
   }
   if (fieldType === "email") return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
   if (fieldType === "date") return Boolean(parseFlexibleDate(v));
   return true;
+}
+
+function contradictsFieldType(value: string, fieldKey: string, fieldType: string): boolean {
+  const v = value.trim();
+  if (!v) return true;
+  if (fieldType === "date") return !parseFlexibleDate(v);
+  if (fieldType === "email") return !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
+  if (fieldKey === "iban") return !/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/i.test(v.replace(/\s+/g, ""));
+  if (fieldKey === "identity_no" || fieldKey === "next_of_kin_cnic") {
+    return v.replace(/\D/g, "").length !== 13;
+  }
+  if (fieldKey === "mobile_no" || fieldKey === "next_of_kin_contact") {
+    const d = v.replace(/\D/g, "");
+    return d.length < 10 || d.length > 13 || /^\d{5}-\d{7}-\d$/.test(v);
+  }
+  if (
+    fieldType === "text" &&
+    !fieldKey.includes("date") &&
+    !fieldKey.includes("no") &&
+    !fieldKey.includes("code") &&
+    !fieldKey.includes("id")
+  ) {
+    // Do not dump pure dates, CNICs, emails, or mobile numbers into applicant names/addresses/text fields
+    if (parseFlexibleDate(v)) return true;
+    if (/^\d{5}-\d{7}-\d$/.test(v)) return true;
+    if (/^(?:\+92|0092|0)3\d{9}$/.test(v.replace(/[\s-]/g, ""))) return true;
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v)) return true;
+  }
+  return false;
 }
 
 // ---------- 1. Offline AI Smart Re-Read (Digital Urdu/English PDFs) ----------
@@ -348,7 +472,8 @@ function matchesValueType(value: string, fieldKey: string, fieldType: string): b
 export function offlineSmartExtract(
   doc: ParsedPdfDocument,
   template: SheetTemplate,
-  currentFields: ExtractedFieldValue[]
+  currentFields: ExtractedFieldValue[],
+  learnedRules: LearnedRule[] = []
 ): OfflineAiReadResponse {
   if (!doc.hasTextLayer) {
     return {
@@ -359,7 +484,28 @@ export function offlineSmartExtract(
 
   const out: OfflineAiReadItem[] = [];
   const usedPairs = new Set<string>();
+  const groundedBlankKeys = new Set<string>();
   const currentByKey = new Map(currentFields.map((f) => [f.key, f]));
+  const tplLearned = learnedRules.filter((r) => r.templateId === template.id);
+
+  // Pass 0: Reserve pairs already bound to existing extracted fields & detect genuinely blank cells in PDF
+  for (const field of currentFields) {
+    const curVal = field.value.trim();
+    const curLabel = field.sourceLabel ? normalizeText(field.sourceLabel) : "";
+    for (const pair of doc.pairs) {
+      if (curLabel && normalizeText(pair.label) === curLabel) {
+        usedPairs.add(pair.id);
+        if (!pair.value.trim() && !curVal) {
+          groundedBlankKeys.add(field.key);
+        }
+        break;
+      }
+      if (curVal && pair.value.trim() && normalizeText(pair.value) === normalizeText(curVal)) {
+        usedPairs.add(pair.id);
+        break;
+      }
+    }
+  }
 
   for (const rule of template.fields) {
     const existing = currentByKey.get(rule.key);
@@ -368,18 +514,41 @@ export function offlineSmartExtract(
       continue;
     }
 
-    // Score every structured form pair via fuzzy + alias + section + occurrence + value-shape AI
+    const learnedAliases = tplLearned
+      .filter((r) => r.fieldKey === rule.key && r.sourceLabel)
+      .map((r) => r.sourceLabel);
+
+    // Check if PDF explicitly contains this label with a blank cell — keep blank strictly!
+    let hasExplicitBlankCell = groundedBlankKeys.has(rule.key);
     let bestPairScore = 0;
     let bestPair: (typeof doc.pairs)[number] | null = null;
 
     for (const pair of doc.pairs) {
-      if (!pair.value || !pair.value.trim()) continue;
-      let score = scoreFieldForLabel(pair.label, rule.key, rule.label, rule.anchors);
-      if (score < 62) continue;
+      const labelScore = scoreFieldForLabel(
+        pair.label,
+        rule.key,
+        rule.label,
+        rule.anchors,
+        learnedAliases
+      );
+      if (labelScore < 74) continue;
 
+      if (!pair.value || !pair.value.trim()) {
+        if (labelScore >= 78 && (!usedPairs.has(pair.id) || existing?.sourceLabel === pair.label)) {
+          hasExplicitBlankCell = true;
+        }
+        continue;
+      }
+
+      if (usedPairs.has(pair.id)) continue;
+      if (contradictsFieldType(pair.value, rule.key, rule.type)) continue;
+
+      let score = labelScore;
       if (rule.sectionHint && pair.section) {
         if (normalizeText(pair.section).includes(normalizeText(rule.sectionHint))) {
           score += 12;
+        } else {
+          score -= 10;
         }
       }
       if (rule.occurrenceHint && pair.occurrence === rule.occurrenceHint) {
@@ -387,16 +556,6 @@ export function offlineSmartExtract(
       }
       if (matchesValueType(pair.value, rule.key, rule.type)) {
         score += 8;
-      } else if (
-        rule.key === "iban" ||
-        rule.key === "identity_no" ||
-        rule.key === "next_of_kin_cnic" ||
-        rule.type === "email"
-      ) {
-        score -= 25;
-      }
-      if (usedPairs.has(pair.id)) {
-        score -= 18;
       }
 
       if (score > bestPairScore) {
@@ -405,22 +564,26 @@ export function offlineSmartExtract(
       }
     }
 
-    if (bestPair && bestPairScore >= 72) {
+    if (hasExplicitBlankCell && !existing?.value.trim()) {
+      // Label exists in the PDF with a blank cell — respect PDF reality and keep blank!
+      continue;
+    }
+
+    if (bestPair && bestPairScore >= 82) {
       const cleanedVal =
         rule.type === "text" && rule.key.includes("address")
           ? applySpacingCleanup(bestPair.value)
           : bestPair.value.trim();
 
-      // Only push when filling a blank field or improving/cleaning an existing value
       const curVal = existing?.value.trim() ?? "";
-      if (!curVal || curVal !== cleanedVal) {
+      if (!curVal || (existing?.source === "mini-ai" && curVal !== cleanedVal)) {
         usedPairs.add(bestPair.id);
         out.push({
           key: rule.key,
           value: cleanedVal,
           sourceLabel: bestPair.label,
           page: bestPair.page,
-          confidence: Math.min(97, Math.max(68, Math.round(bestPairScore * 0.85))),
+          confidence: Math.min(97, Math.max(72, Math.round(bestPairScore * 0.9))),
           normX: bestPair.normX,
           normY: bestPair.normY,
         });
@@ -428,8 +591,8 @@ export function offlineSmartExtract(
       continue;
     }
 
-    // Fallback shape scan for critical banking values if still blank
-    if (!existing?.value.trim()) {
+    // Strict fallback shape scan only for unmistakable globally formatted identifiers (IBAN & Email)
+    if (!existing?.value.trim() && !hasExplicitBlankCell) {
       let shapeMatch: { text: string; page: number } | null = null;
       if (rule.key === "iban") {
         for (const line of doc.lines) {
@@ -439,27 +602,11 @@ export function offlineSmartExtract(
             break;
           }
         }
-      } else if (rule.key === "identity_no") {
-        for (const line of doc.lines) {
-          const m = line.text.match(/\b\d{5}-\d{7}-\d\b/);
-          if (m) {
-            shapeMatch = { text: m[0], page: line.page };
-            break;
-          }
-        }
       } else if (rule.key === "email_address") {
         for (const line of doc.lines) {
           const m = line.text.match(/\b[^\s@]+@[^\s@]+\.[^\s@]{2,}\b/);
           if (m) {
             shapeMatch = { text: m[0], page: line.page };
-            break;
-          }
-        }
-      } else if (rule.key === "mobile_no") {
-        for (const line of doc.lines) {
-          const m = line.text.match(/\b03\d{2}[-\s]?\d{7}\b/);
-          if (m) {
-            shapeMatch = { text: m[0].replace(/[-\s]/g, ""), page: line.page };
             break;
           }
         }
@@ -480,7 +627,7 @@ export function offlineSmartExtract(
     fields: out,
     summary:
       out.length > 0
-        ? "Offline fuzzy matching & spacing cleanup complete."
+        ? "Offline fuzzy matching & spacing cleanup complete (blank cells kept blank)."
         : "All extractable fields already look up to date.",
   };
 }
@@ -721,9 +868,11 @@ export function offlineAuditRecord(
 
 export function offlineSmartMapWorkbook(
   columns: WorkbookColumnInfo[],
-  template: SheetTemplate
+  template: SheetTemplate,
+  learnedRules: LearnedRule[] = []
 ): { letter: string; fieldKey: string; confidence: number }[] {
   const results: { letter: string; fieldKey: string; confidence: number }[] = [];
+  const tplLearned = learnedRules.filter((r) => r.templateId === template.id);
 
   for (const col of columns) {
     if (col.isFormulaColumn) continue;
@@ -732,7 +881,16 @@ export function offlineSmartMapWorkbook(
     let bestScore = 0;
 
     for (const field of template.fields) {
-      const score = scoreFieldForLabel(col.header, field.key, field.label, field.anchors);
+      const learnedAliases = tplLearned
+        .filter((r) => r.fieldKey === field.key && r.sourceLabel)
+        .map((r) => r.sourceLabel);
+      const score = scoreFieldForLabel(
+        col.header,
+        field.key,
+        field.label,
+        field.anchors,
+        learnedAliases
+      );
       if (score > bestScore) {
         bestScore = score;
         bestKey = field.key;
@@ -748,7 +906,7 @@ export function offlineSmartMapWorkbook(
       }
     }
 
-    if (bestKey && bestScore >= 58) {
+    if (bestKey && bestScore >= 64) {
       results.push({
         letter: col.letter,
         fieldKey: bestKey,

@@ -13,6 +13,7 @@ import type {
   SheetTemplate,
 } from "../types";
 import { matchLearnedRuleToPair } from "./learningEngine";
+import { FIELD_ALIASES } from "./offlineAi";
 import {
   cleanBilingualEdge,
   hasUrdu,
@@ -127,7 +128,8 @@ function trySmartTableMatch(
 ): ExtractedFieldValue | null {
   if (pairs.length === 0) return null;
 
-  const candidateAnchors = [...new Set([rule.label, ...rule.anchors])]
+  const aliasHints = FIELD_ALIASES[rule.key] ?? [];
+  const candidateAnchors = [...new Set([rule.label, ...rule.anchors, ...aliasHints])]
     .map((a) => a.trim())
     .filter(Boolean);
 
@@ -275,6 +277,14 @@ function isExactAnchorLabel(lineText: string, anchor: string): boolean {
   return Boolean(matchAnchor) && matchLine === matchAnchor;
 }
 
+function looksLikeAnotherFormLabel(lineText: string, allKnownAnchors: Set<string>): boolean {
+  const norm = normalizeForMatching(lineText).replace(/[:\-#=۔?*]+$/g, "").trim();
+  if (!norm) return true;
+  if (allKnownAnchors.has(norm)) return true;
+  if (/^[A-Za-z][A-Za-z0-9\s/&().\-]{1,42}:\s*$/.test(lineText.trim())) return true;
+  return false;
+}
+
 function tryRegexRule(rule: FieldRule, fullText: string, candidates: PdfLine[]): ExtractedFieldValue | null {
   if (!rule.regex || !rule.regex.trim()) return null;
   try {
@@ -323,7 +333,11 @@ function tryRegexRule(rule: FieldRule, fullText: string, candidates: PdfLine[]):
   return null;
 }
 
-function tryAnchorMatch(rule: FieldRule, candidates: PdfLine[]): ExtractedFieldValue | null {
+function tryAnchorMatch(
+  rule: FieldRule,
+  candidates: PdfLine[],
+  allKnownAnchors: Set<string>
+): ExtractedFieldValue | null {
   if (!rule.anchors.length) return null;
 
   const sortedAnchors = [...rule.anchors]
@@ -337,7 +351,7 @@ function tryAnchorMatch(rule: FieldRule, candidates: PdfLine[]): ExtractedFieldV
       const hit = findAnchorInLine(line.text, anchor);
       if (hit) {
         const cleaned = cleanValueByType(hit.value, rule.type);
-        if (cleaned) {
+        if (cleaned && !looksLikeAnotherFormLabel(cleaned, allKnownAnchors)) {
           return {
             fieldId: rule.id,
             key: rule.key,
@@ -355,11 +369,15 @@ function tryAnchorMatch(rule: FieldRule, candidates: PdfLine[]): ExtractedFieldV
       }
 
       if (isExactAnchorLabel(line.text, anchor)) {
-        for (let j = i + 1; j < candidates.length && j <= i + 3; j++) {
+        for (let j = i + 1; j < candidates.length && j <= i + 2; j++) {
           const nextLine = candidates[j];
           if (nextLine.page !== line.page) break;
           if (line.column !== "full" && nextLine.column !== "full" && nextLine.column !== line.column) {
             continue;
+          }
+          // Stop before consuming another form label below a blank field
+          if (looksLikeAnotherFormLabel(nextLine.text, allKnownAnchors)) {
+            break;
           }
           const cleaned = cleanValueByType(nextLine.text, rule.type);
           if (cleaned) {
@@ -386,7 +404,9 @@ function tryAnchorMatch(rule: FieldRule, candidates: PdfLine[]): ExtractedFieldV
 }
 
 function tryHeuristicMatch(rule: FieldRule, lines: PdfLine[]): ExtractedFieldValue | null {
-  if (rule.type === "email") {
+  // Strictly limit blind pattern heuristics to globally unambiguous shapes (Email & IBAN)
+  // so missing/blank dates, phones, or CNICs never get polluted by unrelated neighboring numbers.
+  if (rule.type === "email" || rule.key === "email_address") {
     for (const line of lines) {
       const m = line.text.match(EMAIL_REGEX);
       if (m) {
@@ -406,41 +426,21 @@ function tryHeuristicMatch(rule: FieldRule, lines: PdfLine[]): ExtractedFieldVal
     }
   }
 
-  if (rule.type === "phone") {
+  if (rule.key === "iban") {
     for (const line of lines) {
-      const m = line.text.match(PHONE_REGEX);
-      if (m && m[1].replace(/\D/g, "").length >= 9 && !CNIC_REGEX.test(m[1])) {
-        return {
-          fieldId: rule.id,
-          key: rule.key,
-          label: rule.label,
-          type: rule.type,
-          value: m[1].trim(),
-          source: "heuristic",
-          matchedLine: line.text,
-          page: line.page,
-          column: line.column,
-          confidence: 58,
-        };
-      }
-    }
-  }
-
-  if (rule.type === "date" && rule.key.includes("date") && !rule.key.includes("due") && !rule.key.includes("expiry") && !rule.key.includes("birth")) {
-    for (const line of lines) {
-      const m = line.text.match(DATE_REGEX);
+      const m = line.text.replace(/\s+/g, "").match(/PK\d{2}[A-Z]{4}\d{16}/i);
       if (m) {
         return {
           fieldId: rule.id,
           key: rule.key,
           label: rule.label,
           type: rule.type,
-          value: m[1],
+          value: m[0].toUpperCase(),
           source: "heuristic",
           matchedLine: line.text,
           page: line.page,
           column: line.column,
-          confidence: 55,
+          confidence: 75,
         };
       }
     }
@@ -507,6 +507,19 @@ export function extractFieldsFromDocument(
   const candidateLines = doc.segments.length > 0 ? doc.segments : doc.lines;
   const tplLearned = learnedRules.filter((r) => r.templateId === template.id);
 
+  const allKnownAnchors = new Set<string>();
+  for (const f of template.fields) {
+    allKnownAnchors.add(normalizeForMatching(f.label));
+    for (const a of f.anchors) {
+      const norm = normalizeForMatching(a);
+      if (norm) allKnownAnchors.add(norm);
+    }
+    for (const alias of FIELD_ALIASES[f.key] ?? []) {
+      const norm = normalizeForMatching(alias);
+      if (norm) allKnownAnchors.add(norm);
+    }
+  }
+
   for (const rule of template.fields) {
     // Tier 1: User-taught learned memory rule
     const learnedRule = tplLearned.find((r) => r.fieldKey === rule.key);
@@ -520,7 +533,7 @@ export function extractFieldsFromDocument(
           label: rule.label,
           type: rule.type,
           value: cleaned,
-          source: "learned",
+          source: cleaned ? "learned" : "missing",
           matchedLine: `${pairHit.label}: ${pairHit.value || "(blank)"}`,
           sourceLabel: pairHit.label,
           section: pairHit.section,
@@ -528,7 +541,7 @@ export function extractFieldsFromDocument(
           page: pairHit.page,
           normX: pairHit.normX,
           normY: pairHit.normY,
-          confidence: 100,
+          confidence: cleaned ? 100 : 0,
           originalValue: cleaned,
           learnedRuleId: learnedRule.id,
         });
@@ -540,7 +553,7 @@ export function extractFieldsFromDocument(
     // Tier 2: Offline Mini AI Spatial Form/Table Pair Match
     const smartHit = trySmartTableMatch(rule, doc.pairs);
     if (smartHit) {
-      // If the exact form cell exists and is blank, trust it and leave empty instead of guessing wrongly!
+      // If the exact form cell exists and is blank, keep it strictly blank! Never invent defaults.
       if (smartHit.source === "smart-table" && smartHit.value) {
         fields.push({ ...smartHit, originalValue: smartHit.value });
         rowValues[rule.key] = smartHit.value;
@@ -549,37 +562,36 @@ export function extractFieldsFromDocument(
       if (smartHit.source === "missing" && smartHit.sourceLabel) {
         fields.push({
           ...smartHit,
-          value: rule.defaultValue || "",
-          originalValue: rule.defaultValue || "",
+          value: "",
+          originalValue: "",
         });
-        rowValues[rule.key] = rule.defaultValue || "";
+        rowValues[rule.key] = "";
         continue;
       }
     }
 
-    // Tier 3–5: Regex -> Anchor -> Heuristic
+    // Tier 3–5: Regex -> Anchor -> Safe Heuristic (strict blank preservation when absent)
     const match =
       tryRegexRule(rule, doc.fullText, candidateLines) ||
-      tryAnchorMatch(rule, candidateLines) ||
-      (candidateLines !== doc.lines ? tryAnchorMatch(rule, doc.lines) : null) ||
+      tryAnchorMatch(rule, candidateLines, allKnownAnchors) ||
+      (candidateLines !== doc.lines ? tryAnchorMatch(rule, doc.lines, allKnownAnchors) : null) ||
       tryHeuristicMatch(rule, candidateLines);
 
     if (match) {
       fields.push({ ...match, originalValue: match.value });
       rowValues[rule.key] = match.value;
     } else {
-      const fallback = rule.defaultValue || "";
       fields.push({
         fieldId: rule.id,
         key: rule.key,
         label: rule.label,
         type: rule.type,
-        value: fallback,
+        value: "",
         source: "missing",
         confidence: 0,
-        originalValue: fallback,
+        originalValue: "",
       });
-      rowValues[rule.key] = fallback;
+      rowValues[rule.key] = "";
     }
   }
 

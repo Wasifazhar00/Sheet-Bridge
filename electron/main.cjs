@@ -1,4 +1,4 @@
-const { app, BrowserWindow, protocol, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, protocol, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
 
@@ -190,3 +190,119 @@ if (!hasSingleInstanceLock) {
     }
   });
 }
+
+// ---------- Offline Desktop Vault & Native PDF/XLSX IPC ----------
+
+function getVaultDir() {
+  const dir = path.join(app.getPath("userData"), "working-copies");
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+function getVaultFilePath(id) {
+  const safeId = String(id || "workbook").replace(/[^a-zA-Z0-9._-]/g, "_");
+  return path.join(getVaultDir(), `${safeId}.xlsx`);
+}
+
+ipcMain.handle("sheetbridge:save-working-copy", async (_event, payload) => {
+  try {
+    const filePath = getVaultFilePath(payload?.id);
+    const buf = Buffer.from(payload?.data || []);
+    await fs.promises.writeFile(filePath, buf);
+    return { saved: true, filePath };
+  } catch (err) {
+    return { saved: false, error: err && err.message ? err.message : "Failed to write working copy" };
+  }
+});
+
+ipcMain.handle("sheetbridge:read-working-copy", async (_event, id) => {
+  try {
+    const filePath = getVaultFilePath(id);
+    if (!fs.existsSync(filePath)) return null;
+    const data = await fs.promises.readFile(filePath);
+    return new Uint8Array(data);
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle("sheetbridge:delete-working-copy", async (_event, id) => {
+  try {
+    const filePath = getVaultFilePath(id);
+    if (fs.existsSync(filePath)) {
+      await fs.promises.unlink(filePath);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle("sheetbridge:save-output-xlsx", async (_event, payload) => {
+  try {
+    const defaultName = String(payload?.fileName || "SheetBridge_Output.xlsx").replace(/[\\/:*?"<>|]/g, "_");
+    const defaultPath = path.join(app.getPath("documents"), defaultName);
+    const res = await dialog.showSaveDialog(mainWindow || undefined, {
+      title: "Save Output Excel Workbook (Master File Untouched)",
+      defaultPath,
+      filters: [{ name: "Excel Workbook", extensions: ["xlsx"] }],
+    });
+    if (res.canceled || !res.filePath) {
+      return { saved: false, canceled: true };
+    }
+    await fs.promises.writeFile(res.filePath, Buffer.from(payload?.data || []));
+    return { saved: true, filePath: res.filePath };
+  } catch (err) {
+    return { saved: false, error: err && err.message ? err.message : "Failed to save Excel file" };
+  }
+});
+
+ipcMain.handle("sheetbridge:export-pdf", async (_event, payload) => {
+  let printWin = null;
+  try {
+    const defaultName = String(payload?.fileName || "SheetBridge_Forms.pdf").replace(/[\\/:*?"<>|]/g, "_");
+    const defaultPath = path.join(app.getPath("documents"), defaultName);
+    const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
+      title: "Export Forms to PDF",
+      defaultPath,
+      filters: [{ name: "PDF Document", extensions: ["pdf"] }],
+    });
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { saved: false, canceled: true };
+    }
+
+    printWin = new BrowserWindow({
+      show: false,
+      width: 1120,
+      height: 1580,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+
+    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(String(payload?.html || ""))}`;
+    await printWin.loadURL(dataUrl);
+
+    const marginMap = { narrow: 0.3, normal: 0.5, wide: 0.78 };
+    const m = marginMap[payload?.margins] ?? 0.5;
+    const pdfBuf = await printWin.webContents.printToPDF({
+      printBackground: true,
+      landscape: Boolean(payload?.landscape),
+      pageSize: payload?.paperSize || "A4",
+      margins: { top: m, bottom: m, left: m, right: m },
+    });
+
+    await fs.promises.writeFile(saveRes.filePath, pdfBuf);
+    return { saved: true, filePath: saveRes.filePath };
+  } catch (err) {
+    return { saved: false, error: err && err.message ? err.message : "Failed to export PDF" };
+  } finally {
+    if (printWin && !printWin.isDestroyed()) {
+      printWin.close();
+    }
+  }
+});

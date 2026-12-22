@@ -300,13 +300,13 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                   <span className="mx-1.5">·</span>
                   {mappedColumnsCount} of {masterSheet.columns.length} columns mapped
                   <span className="mx-1.5">·</span>
-                  {otherSheets.length} protected untouched
+                  {otherSheets.length} read-only
                 </span>
               </div>
               <p className="text-xs text-[#64748B]">
                 {currentExtraction
-                  ? `Ready to fill ${readyToFillCount} checked fields from "${currentExtraction.fileName}" into "${masterSheet.name}".`
-                  : "Extract a PDF first to fill this workbook immediately."}
+                  ? `Writes only to "${masterSheet.name}" in app working copy (${readyToFillCount} checked fields). Original master file is never modified.`
+                  : `Working copy stored in ${activeProfile.workingCopyStorage === "desktop-vault" ? "app directory" : "offline vault"}${activeProfile.originalSha256 ? ` · SHA-256 ${activeProfile.originalSha256.slice(0, 12)}` : ""}. Original master file is never modified.`}
               </p>
             </div>
 
@@ -517,12 +517,10 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                 <div className="px-4 py-3 border-b border-[#ECEFF4] flex items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-semibold text-[#0F172A]">
-                      Other Sheets &amp; Forms
+                      Form &amp; Other Sheets (Read-only)
                     </h3>
                     <p className="text-[11px] text-[#64748B]">
-                      {activeProfile.updateFormDirectSlots
-                        ? "Direct blank-slot fill enabled on checked cells"
-                        : "Byte-for-byte untouched on download"}
+                      Read for preview &amp; PDF export — never edited or changed
                     </p>
                   </div>
                 </div>
@@ -547,14 +545,14 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                                 {sheet.linkedToMaster
                                   ? `Formula-linked (${sheet.formulaLinkCount} formulas)`
                                   : sheet.role === "form"
-                                  ? `Form layout · ${editableSlots.length} labeled slots`
+                                  ? `Form layout · ${editableSlots.length} detected labels`
                                   : `Sheet · ${sheet.rowCount} rows`}
                                 {sheet.hasDrawings ? " · logos kept" : ""}
                               </p>
                             </div>
                             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#106C43] shrink-0">
-                              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                              Safe
+                              <Lock className="w-3 h-3" aria-hidden="true" />
+                              Read-only
                             </span>
                           </div>
 
@@ -632,26 +630,12 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                   )}
                 </div>
 
-                {otherSheets.some((s) => s.formSlots.some((sl) => !sl.hasFormula)) && (
-                  <div className="px-4 py-2.5 border-t border-[#ECEFF4] bg-[#FAFBFD]">
-                    <label className="flex items-start gap-2 text-[11px] text-[#475569] cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={activeProfile.updateFormDirectSlots}
-                        onChange={(e) =>
-                          onUpdateProfile({
-                            ...activeProfile,
-                            updateFormDirectSlots: e.target.checked,
-                          })
-                        }
-                        className="w-3.5 h-3.5 accent-[#106C43] mt-0.5"
-                      />
-                      <span>
-                        Also fill plain blank cells on Form Sheets that have no formulas (off by default to keep forms untouched)
-                      </span>
-                    </label>
-                  </div>
-                )}
+                <div className="px-4 py-2.5 border-t border-[#ECEFF4] bg-[#F7FEF9] flex items-start gap-2 text-[11px] text-[#14532D]">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#106C43]" aria-hidden="true" />
+                  <span>
+                    Form sheets are locked read-only. Only <strong>{masterSheet.name}</strong> is updated inside the app working copy, and downloads always save as a separate <code className="font-mono">_Output</code> file.
+                  </span>
+                </div>
               </div>
 
               {/* Fill History + Remove Workbook */}

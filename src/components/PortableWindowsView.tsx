@@ -28,8 +28,15 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
   const { isInstallable, isInstalled, install } = usePWAInstall();
   const importRef = useRef<HTMLInputElement>(null);
   const [swReady, setSwReady] = useState(false);
+  const isElectron =
+    typeof window !== "undefined" &&
+    Boolean((window as unknown as { sheetBridgeDesktop?: { isElectron?: boolean } }).sheetBridgeDesktop?.isElectron);
 
   useEffect(() => {
+    if (isElectron) {
+      setSwReady(true);
+      return;
+    }
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.getRegistration().then((reg) => {
         if (reg && (reg.active || reg.installing || reg.waiting)) {
@@ -37,7 +44,7 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
         }
       });
     }
-  }, []);
+  }, [isElectron]);
 
   const downloadWindowsLauncher = () => {
     const appUrl = window.location.origin;
@@ -146,7 +153,7 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
             <p className="text-xs text-[#64748B]">Offline cache</p>
             <p className="mt-1 text-sm font-semibold text-[#0F172A] inline-flex items-center gap-1.5">
               {swReady && <Check className="w-3.5 h-3.5 text-[#16A34A]" aria-hidden="true" />}
-              {swReady ? "Ready" : "Preparing"}
+              {isElectron ? "Bundled (Desktop)" : swReady ? "Ready" : "Preparing"}
             </p>
           </div>
           <div className="pt-2 md:pt-0 md:pl-4">
@@ -231,6 +238,28 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
           <li>Open <strong>Actions → Build Portable Windows App</strong> (runs automatically on push to <code className="font-mono">main</code> or manually).</li>
           <li>Download the <strong>SheetBridge-Windows-Portable</strong> artifact to get <code className="font-mono">SheetBridge-Portable-1.0.0-x64.exe</code>.</li>
         </ol>
+      </div>
+
+      {/* Keyboard Shortcuts Reference */}
+      <div className="bg-white border border-[#E2E6EC] rounded-lg p-5">
+        <h3 className="text-sm font-semibold text-[#0F172A]">
+          Keyboard shortcuts for faster desk work
+        </h3>
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-xs">
+          {[
+            { keys: "Ctrl + 1 – 8", desc: "Switch between workspace screens" },
+            { keys: "Ctrl + S", desc: "Export Master Sheet to Excel (.xlsx)" },
+            { keys: "Ctrl + Enter", desc: "Approve current form in Extract view" },
+            { keys: "Alt + ← / →", desc: "Previous / next PDF in batch queue" },
+          ].map((item) => (
+            <div key={item.keys} className="flex items-center justify-between gap-3 py-1.5 border-b border-[#F1F5F9]">
+              <span className="text-[#475569]">{item.desc}</span>
+              <kbd className="px-2 py-0.5 text-[11px] font-mono font-medium text-[#0F172A] bg-[#F1F5F9] border border-[#E2E6EC] rounded whitespace-nowrap">
+                {item.keys}
+              </kbd>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

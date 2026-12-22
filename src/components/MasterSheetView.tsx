@@ -1,5 +1,9 @@
 import React, { useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
   Download,
   FileSpreadsheet,
   Plus,
@@ -9,6 +13,7 @@ import {
 } from "lucide-react";
 import type { MasterRow, RawTextLogEntry, SheetTemplate } from "../types";
 import { columnIndexToLetter, exportMasterCsv } from "../utils/excelEngine";
+import { getDuplicateSignatures } from "../utils/validation";
 
 interface MasterSheetViewProps {
   templates: SheetTemplate[];
@@ -18,6 +23,7 @@ interface MasterSheetViewProps {
   rawLogs: RawTextLogEntry[];
   onUpdateCell: (rowId: string, fieldKey: string, value: string) => void;
   onAddBlankRow: () => void;
+  onDuplicateRow: (rowId: string) => void;
   onDeleteRow: (rowId: string) => void;
   onClearSheet: () => void;
   onExportExcel: () => void;
@@ -33,6 +39,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
   rawLogs,
   onUpdateCell,
   onAddBlankRow,
+  onDuplicateRow,
   onDeleteRow,
   onClearSheet,
   onExportExcel,
@@ -42,6 +49,10 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
   const importRef = useRef<HTMLInputElement>(null);
   const [subTab, setSubTab] = useState<"data" | "log">("data");
   const [query, setQuery] = useState("");
+  const [roleFilter, setRoleFilter] = useState<string>("all");
+  const [sortCol, setSortCol] = useState<string | null>(null);
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [copiedTsv, setCopiedTsv] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
 
   const templateRows = useMemo(
@@ -49,14 +60,86 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
     [rows, activeTemplate.id]
   );
 
+  const availableRoles = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of templateRows) {
+      if (r.applicantRole) set.add(r.applicantRole);
+    }
+    return Array.from(set);
+  }, [templateRows]);
+
+  const duplicateRowIds = useMemo(() => {
+    const sigCounts = new Map<string, number>();
+    for (const r of templateRows) {
+      for (const sig of getDuplicateSignatures(r.values)) {
+        sigCounts.set(sig, (sigCounts.get(sig) || 0) + 1);
+      }
+    }
+    const dups = new Set<string>();
+    for (const r of templateRows) {
+      if (getDuplicateSignatures(r.values).some((s) => (sigCounts.get(s) || 0) > 1)) {
+        dups.add(r.id);
+      }
+    }
+    return dups;
+  }, [templateRows]);
+
   const filteredRows = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return templateRows;
-    return templateRows.filter((r) => {
+    const list = templateRows.filter((r) => {
+      if (roleFilter !== "all" && (r.applicantRole || "") !== roleFilter) return false;
+      if (!q) return true;
       if (r.sourceFile.toLowerCase().includes(q)) return true;
       return Object.values(r.values).some((v) => v.toLowerCase().includes(q));
     });
-  }, [templateRows, query]);
+
+    if (!sortCol) return list;
+
+    return [...list].sort((a, b) => {
+      const av = sortCol === "__source" ? a.sourceFile : (a.values[sortCol] ?? "");
+      const bv = sortCol === "__source" ? b.sourceFile : (b.values[sortCol] ?? "");
+      const an = Number(av.replace(/[^0-9.-]/g, ""));
+      const bn = Number(bv.replace(/[^0-9.-]/g, ""));
+      const cmp =
+        av !== "" && bv !== "" && Number.isFinite(an) && Number.isFinite(bn) && !/[a-zA-Z]/.test(av + bv)
+          ? an - bn
+          : av.localeCompare(bv, undefined, { numeric: true, sensitivity: "base" });
+      return sortDir === "asc" ? cmp : -cmp;
+    });
+  }, [templateRows, query, roleFilter, sortCol, sortDir]);
+
+  const toggleSort = (colKey: string) => {
+    if (sortCol === colKey) {
+      if (sortDir === "asc") setSortDir("desc");
+      else {
+        setSortCol(null);
+        setSortDir("asc");
+      }
+    } else {
+      setSortCol(colKey);
+      setSortDir("asc");
+    }
+  };
+
+  const handleCopyTsv = async () => {
+    if (filteredRows.length === 0) return;
+    const headers = [...activeTemplate.fields.map((f) => f.label), "Source PDF"];
+    const cleanCell = (v: string) => String(v ?? "").replace(/[\t\r\n]+/g, " ").trim();
+    const tsv = [
+      headers.map(cleanCell).join("\t"),
+      ...filteredRows.map((r) => [
+        ...activeTemplate.fields.map((f) => cleanCell(r.values[f.key] ?? "")),
+        cleanCell(r.sourceFile),
+      ].join("\t")),
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(tsv);
+      setCopiedTsv(true);
+      window.setTimeout(() => setCopiedTsv(false), 1800);
+    } catch {
+      // Fallback ignored if clipboard permission unavailable
+    }
+  };
 
   const numericTotals = useMemo(() => {
     const totals: Record<string, number> = {};
@@ -111,7 +194,11 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
 
           <select
             value={activeTemplate.id}
-            onChange={(e) => onSelectTemplate(e.target.value)}
+            onChange={(e) => {
+              onSelectTemplate(e.target.value);
+              setSortCol(null);
+              setRoleFilter("all");
+            }}
             aria-label="Select master sheet template"
             className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
           >
@@ -122,6 +209,22 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
             ))}
           </select>
 
+          {availableRoles.length > 0 && (
+            <select
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value)}
+              aria-label="Filter by applicant role"
+              className="px-2.5 py-1.5 text-xs text-[#334155] bg-white border border-[#D4DAE3] rounded-md"
+            >
+              <option value="all">All roles</option>
+              {availableRoles.map((role) => (
+                <option key={role} value={role}>
+                  {role}
+                </option>
+              ))}
+            </select>
+          )}
+
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
             <input
@@ -129,7 +232,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search rows..."
-              className="w-44 sm:w-56 pl-8 pr-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+              className="w-44 sm:w-52 pl-8 pr-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
             />
           </div>
         </div>
@@ -166,8 +269,27 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => exportMasterCsv(activeTemplate, templateRows)}
-            disabled={templateRows.length === 0}
+            onClick={handleCopyTsv}
+            disabled={filteredRows.length === 0}
+            title="Copy rows as tab-separated values to paste straight into Excel"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-40"
+          >
+            {copiedTsv ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                Copied
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                Copy Excel
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => exportMasterCsv(activeTemplate, filteredRows)}
+            disabled={filteredRows.length === 0}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-40"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -235,79 +357,129 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                     <th className="px-3 py-1.5 text-left border-r border-[#E2E6EC] font-medium min-w-[160px]">
                       {columnIndexToLetter(activeTemplate.fields.length)}
                     </th>
-                    <th className="w-12 px-2 py-1.5 text-center font-medium" />
+                    <th className="w-20 px-2 py-1.5 text-center font-medium" />
                   </tr>
-                  {/* Header labels */}
+                  {/* Sortable Header labels */}
                   <tr className="bg-[#FAFBFD] border-b border-[#D4DAE3] text-[#0F172A]">
                     <th className="w-10 px-2 py-2.5 text-center border-r border-[#E2E6EC] font-semibold">
                       1
                     </th>
-                    {activeTemplate.fields.map((field) => (
-                      <th
-                        key={field.id}
-                        className={`px-3 py-2.5 border-r border-[#E2E6EC] font-semibold whitespace-nowrap ${
-                          field.type === "currency" || field.type === "number"
-                            ? "text-right"
-                            : "text-left"
-                        }`}
+                    {activeTemplate.fields.map((field) => {
+                      const isSorted = sortCol === field.key;
+                      const isNum = field.type === "currency" || field.type === "number";
+                      return (
+                        <th
+                          key={field.id}
+                          className={`p-0 border-r border-[#E2E6EC] font-semibold whitespace-nowrap ${
+                            isNum ? "text-right" : "text-left"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleSort(field.key)}
+                            className={`w-full px-3 py-2.5 flex items-center gap-1 hover:bg-[#F1F5F9] transition-colors ${
+                              isNum ? "justify-end" : "justify-between"
+                            }`}
+                          >
+                            <span>{field.label}</span>
+                            {isSorted &&
+                              (sortDir === "asc" ? (
+                                <ArrowUp className="w-3 h-3 text-[#106C43] shrink-0" />
+                              ) : (
+                                <ArrowDown className="w-3 h-3 text-[#106C43] shrink-0" />
+                              ))}
+                          </button>
+                        </th>
+                      );
+                    })}
+                    <th className="p-0 border-r border-[#E2E6EC] font-semibold whitespace-nowrap text-left">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("__source")}
+                        className="w-full px-3 py-2.5 flex items-center justify-between gap-1 hover:bg-[#F1F5F9] transition-colors"
                       >
-                        {field.label}
-                      </th>
-                    ))}
-                    <th className="px-3 py-2.5 text-left border-r border-[#E2E6EC] font-semibold whitespace-nowrap">
-                      Source PDF
+                        <span>Source PDF</span>
+                        {sortCol === "__source" &&
+                          (sortDir === "asc" ? (
+                            <ArrowUp className="w-3 h-3 text-[#106C43] shrink-0" />
+                          ) : (
+                            <ArrowDown className="w-3 h-3 text-[#106C43] shrink-0" />
+                          ))}
+                      </button>
                     </th>
-                    <th className="w-12 px-2 py-2.5 text-center font-semibold">
-                      Del
+                    <th className="w-20 px-2 py-2.5 text-center font-semibold">
+                      Actions
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ECEFF4]">
-                  {filteredRows.map((row, rIdx) => (
-                    <tr
-                      key={row.id}
-                      className="hover:bg-[#F8FAFC] transition-colors h-[38px]"
-                    >
-                      <td className="px-2 text-center font-mono text-[#64748B] bg-[#FAFBFD] border-r border-[#E2E6EC] tabular-nums">
-                        {rIdx + 2}
-                      </td>
-                      {activeTemplate.fields.map((field) => {
-                        const isNum =
-                          field.type === "currency" || field.type === "number";
-                        return (
-                          <td
-                            key={`${row.id}-${field.key}`}
-                            className="p-0 border-r border-[#ECEFF4]"
-                          >
-                            <input
-                              type="text"
-                              dir="auto"
-                              value={row.values[field.key] ?? ""}
-                              onChange={(e) =>
-                                onUpdateCell(row.id, field.key, e.target.value)
-                              }
-                              className={`w-full h-[38px] px-3 bg-transparent text-xs text-[#0F172A] focus:bg-[#ECFDF3]/50 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#106C43] ${
-                                isNum ? "text-right font-mono tabular-nums" : "text-start"
-                              }`}
-                            />
-                          </td>
-                        );
-                      })}
-                      <td className="px-3 text-[#475569] border-r border-[#ECEFF4] max-w-[200px] truncate">
-                        {row.sourceFile}
-                      </td>
-                      <td className="px-2 text-center">
-                        <button
-                          type="button"
-                          onClick={() => onDeleteRow(row.id)}
-                          aria-label={`Delete row ${rIdx + 2}`}
-                          className="p-1 text-[#94A3B8] hover:text-[#DC2626] transition-colors"
+                  {filteredRows.map((row, rIdx) => {
+                    const isDup = duplicateRowIds.has(row.id);
+                    return (
+                      <tr
+                        key={row.id}
+                        className={`transition-colors h-[38px] ${
+                          isDup ? "bg-[#FFFBEB]/60 hover:bg-[#FEF3C7]/40" : "hover:bg-[#F8FAFC]"
+                        }`}
+                      >
+                        <td
+                          title={isDup ? "Possible duplicate Account #, IBAN, or CNIC" : undefined}
+                          className={`px-2 text-center font-mono border-r border-[#E2E6EC] tabular-nums ${
+                            isDup ? "text-[#B45309] font-semibold bg-[#FEF3C7]/60" : "text-[#64748B] bg-[#FAFBFD]"
+                          }`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                          {rIdx + 2}
+                        </td>
+                        {activeTemplate.fields.map((field) => {
+                          const isNum =
+                            field.type === "currency" || field.type === "number";
+                          return (
+                            <td
+                              key={`${row.id}-${field.key}`}
+                              className="p-0 border-r border-[#ECEFF4]"
+                            >
+                              <input
+                                type="text"
+                                dir="auto"
+                                value={row.values[field.key] ?? ""}
+                                onChange={(e) =>
+                                  onUpdateCell(row.id, field.key, e.target.value)
+                                }
+                                className={`w-full h-[38px] px-3 bg-transparent text-xs text-[#0F172A] focus:bg-[#ECFDF3]/50 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#106C43] ${
+                                  isNum ? "text-right font-mono tabular-nums" : "text-start"
+                                }`}
+                              />
+                            </td>
+                          );
+                        })}
+                        <td className="px-3 text-[#475569] border-r border-[#ECEFF4] max-w-[200px] truncate">
+                          {row.sourceFile}
+                        </td>
+                        <td className="px-2 text-center whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => onDuplicateRow(row.id)}
+                              title="Duplicate row"
+                              aria-label={`Duplicate row ${rIdx + 2}`}
+                              className="p-1 text-[#94A3B8] hover:text-[#106C43] transition-colors"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteRow(row.id)}
+                              title="Delete row"
+                              aria-label={`Delete row ${rIdx + 2}`}
+                              className="p-1 text-[#94A3B8] hover:text-[#DC2626] transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
                 {/* Live summary row matching Excel formula export */}
                 <tfoot>
@@ -346,7 +518,13 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
 
             <div className="px-4 py-2.5 border-t border-[#ECEFF4] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
               <span>
-                Click any cell to edit directly · Changes are saved locally in your browser
+                Click any header to sort · Click any cell to edit ·
+                {duplicateRowIds.size > 0 && (
+                  <span className="text-[#B45309] font-medium ml-1">
+                    {duplicateRowIds.size} duplicate {duplicateRowIds.size === 1 ? "row" : "rows"} highlighted
+                  </span>
+                )}
+                {duplicateRowIds.size === 0 && " Saved locally on this PC"}
               </span>
               {!confirmClear ? (
                 <button

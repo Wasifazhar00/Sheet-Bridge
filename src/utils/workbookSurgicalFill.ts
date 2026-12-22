@@ -323,6 +323,8 @@ export interface SurgicalFillOptions {
   mode: "auto" | "append" | "update";
   /** Optional explicit row number to overwrite on update. */
   targetRowOverride?: number;
+  /** Explicit opt-in override only; by default Form Sheets stay strictly read-only. */
+  allowFormSheetWrites?: boolean;
 }
 
 export interface SurgicalFillResult {
@@ -444,11 +446,12 @@ export async function fillWorkbookSurgically(
     zip.file(masterSheet.xmlPath, masterXml);
   }
 
-  // Optional direct Form Sheet slot fill (disabled by default so forms stay 100% untouched!)
+  // Hard read-only lock: Form sheets & other sheets cannot be altered unless explicitly unlocked
+  const formSheetsAreLocked = profile.formSheetsReadOnly !== false && !opts.allowFormSheetWrites;
   let formCellsUpdated = 0;
   const touchedPaths = new Set<string>([masterSheet.xmlPath]);
 
-  if (profile.updateFormDirectSlots) {
+  if (!formSheetsAreLocked && profile.updateFormDirectSlots) {
     for (const sheet of profile.sheets) {
       if (sheet.role !== "form" || sheet.name === masterSheet.name) continue;
       const enabledSlots = sheet.formSlots.filter((sl) => {
@@ -514,8 +517,40 @@ export async function fillWorkbookSurgically(
   };
 }
 
-export function downloadExcelBuffer(buffer: ArrayBuffer, fileName: string): void {
+export function getOutputWorkbookFileName(originalFileName: string): string {
+  const base = originalFileName.replace(/\.xlsx$/i, "").replace(/_Output_\d{4}-\d{2}-\d{2}$/i, "");
+  const stamp = new Date().toISOString().slice(0, 10);
+  return `${base}_Output_${stamp}.xlsx`;
+}
+
+export async function downloadExcelBuffer(buffer: ArrayBuffer, fileName: string): Promise<void> {
   const safeName = fileName.toLowerCase().endsWith(".xlsx") ? fileName : `${fileName}.xlsx`;
+
+  if (typeof window !== "undefined") {
+    const desktop = (window as unknown as {
+      sheetBridgeDesktop?: {
+        isElectron?: boolean;
+        saveOutputXlsx?: (payload: {
+          fileName: string;
+          data: Uint8Array;
+        }) => Promise<{ saved: boolean; filePath?: string; canceled?: boolean; error?: string }>;
+      };
+    }).sheetBridgeDesktop;
+
+    if (desktop?.isElectron && typeof desktop.saveOutputXlsx === "function") {
+      try {
+        const res = await desktop.saveOutputXlsx({
+          fileName: safeName,
+          data: new Uint8Array(buffer),
+        });
+        if (res?.saved || res?.canceled) return;
+      } catch {
+        // Fallback to browser download below
+      }
+    }
+  }
+
+  if (typeof document === "undefined") return;
   const blob = new Blob([buffer], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
