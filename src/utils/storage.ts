@@ -16,7 +16,16 @@ export function loadTemplates(): SheetTemplate[] {
     if (!raw) return DEFAULT_TEMPLATES;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      const merged = [...parsed];
+      const merged = parsed.map((t: SheetTemplate) =>
+        t.id === "tpl-bank-aof" && /nbp|bank account form/i.test(t.name)
+          ? {
+              ...t,
+              name: "Standard Form (Multi-Column)",
+              description:
+                "Extracts profile, ID, contact, employment, account, emergency contact, and reference fields from multi-column forms.",
+            }
+          : t
+      );
       for (const builtInId of ["tpl-bilingual", "tpl-bank-aof"]) {
         if (!merged.some((t: SheetTemplate) => t.id === builtInId)) {
           const tpl = DEFAULT_TEMPLATES.find((t) => t.id === builtInId);

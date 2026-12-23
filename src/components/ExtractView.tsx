@@ -63,7 +63,7 @@ interface ExtractViewProps {
   allRows: MasterRow[];
   learnedCount: number;
   onFilesSelected: (files: FileList | File[]) => void;
-  onLoadSampleNbpForm: () => void;
+  onLoadSampleForm: () => void;
   onGenerateSamplePdf: () => void;
   onUpdateFieldValue: (
     fieldKey: string,
@@ -171,7 +171,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   allRows,
   learnedCount,
   onFilesSelected,
-  onLoadSampleNbpForm,
+  onLoadSampleForm,
   onGenerateSamplePdf,
   onUpdateFieldValue,
   onTeachField,
@@ -697,11 +697,11 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             />
             <button
               type="button"
-              onClick={onLoadSampleNbpForm}
+              onClick={onLoadSampleForm}
               disabled={isProcessing}
               className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-50"
             >
-              Load sample NBP form
+              Load sample form
             </button>
             <button
               type="button"
@@ -877,7 +877,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             Feed a PDF to fill your sheet
           </h3>
           <p className="mt-2 max-w-md mx-auto text-sm text-[#475569] leading-relaxed">
-            Our offline Mini AI reads 2-column and 4-column forms, bank account openings, invoices, and bilingual English/Urdu PDFs—then lets you teach corrections and compare before updating Excel.
+            Our offline Mini AI reads 2-column and 4-column forms, profile applications, invoices, and bilingual English/Urdu PDFs—then lets you teach corrections and compare before updating Excel.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
             <button
@@ -890,10 +890,10 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={onLoadSampleNbpForm}
+              onClick={onLoadSampleForm}
               className="px-4 py-2 text-sm font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
             >
-              Try attached NBP form
+              Try sample form
             </button>
             <button
               type="button"
@@ -1865,7 +1865,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                               field.key.includes("currency")
                                 ? `Current exchange rate for ${field.value} to USD`
                                 : field.key.includes("iban")
-                                ? `Verify bank code and format for IBAN ${field.value}`
+                                ? `Verify format and checksum for IBAN ${field.value}`
                                 : `Verify company details for ${field.value}`,
                               `${currentPdf.fileName} — ${field.label}: ${field.value}`
                             )
@@ -1961,7 +1961,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   type="button"
                   onClick={onAiAuditRecord}
                   disabled={isAiAuditing || matchedCount === 0}
-                  title="Run local offline Mini AI checker (CNIC digit/gender check, spacing typos, IBAN bank check)"
+                  title="Run local offline Mini AI checker (ID format, spacing typos, IBAN checksum)"
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F1F5F9] transition-colors whitespace-nowrap disabled:opacity-50"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />

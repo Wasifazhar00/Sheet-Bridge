@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
   Download,
+  FolderOpen,
   HardDrive,
   Monitor,
   Upload,
@@ -28,13 +29,32 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
   const { isInstallable, isInstalled, install } = usePWAInstall();
   const importRef = useRef<HTMLInputElement>(null);
   const [swReady, setSwReady] = useState(false);
-  const isElectron =
-    typeof window !== "undefined" &&
-    Boolean((window as unknown as { sheetBridgeDesktop?: { isElectron?: boolean } }).sheetBridgeDesktop?.isElectron);
+  const [isDraggingBackup, setIsDraggingBackup] = useState(false);
+  const [portableDir, setPortableDir] = useState<{
+    dataDir: string;
+    isNextToExe: boolean;
+  } | null>(null);
+  const desktopApi =
+    typeof window !== "undefined"
+      ? (window as unknown as {
+          sheetBridgeDesktop?: {
+            isElectron?: boolean;
+            getPortableInfo?: () => Promise<{
+              dataDir: string;
+              isNextToExe: boolean;
+            }>;
+            openDataFolder?: () => Promise<{ opened: boolean }>;
+          };
+        }).sheetBridgeDesktop
+      : undefined;
+  const isElectron = Boolean(desktopApi?.isElectron);
 
   useEffect(() => {
     if (isElectron) {
       setSwReady(true);
+      desktopApi?.getPortableInfo?.().then((info) => {
+        if (info?.dataDir) setPortableDir({ dataDir: info.dataDir, isNextToExe: info.isNextToExe });
+      }).catch(() => {});
       return;
     }
     if ("serviceWorker" in navigator) {
@@ -174,8 +194,57 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
         </div>
       </div>
 
-      {/* Portable USB Backup */}
-      <div className="bg-white border border-[#E2E6EC] rounded-lg p-5">
+      {/* Portable Data Folder (next to .exe) */}
+      {isElectron && portableDir && (
+        <div className="bg-white border border-[#E2E6EC] rounded-lg p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-md bg-[#ECFDF3] text-[#106C43] flex items-center justify-center shrink-0">
+                <FolderOpen className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-[#0F172A]">
+                  Portable data folder {portableDir.isNextToExe ? "(next to .exe)" : "(user folder fallback)"}
+                </h3>
+                <p className="mt-1 text-xs font-mono text-[#334155] break-all">
+                  {portableDir.dataDir}
+                </p>
+                <p className="mt-1 text-xs text-[#64748B]">
+                  Stores your saved master Excel copy (<code className="font-mono">master/</code>), learned rules (<code className="font-mono">learning/</code>), backups (<code className="font-mono">backups/</code>), and exports (<code className="font-mono">exports/</code>). Move this folder together with the .exe to keep everything intact.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => desktopApi?.openDataFolder?.()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] transition-colors whitespace-nowrap shrink-0"
+            >
+              <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+              Open folder
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Portable USB Backup (Drag & Drop supported) */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDraggingBackup(true);
+        }}
+        onDragLeave={() => setIsDraggingBackup(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDraggingBackup(false);
+          const f = e.dataTransfer.files?.[0];
+          if (f && f.name.toLowerCase().endsWith(".json")) {
+            onImportBackup(f);
+          }
+        }}
+        className={`bg-white border rounded-lg p-5 transition-colors ${
+          isDraggingBackup ? "border-[#106C43] bg-[#F2FBF6]" : "border-[#E2E6EC]"
+        }`}
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5">
             <div className="w-10 h-10 rounded-md bg-[#F1F5F9] text-[#334155] flex items-center justify-center shrink-0">
@@ -183,10 +252,10 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
             </div>
             <div>
               <h3 className="text-sm font-semibold text-[#0F172A]">
-                Portable USB backup bundle (.json)
+                Portable backup bundle (.json)
               </h3>
               <p className="mt-1 text-xs text-[#475569] leading-relaxed">
-                Move all custom field rules, learned mappings, activity history, and master sheet rows between Windows PCs with SHA-256 integrity verification before restore.
+                Drag &amp; drop a backup here or export one to move custom rules, learned mappings, activity history, and rows between PCs with SHA-256 verification.
               </p>
             </div>
           </div>

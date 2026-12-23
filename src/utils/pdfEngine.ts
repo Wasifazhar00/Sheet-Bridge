@@ -522,3 +522,95 @@ export function createSampleFlatInvoicePdf(): File {
     type: "application/pdf",
   });
 }
+
+/**
+ * Generates a completely fictional multi-section profile form PDF in memory
+ * (zero real customer data) for offline testing of extraction, teaching, and Excel form filling.
+ */
+export function createSampleProfileFormPdf(): File {
+  const esc = (str: string) =>
+    str.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+
+  const rows: [string, string, string, string][] = [
+    ["Account Number:", "1000000001", "Date:", "2026-01-15"],
+    ["IBAN:", "XX00DEMO0000001000000001", "CIF No:", "90000001"],
+    ["Title of Account:", "SAMPLE APPLICANT ONE", "Customer Type:", "Individual"],
+    ["Father/ Husband Name:", "SAMPLE FATHER NAME", "Mother Name:", "SAMPLE MOTHER NAME"],
+    ["Date of Birth:", "1990-01-01", "Place of Birth:", "Sample City"],
+    ["Identity No:", "00000-0000000-0", "Nationality:", "Sample"],
+    ["CNIC Issue Date:", "2020-01-01", "CNIC Expiry Date:", "2030-01-01"],
+    ["Present Address:", "House 1, Street 2, Sample Town", "City:", "Sample City"],
+    ["Permanent Address:", "House 1, Street 2, Sample Town", "City:", "Sample City"],
+    ["Mobile No:", "0300-0000000", "Email Address:", "sample.user@example.invalid"],
+    ["Marital Status:", "Single", "Gender:", "Male"],
+    ["Occupation:", "Engineer", "Monthly Income:", "100000"],
+    ["Employer Name:", "Demo Organization Ltd", "Department:", "Operations"],
+    ["Designation:", "Analyst", "Account Type:", "Standard Account"],
+    ["Currency:", "PKR", "Branch:", "Sample Main"],
+    ["Next of Kin Name:", "SAMPLE RELATIVE NAME", "Next of Kin CNIC:", "00000-0000000-1"],
+    ["Relationship:", "Brother", "Contact No:", "0300-0000001"],
+    ["Account Opening Officer:", "DEMO OFFICER", "Source of Income:", "Salary"],
+  ];
+
+  const commands: string[] = [
+    "q",
+    "0.063 0.424 0.263 rg",
+    "32 742 548 34 re f",
+    "BT /F2 14 Tf 1 1 1 rg 44 755 Td (STANDARD PROFILE APPLICATION FORM) Tj ET",
+    "BT /F1 8.5 Tf 0.85 0.96 0.90 rg 450 756 Td (Fictional Sample PDF) Tj ET",
+    "0.94 0.96 0.97 rg 32 710 548 22 re f",
+    "0.06 0.09 0.16 rg",
+    "BT /F2 9 Tf 42 718 Td (APPLICANT INFORMATION) Tj ET",
+  ];
+
+  let y = 684;
+  for (const [l1, v1, l2, v2] of rows) {
+    commands.push(
+      "0.86 0.88 0.91 RG 0.5 w 32 " + (y - 6) + " m 580 " + (y - 6) + " l S",
+      "0.30 0.35 0.42 rg",
+      `BT /F2 7.5 Tf 38 ${y} Td (${esc(l1)}) Tj ET`,
+      "0.06 0.09 0.16 rg",
+      `BT /F1 8 Tf 132 ${y} Td (${esc(v1)}) Tj ET`,
+      "0.30 0.35 0.42 rg",
+      `BT /F2 7.5 Tf 308 ${y} Td (${esc(l2)}) Tj ET`,
+      "0.06 0.09 0.16 rg",
+      `BT /F1 8 Tf 396 ${y} Td (${esc(v2)}) Tj ET`
+    );
+    y -= 28;
+  }
+
+  commands.push(
+    "0.40 0.45 0.52 rg",
+    "BT /F1 8 Tf 32 60 Td (All names, IDs, addresses, and numbers in this sample PDF are fictional placeholders created for offline testing.) Tj ET",
+    "Q"
+  );
+
+  const stream = commands.join("\n");
+  const objects: string[] = [
+    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
+    "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj",
+    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >> endobj",
+    "4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj",
+    "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj",
+    `6 0 obj << /Length ${stream.length} >> stream\n${stream}\nendstream endobj`,
+  ];
+
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(pdf.length);
+    pdf += obj + "\n";
+  }
+  const xrefPos = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n`;
+  pdf += "0000000000 65535 f \n";
+  for (let i = 1; i < offsets.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
+
+  const bytes = new TextEncoder().encode(pdf);
+  return new File([bytes], "Sample_Profile_Form.pdf", {
+    type: "application/pdf",
+  });
+}

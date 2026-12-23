@@ -64,7 +64,7 @@ import {
   saveLearnedRules,
   upsertLearnedRule,
 } from "./utils/learningEngine";
-import { createSampleFlatInvoicePdf, parseFlatPdf } from "./utils/pdfEngine";
+import { createSampleFlatInvoicePdf, createSampleProfileFormPdf, parseFlatPdf } from "./utils/pdfEngine";
 import { analyzeExcelWorkbook, reanalyzeWorkbookWithOptions } from "./utils/workbookAnalyzer";
 import { createSampleBankingWorkbook } from "./utils/workbookDemo";
 import {
@@ -129,7 +129,17 @@ const VIEW_TITLES: Record<AppView, string> = {
   portable: "Windows & Offline",
 };
 
-const SAMPLE_NBP_URL = "assets/aistudio/AccountOpeningForm_-_4520105044_aec1fc0c.pdf";
+interface ElectronPortableStateApi {
+  isElectron?: boolean;
+  loadPortableState?: () => Promise<string | null>;
+  savePortableState?: (jsonText: string) => Promise<{ saved: boolean; filePath?: string }>;
+  saveBackup?: (payload: { fileName: string; jsonText: string }) => Promise<{ saved: boolean; filePath?: string }>;
+}
+
+function getPortableStateApi(): ElectronPortableStateApi | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as unknown as { sheetBridgeDesktop?: ElectronPortableStateApi }).sheetBridgeDesktop;
+}
 
 export default function App() {
   const isOnline = useOnlineStatus();
@@ -237,6 +247,84 @@ export default function App() {
   useEffect(() => saveWorkbookProfiles(workbookProfiles), [workbookProfiles]);
   useEffect(() => saveActiveWorkbookId(activeWorkbookId), [activeWorkbookId]);
   useEffect(() => saveActivityLog(activityLog), [activityLog]);
+
+  // Portable .exe folder hydration & auto-sync (keeps learning rules, templates, master profiles, and rows next to .exe)
+  const portableHydratedRef = useRef(false);
+  useEffect(() => {
+    const api = getPortableStateApi();
+    if (!api?.isElectron || typeof api.loadPortableState !== "function") {
+      portableHydratedRef.current = true;
+      return;
+    }
+    api
+      .loadPortableState()
+      .then((raw) => {
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        if (Array.isArray(data.templates) && data.templates.length > 0) setTemplates(data.templates);
+        if (Array.isArray(data.rows)) setRows(data.rows);
+        if (Array.isArray(data.rawLogs)) setRawLogs(data.rawLogs);
+        if (Array.isArray(data.learnedRules)) setLearnedRules(data.learnedRules);
+        if (Array.isArray(data.autoLearnCandidates)) setAutoLearnCandidates(data.autoLearnCandidates);
+        if (Array.isArray(data.customSynonyms)) setCustomSynonyms(data.customSynonyms);
+        if (data.aiConfig && typeof data.aiConfig === "object") setAiConfig(data.aiConfig);
+        if (typeof data.activeTemplateId === "string" && data.activeTemplateId) {
+          setActiveTemplateId(data.activeTemplateId);
+        }
+        if (typeof data.autoAppendRows === "boolean") setAutoAppendRows(data.autoAppendRows);
+        if (Array.isArray(data.workbookProfiles)) setWorkbookProfiles(data.workbookProfiles);
+        if (typeof data.activeWorkbookId === "string" || data.activeWorkbookId === null) {
+          setActiveWorkbookId(data.activeWorkbookId);
+        }
+        if (Array.isArray(data.activityLog)) setActivityLog(data.activityLog);
+      })
+      .catch(() => {})
+      .finally(() => {
+        portableHydratedRef.current = true;
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!portableHydratedRef.current) return;
+    const api = getPortableStateApi();
+    if (!api?.isElectron || typeof api.savePortableState !== "function") return;
+    const timer = window.setTimeout(() => {
+      try {
+        const snapshot = JSON.stringify({
+          savedAt: new Date().toISOString(),
+          templates,
+          rows,
+          rawLogs,
+          learnedRules,
+          autoLearnCandidates,
+          customSynonyms,
+          aiConfig,
+          activeTemplateId,
+          autoAppendRows,
+          workbookProfiles,
+          activeWorkbookId,
+          activityLog,
+        });
+        api.savePortableState?.(snapshot).catch(() => {});
+      } catch {
+        // Ignore serialization edge cases
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    templates,
+    rows,
+    rawLogs,
+    learnedRules,
+    autoLearnCandidates,
+    customSynonyms,
+    aiConfig,
+    activeTemplateId,
+    autoAppendRows,
+    workbookProfiles,
+    activeWorkbookId,
+    activityLog,
+  ]);
 
   const currentBatchItem = useMemo(
     () => batchItems.find((b) => b.id === currentBatchItemId) || null,
@@ -527,29 +615,9 @@ export default function App() {
     ]
   );
 
-  const handleLoadSampleNbpForm = useCallback(async () => {
-    setIsProcessing(true);
-    setLastError(null);
-    setTaskProgress({
-      active: true,
-      label: "Loading sample NBP form",
-      detail: "Reading bundled Account Opening Form...",
-      percent: 8,
-    });
-    try {
-      const base = (typeof import.meta !== "undefined" && import.meta.env?.BASE_URL) || "/";
-      const resp = await fetch(`${base}${SAMPLE_NBP_URL}`);
-      if (!resp.ok) throw new Error("Sample NBP form PDF could not be loaded.");
-      const blob = await resp.blob();
-      const file = new File([blob], "AccountOpeningForm_-_4520105044.pdf", {
-        type: "application/pdf",
-      });
-      await processPdfFiles([file]);
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : "Could not load sample PDF.");
-      setTaskProgress(null);
-      setIsProcessing(false);
-    }
+  const handleLoadSampleForm = useCallback(() => {
+    const sampleFile = createSampleProfileFormPdf();
+    processPdfFiles([sampleFile]);
   }, [processPdfFiles]);
 
   const handleGenerateSamplePdf = useCallback(() => {
@@ -1256,6 +1324,34 @@ export default function App() {
   };
 
   const handleUpdateWorkbookProfile = (next: WorkbookProfile) => {
+    // Auto-learn manually corrected Excel column headers so future workbooks map accurately
+    const prevProfile = workbookProfiles.find((p) => p.id === next.id);
+    if (prevProfile) {
+      const prevMaster = prevProfile.sheets.find((s) => s.name === prevProfile.masterSheetName);
+      const nextMaster = next.sheets.find((s) => s.name === next.masterSheetName);
+      if (prevMaster && nextMaster) {
+        for (const col of nextMaster.columns) {
+          const before = prevMaster.columns.find((c) => c.index === col.index);
+          if (
+            before &&
+            col.mappedFieldKey &&
+            col.mappedFieldKey !== before.mappedFieldKey &&
+            col.header.trim().length >= 2
+          ) {
+            const targetField = activeTemplate.fields.find((f) => f.key === col.mappedFieldKey);
+            const targetLabel = targetField?.label || col.mappedFieldKey;
+            setCustomSynonyms((prevSyns) =>
+              upsertCustomSynonym(prevSyns, {
+                phrase: col.header,
+                targetKey: col.mappedFieldKey,
+                targetLabel,
+                origin: "excel-header",
+              }).list
+            );
+          }
+        }
+      }
+    }
     setWorkbookProfiles((prev) => prev.map((p) => (p.id === next.id ? next : p)));
   };
 
@@ -1821,7 +1917,7 @@ export default function App() {
   };
 
   const handleExportBackup = async () => {
-    const checksum = await exportPortableBackup({
+    const payload = {
       templates,
       rows,
       rawLogs,
@@ -1830,16 +1926,40 @@ export default function App() {
       activeTemplateId,
       customSynonyms,
       aiToolsConfig: aiConfig,
-    });
+    };
+    const checksum = await exportPortableBackup(payload);
+    const api = getPortableStateApi();
+    let portableNote = "";
+    if (api?.isElectron && typeof api.saveBackup === "function") {
+      try {
+        const res = await api.saveBackup({
+          fileName: `SheetBridge_Backup_${new Date().toISOString().slice(0, 10)}.json`,
+          jsonText: JSON.stringify(
+            {
+              app: "SheetBridge",
+              version: 3,
+              exportedAt: new Date().toISOString(),
+              checksum,
+              ...payload,
+            },
+            null,
+            2
+          ),
+        });
+        if (res?.saved) portableNote = " + saved in SheetBridge-Data/backups";
+      } catch {
+        // Download copy already completed
+      }
+    }
     setActivityLog((prev) =>
       appendActivity(
         prev,
         "backup-exported",
-        `Exported verified backup bundle (SHA-256: ${checksum.slice(0, 10)}...)`,
+        `Exported verified backup bundle (SHA-256: ${checksum.slice(0, 10)}...)${portableNote}`,
         `${rows.length} rows`
       )
     );
-    setBatchNotice(`Exported SHA-256 verified backup (${checksum.slice(0, 10)}...).`);
+    setBatchNotice(`Exported SHA-256 verified backup (${checksum.slice(0, 10)}...)${portableNote}.`);
   };
 
   const handleImportBackup = async (file: File) => {
@@ -2134,7 +2254,7 @@ export default function App() {
               allRows={rows}
               learnedCount={activeLearnedCount}
               onFilesSelected={processPdfFiles}
-              onLoadSampleNbpForm={handleLoadSampleNbpForm}
+              onLoadSampleForm={handleLoadSampleForm}
               onGenerateSamplePdf={handleGenerateSamplePdf}
               onUpdateFieldValue={handleUpdateFieldValue}
               onTeachField={handleTeachField}
@@ -2225,6 +2345,7 @@ export default function App() {
               onRestudyWorkbook={handleRestudyWorkbook}
               onFillAndDownload={handleFillWorkbook}
               onGoToExtract={() => setView("extract")}
+              onGoToForms={() => setView("forms")}
               isAiMapping={isAiMapping}
               onAiMapColumns={handleAiMapColumns}
             />

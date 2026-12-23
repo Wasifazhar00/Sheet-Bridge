@@ -335,6 +335,28 @@ export interface WorkbookEmbeddedImage {
   dataUrl: string;
 }
 
+export interface WorkbookSheetPrintSetup {
+  paperSizeCode?: number;
+  paperSize?: "A4" | "Letter" | "Legal";
+  orientation?: "portrait" | "landscape";
+  scale?: number;
+  fitToPage?: boolean;
+  fitToWidth?: number;
+  fitToHeight?: number;
+  marginsIn?: {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    header: number;
+    footer: number;
+  };
+  horizontalCentered?: boolean;
+  verticalCentered?: boolean;
+  showGridlines?: boolean;
+  printArea?: string;
+}
+
 export interface WorkbookSheetVisuals {
   colWidthsChars: Record<number, number>;
   rowHeightsPt: Record<number, number>;
@@ -342,6 +364,7 @@ export interface WorkbookSheetVisuals {
   images: WorkbookEmbeddedImage[];
   defaultRowHeightPt?: number;
   defaultColWidthChars?: number;
+  printSetup?: WorkbookSheetPrintSetup;
 }
 
 export interface AnalyzedSheetInfo {
@@ -453,6 +476,7 @@ export interface FormPrintConfig {
   autoFillFormSlots: boolean;
   includeEmptyRows: boolean;
   pageRange: string;
+  useExcelPrintSetup?: boolean;
 }
 
 export interface AiAuditFinding {

@@ -3,6 +3,7 @@ import type {
   WorkbookBorderEdge,
   WorkbookCellStyle,
   WorkbookEmbeddedImage,
+  WorkbookSheetPrintSetup,
   WorkbookSheetVisuals,
 } from "../types";
 
@@ -393,9 +394,142 @@ function hasAnyVisualStyling(style: WorkbookCellStyle): boolean {
   );
 }
 
+function paperSizeCodeToStandard(code?: number): "A4" | "Letter" | "Legal" {
+  if (code === 1) return "Letter";
+  if (code === 5) return "Legal";
+  return "A4";
+}
+
+function parseSheetPrintSetup(
+  sheetXml: string,
+  printArea?: string
+): WorkbookSheetPrintSetup | undefined {
+  const pageSetupTag = sheetXml.match(/<pageSetup\b[^>]*\/?>/i)?.[0] ?? "";
+  const pageMarginsTag = sheetXml.match(/<pageMargins\b[^>]*\/?>/i)?.[0] ?? "";
+  const pageSetUpPrTag = sheetXml.match(/<pageSetUpPr\b[^>]*\/?>/i)?.[0] ?? "";
+  const printOptionsTag = sheetXml.match(/<printOptions\b[^>]*\/?>/i)?.[0] ?? "";
+  const sheetViewTag = sheetXml.match(/<sheetView\b[^>]*\/?>/i)?.[0] ?? "";
+
+  if (!pageSetupTag && !pageMarginsTag && !pageSetUpPrTag && !printOptionsTag && !printArea) {
+    return undefined;
+  }
+
+  const rawPaperCode = parseInt(parseAttr(pageSetupTag, "paperSize") || "", 10);
+  const paperSizeCode = Number.isFinite(rawPaperCode) && rawPaperCode > 0 ? rawPaperCode : undefined;
+  const rawOrientation = parseAttr(pageSetupTag, "orientation").toLowerCase();
+  const orientation: "portrait" | "landscape" | undefined =
+    rawOrientation === "landscape"
+      ? "landscape"
+      : rawOrientation === "portrait"
+      ? "portrait"
+      : undefined;
+
+  const rawScale = parseInt(parseAttr(pageSetupTag, "scale") || "", 10);
+  const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : undefined;
+  const fitToPageAttr = parseAttr(pageSetUpPrTag, "fitToPage");
+  const fitToPage = fitToPageAttr === "1" || fitToPageAttr.toLowerCase() === "true";
+
+  const rawFitW = parseInt(parseAttr(pageSetupTag, "fitToWidth") || "", 10);
+  const rawFitH = parseInt(parseAttr(pageSetupTag, "fitToHeight") || "", 10);
+  const fitToWidth = Number.isFinite(rawFitW) && rawFitW >= 0 ? rawFitW : undefined;
+  const fitToHeight = Number.isFinite(rawFitH) && rawFitH >= 0 ? rawFitH : undefined;
+
+  const parseMargin = (attr: string, fallback: number): number => {
+    const val = parseFloat(parseAttr(pageMarginsTag, attr));
+    return Number.isFinite(val) && val >= 0 ? Math.round(val * 1000) / 1000 : fallback;
+  };
+
+  const marginsIn = pageMarginsTag
+    ? {
+        left: parseMargin("left", 0.5),
+        right: parseMargin("right", 0.5),
+        top: parseMargin("top", 0.5),
+        bottom: parseMargin("bottom", 0.5),
+        header: parseMargin("header", 0.25),
+        footer: parseMargin("footer", 0.25),
+      }
+    : undefined;
+
+  const hCenter = parseAttr(printOptionsTag, "horizontalCentered");
+  const vCenter = parseAttr(printOptionsTag, "verticalCentered");
+  const poGrid = parseAttr(printOptionsTag, "gridLines");
+  const svGrid = parseAttr(sheetViewTag, "showGridLines");
+
+  const showGridlines =
+    poGrid !== ""
+      ? poGrid === "1" || poGrid.toLowerCase() === "true"
+      : svGrid !== ""
+      ? svGrid === "1" || svGrid.toLowerCase() === "true"
+      : undefined;
+
+  return {
+    paperSizeCode,
+    paperSize: paperSizeCodeToStandard(paperSizeCode),
+    orientation,
+    scale,
+    fitToPage: fitToPage || undefined,
+    fitToWidth,
+    fitToHeight,
+    marginsIn,
+    horizontalCentered: hCenter === "1" || hCenter.toLowerCase() === "true" ? true : undefined,
+    verticalCentered: vCenter === "1" || vCenter.toLowerCase() === "true" ? true : undefined,
+    showGridlines,
+    printArea,
+  };
+}
+
+async function readPrintAreasBySheet(
+  zip: JSZip,
+  sheets: { name: string; xmlPath: string }[]
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  const wbXml = await zip.file("xl/workbook.xml")?.async("string");
+  if (!wbXml) return map;
+
+  const definedNames = wbXml.match(/<definedName\b[^>]*>[\s\S]*?<\/definedName>/gi) ?? [];
+  for (const tag of definedNames) {
+    const openTag = tag.match(/<definedName\b([^>]*)>/i)?.[1] ?? "";
+    const nameAttr = parseAttr(openTag, "name");
+    if (nameAttr !== "_xlnm.Print_Area") continue;
+
+    const inner = tag
+      .replace(/^<definedName\b[^>]*>/i, "")
+      .replace(/<\/definedName>$/i, "")
+      .trim();
+    if (!inner) continue;
+
+    // Use the first area segment if multiple comma-separated print areas exist
+    const firstArea = inner.split(",")[0].trim();
+    const bangIdx = firstArea.lastIndexOf("!");
+    const rangePart = (bangIdx >= 0 ? firstArea.slice(bangIdx + 1) : firstArea)
+      .replace(/\$/g, "")
+      .trim();
+    if (!/^[A-Z]+\d+:[A-Z]+\d+$/i.test(rangePart)) continue;
+
+    const localIdxStr = parseAttr(openTag, "localSheetId");
+    if (localIdxStr !== "") {
+      const idx = parseInt(localIdxStr, 10);
+      if (Number.isFinite(idx) && sheets[idx]) {
+        map.set(sheets[idx].name, rangePart.toUpperCase());
+        continue;
+      }
+    }
+    if (bangIdx >= 0) {
+      const sheetName = firstArea
+        .slice(0, bangIdx)
+        .replace(/^'|'$/g, "")
+        .replace(/''/g, "'")
+        .trim();
+      if (sheetName) map.set(sheetName, rangePart.toUpperCase());
+    }
+  }
+  return map;
+}
+
 /**
  * Extracts genuine OpenXML worksheet visual fidelity (borders, fills, fonts, alignments,
- * exact column widths, row heights, and embedded logos/drawings) read-only from the .xlsx zip.
+ * exact column widths, row heights, embedded logos/drawings, and exact Excel print setup)
+ * read-only from the .xlsx zip.
  */
 export async function extractWorkbookVisuals(
   sourceBuffer: ArrayBuffer,
@@ -406,6 +540,7 @@ export async function extractWorkbookVisuals(
   const themeColors = await readThemePalette(zip);
   const stylesXml = await zip.file("xl/styles.xml")?.async("string");
   const xfs = stylesXml ? parseStylesXml(stylesXml, themeColors) : [];
+  const printAreas = await readPrintAreasBySheet(zip, sheets);
 
   for (const sheet of sheets) {
     const sheetXml = await zip.file(sheet.xmlPath)?.async("string");
@@ -455,6 +590,7 @@ export async function extractWorkbookVisuals(
     }
 
     const images = await readSheetEmbeddedImages(zip, sheet.xmlPath);
+    const printSetup = parseSheetPrintSetup(sheetXml, printAreas.get(sheet.name));
 
     result[sheet.name] = {
       colWidthsChars,
@@ -463,6 +599,7 @@ export async function extractWorkbookVisuals(
       images,
       defaultRowHeightPt: Number.isFinite(defRowH) && defRowH > 0 ? defRowH : undefined,
       defaultColWidthChars: Number.isFinite(defColW) && defColW > 0 ? defColW : undefined,
+      printSetup,
     };
   }
 

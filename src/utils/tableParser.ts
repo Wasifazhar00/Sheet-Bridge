@@ -29,7 +29,7 @@ function isUnderscoreLine(text: string): boolean {
 
 /**
  * Checks whether a token starts with a known inline "Label: Value" pattern
- * such as "Account Opening Date: 09-12-2026" or "Branch: 1894 - CHOWK AZAM-LAYYAH ROAD".
+ * such as "Issue Date: 09-12-2026" or "Branch: 1001 - SAMPLE MAIN ROAD".
  */
 function parseInlineColon(text: string): { label: string; value: string } | null {
   const m = text.match(/^([A-Za-z][A-Za-z0-9\s/&().\-]{1,42}):\s*(.+)$/);
@@ -220,7 +220,7 @@ export function extractStructuredFormPairs(
         continue;
       }
 
-      // Skip legal terms & conditions paragraphs (page 3 of NBP form etc.)
+      // Skip long legal terms & conditions paragraphs
       if (/^(?:\d+\.|[a-c]\.)\s*I\/?\s*We\b/i.test(rowText) || currentSection === "BRANCH USE") {
         // Still allow detecting section transitions below
         const matchedSec = SECTION_PATTERNS.find((sp) => sp.re.test(rowText));

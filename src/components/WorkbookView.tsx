@@ -38,6 +38,7 @@ interface WorkbookViewProps {
   onRestudyWorkbook: () => void;
   onFillAndDownload: (opts: { mode: "auto" | "append"; keepUpdatingWorkbook: boolean }) => void;
   onGoToExtract: () => void;
+  onGoToForms?: () => void;
   isAiMapping: boolean;
   onAiMapColumns: () => void;
 }
@@ -61,6 +62,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
   onRestudyWorkbook,
   onFillAndDownload,
   onGoToExtract,
+  onGoToForms,
   isAiMapping,
   onAiMapColumns,
 }) => {
@@ -185,7 +187,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                 Your Excel Forms Workbook (.xlsx)
               </h2>
               <p className="text-xs text-[#64748B]">
-                Studies Master Data &amp; Form sheets offline · Fills only the Master sheet while keeping every other sheet, formula, logo &amp; border untouched
+                Saves a read-only master copy inside the app data folder until replaced · Fills only Master Data so linked forms auto-update with their exact Excel print style untouched
               </p>
             </div>
           </div>
@@ -235,6 +237,15 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               {isStudying ? "Studying..." : "Add .xlsx file"}
             </button>
+            {activeProfile && onGoToForms && (
+              <button
+                type="button"
+                onClick={onGoToForms}
+                className="px-3.5 py-2 text-xs font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] transition-colors whitespace-nowrap"
+              >
+                Preview forms &amp; PDF
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -260,10 +271,10 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
             <ShieldCheck className="w-6 h-6" aria-hidden="true" />
           </div>
           <h3 className="mt-4 text-lg font-semibold text-[#0F172A]">
-            Keep every bank form intact
+            Keep every Excel form intact
           </h3>
           <p className="mt-2 max-w-lg mx-auto text-sm text-[#475569] leading-relaxed">
-            Upload your real multi-sheet banking `.xlsx` workbook once. SheetBridge studies it locally, finds your Master Data sheet and linked print forms, and only writes selected PDF values—leaving all other sheets, formulas, borders, and logos unchanged.
+            Upload or drag &amp; drop your multi-sheet `.xlsx` workbook once. SheetBridge keeps a saved copy in its portable folder until you replace it, leaves every form sheet read-only with its exact print style intact, and only updates your Master Data columns.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
             <button
@@ -279,7 +290,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
               onClick={onLoadSampleWorkbook}
               className="px-4 py-2 text-sm font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors"
             >
-              Try sample banking workbook
+              Try sample workbook
             </button>
           </div>
         </div>

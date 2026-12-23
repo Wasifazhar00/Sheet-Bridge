@@ -59,6 +59,7 @@ interface ElectronDesktopApi {
     paperSize: "A4" | "Letter" | "Legal";
     landscape: boolean;
     margins: "narrow" | "normal" | "wide";
+    preferCSSPageSize?: boolean;
   }) => Promise<{ saved: boolean; filePath?: string; canceled?: boolean; error?: string }>;
 }
 
@@ -68,11 +69,12 @@ const DEFAULT_CONFIG: FormPrintConfig = {
   margins: "normal",
   fitToWidth: true,
   showGridlines: true,
-  showHeaderFooter: true,
+  showHeaderFooter: false,
   headerTitle: "",
   autoFillFormSlots: true,
   includeEmptyRows: false,
   pageRange: "",
+  useExcelPrintSetup: true,
 };
 
 export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
@@ -103,6 +105,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const [excludedFieldsBySheet, setExcludedFieldsBySheet] = useState<Record<string, Set<string>>>({});
   const [expandedFieldSheet, setExpandedFieldSheet] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number>(100);
+  const [isDraggingXlsx, setIsDraggingXlsx] = useState(false);
   const [config, setConfig] = useState<FormPrintConfig>(DEFAULT_CONFIG);
 
   const desktopApi: ElectronDesktopApi | undefined =
@@ -386,6 +389,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
           paperSize: config.paperSize,
           landscape: config.orientation === "landscape",
           margins: config.margins,
+          preferCSSPageSize: config.useExcelPrintSetup !== false,
         });
         if (res.canceled) return;
         if (!res.saved) {
@@ -424,8 +428,27 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     onRecordExportActivity(`Exported ${pagesToExport.length} selected sheets to Excel`, outName);
   };
 
+  const handleDropXlsx = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDraggingXlsx(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file && file.name.toLowerCase().endsWith(".xlsx")) {
+      onUploadWorkbook(file);
+    }
+  };
+
   return (
-    <div className="space-y-4">
+    <div
+      className={`space-y-4 rounded-lg transition-colors ${isDraggingXlsx ? "ring-2 ring-[#106C43] ring-offset-2" : ""}`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingXlsx(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDraggingXlsx(false);
+      }}
+      onDrop={handleDropXlsx}
+    >
       {/* Top Action Header */}
       <div className="bg-white border border-[#E2E6EC] rounded-lg px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -522,7 +545,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             Load an Excel workbook to export its forms as PDF
           </h3>
           <p className="mt-1.5 text-xs text-[#64748B] max-w-md mx-auto">
-            Upload your multi-sheet banking `.xlsx` file (with Master Data + Form sheets). SheetBridge evaluates formulas and fills your selected forms for live preview, print, and offline PDF export.
+            Upload or drag &amp; drop your multi-sheet `.xlsx` file (Master Data + Form sheets). SheetBridge keeps every form sheet read-only, uses your exact Excel print style (paper size, orientation, margins, and print area), and generates clean PDFs.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
             <button
@@ -538,7 +561,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
               onClick={onLoadSampleWorkbook}
               className="px-4 py-2 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC]"
             >
-              Load sample banking workbook
+              Load sample workbook
             </button>
           </div>
         </div>
@@ -780,9 +803,26 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
 
             {/* 3. Page & Print Configuration */}
             <div className="bg-white border border-[#E2E6EC] rounded-lg p-4 space-y-3">
-              <h3 className="text-xs font-semibold text-[#0F172A]">
-                3. Page &amp; Print Configuration
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-[#0F172A]">
+                  3. Page &amp; Print Style
+                </h3>
+                <span className="text-[10px] font-medium text-[#106C43]">
+                  {config.useExcelPrintSetup !== false ? "Excel Native" : "Custom"}
+                </span>
+              </div>
+
+              <label className="flex items-start gap-2 cursor-pointer text-xs text-[#0F172A] bg-[#F2FBF6] border border-[#BBF7D0] rounded px-2.5 py-2">
+                <input
+                  type="checkbox"
+                  checked={config.useExcelPrintSetup !== false}
+                  onChange={(e) => setConfig({ ...config, useExcelPrintSetup: e.target.checked })}
+                  className="w-3.5 h-3.5 accent-[#106C43] mt-0.5 shrink-0"
+                />
+                <span>
+                  Use each sheet&apos;s exact Excel print style (paper size, orientation, margins &amp; print area)
+                </span>
+              </label>
 
               <div className="grid grid-cols-3 gap-2 text-xs">
                 <label className="space-y-1">
@@ -961,24 +1001,35 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                           </span>
                         </label>
                         <span className="text-[11px] text-[#64748B]">
-                          {page.applicantRole} — {page.recordLabel}
-                          {!inRange && " (outside range)"}
+                          {(() => {
+                            const ps = config.useExcelPrintSetup !== false ? page.printSetup : undefined;
+                            const orient = ps?.orientation || config.orientation;
+                            const paper = ps?.paperSize || config.paperSize;
+                            const areaTag = ps?.printArea ? ` · Area ${ps.printArea}` : "";
+                            return `${paper} ${orient}${areaTag} · ${page.recordLabel}${!inRange ? " (outside range)" : ""}`;
+                          })()}
                         </span>
                       </div>
 
                       {/* Simulated Paper Sheet */}
                       <div className="p-4 sm:p-6 bg-[#F1F5F9]/70 overflow-x-auto">
+                        {(() => {
+                          const ps = config.useExcelPrintSetup !== false ? page.printSetup : undefined;
+                          const effectiveOrientation = ps?.orientation || config.orientation;
+                          const padCss = ps?.marginsIn
+                            ? `${Math.max(8, Math.round(ps.marginsIn.top * 42))}px ${Math.max(8, Math.round(ps.marginsIn.right * 42))}px ${Math.max(8, Math.round(ps.marginsIn.bottom * 42))}px ${Math.max(8, Math.round(ps.marginsIn.left * 42))}px`
+                            : config.margins === "narrow"
+                            ? "16px"
+                            : config.margins === "wide"
+                            ? "36px"
+                            : "24px";
+                          return (
                         <div
                           className="mx-auto bg-white shadow-sm border border-[#CBD5E1] transition-all"
                           style={{
-                            width: config.orientation === "landscape" ? `${Math.round(860 * (zoom / 100))}px` : `${Math.round(640 * (zoom / 100))}px`,
+                            width: effectiveOrientation === "landscape" ? `${Math.round(860 * (zoom / 100))}px` : `${Math.round(640 * (zoom / 100))}px`,
                             maxWidth: zoom <= 100 ? "100%" : undefined,
-                            padding:
-                              config.margins === "narrow"
-                                ? "16px"
-                                : config.margins === "wide"
-                                ? "36px"
-                                : "24px",
+                            padding: padCss,
                           }}
                         >
                           {config.showHeaderFooter && (
@@ -1048,7 +1099,11 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                                     >
                                       {row.map((cell, cIdx) => {
                                         const st = cell.style;
-                                        const fallbackBorder = config.showGridlines
+                                        const effectiveGrid =
+                                          typeof ps?.showGridlines === "boolean"
+                                            ? ps.showGridlines
+                                            : config.showGridlines;
+                                        const fallbackBorder = effectiveGrid
                                           ? "1px solid #cbd5e1"
                                           : "1px solid transparent";
                                         const hasCustomBorders = Boolean(
@@ -1119,6 +1174,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                             </div>
                           )}
                         </div>
+                          );
+                        })()}
                       </div>
                     </div>
                   );

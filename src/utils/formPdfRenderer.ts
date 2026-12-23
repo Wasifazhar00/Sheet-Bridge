@@ -7,6 +7,7 @@ import type {
   WorkbookCellStyle,
   WorkbookEmbeddedImage,
   WorkbookProfile,
+  WorkbookSheetPrintSetup,
   WorkbookSheetVisuals,
 } from "../types";
 import { columnIndexToLetter } from "./excelEngine";
@@ -65,6 +66,8 @@ export interface RenderedFormPage {
   rowHeightsPt?: Record<number, number>;
   images?: WorkbookEmbeddedImage[];
   maxCol: number;
+  startCol?: number;
+  printSetup?: WorkbookSheetPrintSetup;
   rows: RenderedSheetCell[][];
 }
 
@@ -547,24 +550,43 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
       const sheetVisuals = visualsBySheet?.[sheetName] || sheetInfo?.visuals;
       const ref = ws["!ref"];
       const range = ref ? XLSX.utils.decode_range(ref) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
-      const maxRow = Math.min(
+      const printSetup = sheetVisuals?.printSetup;
+      const useExcelPrint = config.useExcelPrintSetup !== false;
+      let startRow = 0;
+      let startCol = 0;
+      let maxRow = Math.min(
         Math.max(range.e.r, sheetName === profile.masterSheetName && injectedRowIdx !== null ? injectedRowIdx : 0),
         160
       );
-      const maxCol = Math.min(range.e.c, 22);
+      let maxCol = Math.min(range.e.c, 22);
+
+      // Respect Excel's defined Print_Area strictly when using Excel print setup
+      if (useExcelPrint && printSetup?.printArea && !isMasterSheetName(sheetName, profile.masterSheetName)) {
+        try {
+          const pa = XLSX.utils.decode_range(printSetup.printArea);
+          startRow = Math.max(0, pa.s.r);
+          startCol = Math.max(0, pa.s.c);
+          maxRow = Math.min(Math.max(startRow, pa.e.r), 160);
+          maxCol = Math.min(Math.max(startCol, pa.e.c), 26);
+        } catch {
+          // Ignore malformed print area
+        }
+      }
 
       // Build merge map
       const mergeCover = new Map<string, { colSpan: number; rowSpan: number }>();
       const mergeHidden = new Set<string>();
       const merges = ws["!merges"] || [];
       for (const mg of merges) {
-        if (mg.s.r > maxRow || mg.s.c > maxCol) continue;
-        const cs = Math.min(mg.e.c, maxCol) - mg.s.c + 1;
-        const rs = Math.min(mg.e.r, maxRow) - mg.s.r + 1;
-        mergeCover.set(`${mg.s.r}:${mg.s.c}`, { colSpan: cs, rowSpan: rs });
-        for (let r = mg.s.r; r <= Math.min(mg.e.r, maxRow); r++) {
-          for (let c = mg.s.c; c <= Math.min(mg.e.c, maxCol); c++) {
-            if (r === mg.s.r && c === mg.s.c) continue;
+        if (mg.s.r > maxRow || mg.s.c > maxCol || mg.e.r < startRow || mg.e.c < startCol) continue;
+        const sr = Math.max(mg.s.r, startRow);
+        const sc = Math.max(mg.s.c, startCol);
+        const er = Math.min(mg.e.r, maxRow);
+        const ec = Math.min(mg.e.c, maxCol);
+        mergeCover.set(`${sr}:${sc}`, { colSpan: ec - sc + 1, rowSpan: er - sr + 1 });
+        for (let r = sr; r <= er; r++) {
+          for (let c = sc; c <= ec; c++) {
+            if (r === sr && c === sc) continue;
             mergeHidden.add(`${r}:${c}`);
           }
         }
@@ -573,7 +595,7 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
       // Column widths normalized from OpenXML <col width> first, then SheetJS wch metadata
       const colMeta = ws["!cols"] || [];
       const colWidths: number[] = [];
-      for (let c = 0; c <= maxCol; c++) {
+      for (let c = startCol; c <= maxCol; c++) {
         const wch =
           sheetVisuals?.colWidthsChars?.[c] ??
           colMeta[c]?.wch ??
@@ -597,11 +619,11 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
       const renderedRows: RenderedSheetCell[][] = [];
       const isMaster = sheetName === profile.masterSheetName;
 
-      for (let r = 0; r <= maxRow; r++) {
+      for (let r = startRow; r <= maxRow; r++) {
         const rowCells: RenderedSheetCell[] = [];
         let rowHasContent = false;
 
-        for (let c = 0; c <= maxCol; c++) {
+        for (let c = startCol; c <= maxCol; c++) {
           const posKey = `${r}:${c}`;
           if (mergeHidden.has(posKey)) continue;
 
@@ -784,6 +806,8 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
         rowHeightsPt: sheetVisuals?.rowHeightsPt,
         images: sheetVisuals?.images,
         maxCol,
+        startCol,
+        printSetup,
         rows: renderedRows,
       });
       pageNumber += 1;
@@ -834,7 +858,8 @@ export function computeImageOffsetRect(
     page.colWidths.reduce((acc, w) => acc + w, 0)
   );
   let leftPx = 0;
-  for (let c = 0; c < Math.min(img.fromCol, page.colWidths.length); c++) {
+  const relFromCol = Math.max(0, img.fromCol - (page.startCol || 0));
+  for (let c = 0; c < Math.min(relFromCol, page.colWidths.length); c++) {
     leftPx += page.colWidths[c] || 100;
   }
 
@@ -856,17 +881,43 @@ export function computeImageOffsetRect(
   return { leftPct, topPx, widthPx, heightPx };
 }
 
+function isMasterSheetName(sheetName: string, masterSheetName: string): boolean {
+  return sheetName === masterSheetName;
+}
+
 export function buildPrintableDocumentHtml(
   pages: RenderedFormPage[],
   config: FormPrintConfig,
   workbookName: string
 ): string {
-  const margin = MARGIN_CSS[config.margins];
-  const fallbackBorder = config.showGridlines ? "1px solid #cbd5e1" : "1px solid transparent";
-  const fontSize = config.fitToWidth ? "10px" : "11px";
+  const defaultMargin = MARGIN_CSS[config.margins];
+  const useExcelPrint = config.useExcelPrintSetup !== false;
+  const pageRules: string[] = [];
 
   const pagesHtml = pages
-    .map((page) => {
+    .map((page, idx) => {
+      const ps = useExcelPrint ? page.printSetup : undefined;
+      const effectivePaper = ps?.paperSize || config.paperSize;
+      const effectiveOrientation = ps?.orientation || config.orientation;
+      const effectiveMargin = ps?.marginsIn
+        ? `${ps.marginsIn.top}in ${ps.marginsIn.right}in ${ps.marginsIn.bottom}in ${ps.marginsIn.left}in`
+        : defaultMargin;
+      const effectiveGridlines =
+        typeof ps?.showGridlines === "boolean" ? ps.showGridlines : config.showGridlines;
+      const fallbackBorder = effectiveGridlines ? "1px solid #cbd5e1" : "1px solid transparent";
+      const pageRuleName = `sheet_page_${idx}`;
+      pageRules.push(
+        `@page ${pageRuleName} { size: ${effectivePaper} ${effectiveOrientation}; margin: ${effectiveMargin}; }`
+      );
+      const fitWidth = ps?.fitToPage
+        ? (ps.fitToWidth ?? 1) > 0
+        : config.fitToWidth;
+      const fontScale =
+        !ps?.fitToPage && ps?.scale && ps.scale !== 100
+          ? `${Math.max(7, Math.min(13, Math.round(10 * (ps.scale / 100) * 10) / 10))}px`
+          : fitWidth
+          ? "10px"
+          : "11px";
       const headerHtml = config.showHeaderFooter
         ? `<div class="sheet-meta">
             <span class="meta-title">${escapeHtml(config.headerTitle || page.sheetName.replace(/_/g, " "))}</span>
@@ -880,7 +931,7 @@ export function buildPrintableDocumentHtml(
       );
       const colgroupHtml = `<colgroup>${page.colWidths
         .map((w) =>
-          config.fitToWidth
+          fitWidth
             ? `<col style="width:${((w / totalWidthPx) * 100).toFixed(2)}%;" />`
             : `<col style="width:${w}px;" />`
         )
@@ -948,11 +999,14 @@ export function buildPrintableDocumentHtml(
           </div>`
         : "";
 
-      return `<section class="print-page">
+      const tableCenterStyle = ps?.horizontalCentered ? "margin:0 auto;" : "";
+      const tableInlineStyle = `font-size:${fontScale};table-layout:${fitWidth ? "fixed" : "auto"};${tableCenterStyle}`;
+
+      return `<section class="print-page" style="page:${pageRuleName};">
         ${headerHtml}
         <div class="sheet-stage">
           ${imagesHtml}
-          <table class="form-table">${colgroupHtml}<tbody>${rowsHtml}</tbody></table>
+          <table class="form-table" style="${tableInlineStyle}">${colgroupHtml}<tbody>${rowsHtml}</tbody></table>
         </div>
         ${footerHtml}
       </section>`;
@@ -967,8 +1021,9 @@ export function buildPrintableDocumentHtml(
   <style>
     @page {
       size: ${config.paperSize} ${config.orientation};
-      margin: ${margin};
+      margin: ${defaultMargin};
     }
+    ${pageRules.join("\n    ")}
     * { box-sizing: border-box; }
     body {
       margin: 0;
@@ -1018,8 +1073,6 @@ export function buildPrintableDocumentHtml(
     .form-table {
       width: 100%;
       border-collapse: collapse;
-      table-layout: ${config.fitToWidth ? "fixed" : "auto"};
-      font-size: ${fontSize};
     }
     .form-table td {
       padding: 4px 6px;

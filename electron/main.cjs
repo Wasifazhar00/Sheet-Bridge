@@ -46,6 +46,64 @@ if (process.platform === "win32") {
 }
 
 let mainWindow = null;
+let cachedPortableDirs = null;
+
+function ensureDir(dirPath) {
+  if (!fs.existsSync(dirPath)) {
+    fs.mkdirSync(dirPath, { recursive: true });
+  }
+  return dirPath;
+}
+
+function isWritableDir(dirPath) {
+  try {
+    ensureDir(dirPath);
+    const probe = path.join(dirPath, `.write-test-${process.pid}`);
+    fs.writeFileSync(probe, "ok");
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves a self-contained portable data folder right next to the .exe
+ * so moving the app + its SheetBridge-Data folder preserves everything
+ * (saved master Excel copy, learning data, backups, and exports).
+ */
+function getPortableDirs() {
+  if (cachedPortableDirs) return cachedPortableDirs;
+
+  const exeDir =
+    process.env.PORTABLE_EXECUTABLE_DIR && fs.existsSync(process.env.PORTABLE_EXECUTABLE_DIR)
+      ? process.env.PORTABLE_EXECUTABLE_DIR
+      : app.isPackaged
+      ? path.dirname(app.getPath("exe"))
+      : process.cwd();
+
+  const preferredRoot = path.join(exeDir, "SheetBridge-Data");
+  let dataDir = preferredRoot;
+  let isNextToExe = true;
+
+  if (!isWritableDir(preferredRoot)) {
+    // Fallback only if launched from a protected read-only location (e.g. Program Files)
+    dataDir = path.join(app.getPath("userData"), "SheetBridge-Data");
+    ensureDir(dataDir);
+    isNextToExe = false;
+  }
+
+  cachedPortableDirs = {
+    dataDir,
+    masterDir: ensureDir(path.join(dataDir, "master")),
+    learningDir: ensureDir(path.join(dataDir, "learning")),
+    backupsDir: ensureDir(path.join(dataDir, "backups")),
+    exportsDir: ensureDir(path.join(dataDir, "exports")),
+    isNextToExe,
+  };
+
+  return cachedPortableDirs;
+}
 
 function registerLocalDistProtocol() {
   protocol.handle(APP_PROTOCOL, async (request) => {
@@ -65,7 +123,6 @@ function registerLocalDistProtocol() {
       }
 
       if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-        // Only fall back to index.html for extension-less SPA routes
         if (!path.extname(filePath)) {
           filePath = path.resolve(DIST_DIR, "index.html");
         } else {
@@ -123,7 +180,6 @@ function createMainWindow() {
     }
   });
 
-  // Open external links in the user's default Windows browser instead of inside the app window
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) {
       shell.openExternal(url);
@@ -173,6 +229,9 @@ if (!hasSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    // Initialize portable folder next to the .exe immediately on launch
+    getPortableDirs();
+
     if (!isDev) {
       registerLocalDistProtocol();
     }
@@ -192,35 +251,78 @@ if (!hasSingleInstanceLock) {
   });
 }
 
-// ---------- Offline Desktop Vault & Native PDF/XLSX IPC ----------
+// ---------- Portable Folder Vault & Native PDF/XLSX IPC ----------
 
-function getVaultDir() {
-  const dir = path.join(app.getPath("userData"), "working-copies");
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  return dir;
-}
-
-function getVaultFilePath(id) {
+function getMasterFilePath(id) {
   const safeId = String(id || "workbook").replace(/[^a-zA-Z0-9._-]/g, "_");
-  return path.join(getVaultDir(), `${safeId}.xlsx`);
+  return path.join(getPortableDirs().masterDir, `${safeId}.xlsx`);
 }
+
+function getStateFilePath() {
+  return path.join(getPortableDirs().learningDir, "state.json");
+}
+
+ipcMain.handle("sheetbridge:get-portable-info", async () => {
+  return getPortableDirs();
+});
+
+ipcMain.handle("sheetbridge:open-data-folder", async () => {
+  try {
+    const { dataDir } = getPortableDirs();
+    const err = await shell.openPath(dataDir);
+    return { opened: !err, path: dataDir, error: err || undefined };
+  } catch (err) {
+    return { opened: false, error: err && err.message ? err.message : "Could not open folder" };
+  }
+});
+
+ipcMain.handle("sheetbridge:save-state", async (_event, jsonText) => {
+  try {
+    const filePath = getStateFilePath();
+    await fs.promises.writeFile(filePath, String(jsonText || "{}"), "utf8");
+    return { saved: true, filePath };
+  } catch (err) {
+    return { saved: false, error: err && err.message ? err.message : "Failed to save state" };
+  }
+});
+
+ipcMain.handle("sheetbridge:load-state", async () => {
+  try {
+    const filePath = getStateFilePath();
+    if (!fs.existsSync(filePath)) return null;
+    return await fs.promises.readFile(filePath, "utf8");
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle("sheetbridge:save-backup", async (_event, payload) => {
+  try {
+    const defaultName = String(
+      payload?.fileName || `SheetBridge_Backup_${new Date().toISOString().slice(0, 10)}.json`
+    ).replace(/[\\/:*?"<>|]/g, "_");
+    const filePath = path.join(getPortableDirs().backupsDir, defaultName);
+    await fs.promises.writeFile(filePath, String(payload?.jsonText || "{}"), "utf8");
+    return { saved: true, filePath };
+  } catch (err) {
+    return { saved: false, error: err && err.message ? err.message : "Failed to save backup" };
+  }
+});
 
 ipcMain.handle("sheetbridge:save-working-copy", async (_event, payload) => {
   try {
-    const filePath = getVaultFilePath(payload?.id);
+    const filePath = getMasterFilePath(payload?.id);
     const buf = Buffer.from(payload?.data || []);
     await fs.promises.writeFile(filePath, buf);
     return { saved: true, filePath };
   } catch (err) {
-    return { saved: false, error: err && err.message ? err.message : "Failed to write working copy" };
+    return { saved: false, error: err && err.message ? err.message : "Failed to save master copy" };
   }
 });
 
 ipcMain.handle("sheetbridge:read-working-copy", async (_event, id) => {
   try {
-    const filePath = getVaultFilePath(id);
+    const filePath = getMasterFilePath(id);
     if (!fs.existsSync(filePath)) return null;
     const data = await fs.promises.readFile(filePath);
     return new Uint8Array(data);
@@ -231,7 +333,7 @@ ipcMain.handle("sheetbridge:read-working-copy", async (_event, id) => {
 
 ipcMain.handle("sheetbridge:delete-working-copy", async (_event, id) => {
   try {
-    const filePath = getVaultFilePath(id);
+    const filePath = getMasterFilePath(id);
     if (fs.existsSync(filePath)) {
       await fs.promises.unlink(filePath);
     }
@@ -244,7 +346,7 @@ ipcMain.handle("sheetbridge:delete-working-copy", async (_event, id) => {
 ipcMain.handle("sheetbridge:save-output-xlsx", async (_event, payload) => {
   try {
     const defaultName = String(payload?.fileName || "SheetBridge_Output.xlsx").replace(/[\\/:*?"<>|]/g, "_");
-    const defaultPath = path.join(app.getPath("documents"), defaultName);
+    const defaultPath = path.join(getPortableDirs().exportsDir, defaultName);
     const res = await dialog.showSaveDialog(mainWindow || undefined, {
       title: "Save Output Excel Workbook (Master File Untouched)",
       defaultPath,
@@ -264,7 +366,7 @@ ipcMain.handle("sheetbridge:export-pdf", async (_event, payload) => {
   let printWin = null;
   try {
     const defaultName = String(payload?.fileName || "SheetBridge_Forms.pdf").replace(/[\\/:*?"<>|]/g, "_");
-    const defaultPath = path.join(app.getPath("documents"), defaultName);
+    const defaultPath = path.join(getPortableDirs().exportsDir, defaultName);
     const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
       title: "Export Forms to PDF",
       defaultPath,
@@ -290,11 +392,13 @@ ipcMain.handle("sheetbridge:export-pdf", async (_event, payload) => {
 
     const marginMap = { narrow: 0.3, normal: 0.5, wide: 0.78 };
     const m = marginMap[payload?.margins] ?? 0.5;
+    const useCssPageSize = payload?.preferCSSPageSize !== false;
     const pdfBuf = await printWin.webContents.printToPDF({
       printBackground: true,
+      preferCSSPageSize: useCssPageSize,
       landscape: Boolean(payload?.landscape),
       pageSize: payload?.paperSize || "A4",
-      margins: { top: m, bottom: m, left: m, right: m },
+      margins: useCssPageSize ? { top: 0, bottom: 0, left: 0, right: 0 } : { top: m, bottom: m, left: m, right: m },
     });
 
     await fs.promises.writeFile(saveRes.filePath, pdfBuf);

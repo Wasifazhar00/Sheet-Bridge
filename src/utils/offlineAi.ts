@@ -319,7 +319,7 @@ const PK_BANK_CODES: Record<string, string> = {
 const MALE_NAMES = new Set([
   "muhammad", "mohammad", "mohammed", "m", "md", "ahmad", "ahmed", "ali", "fahad", "raza",
   "usman", "umar", "omer", "hassan", "hussain", "bilal", "zain", "saad", "kamran", "asad",
-  "tariq", "imran", "wasif", "azhar", "salman", "faisal", "kashif", "rizwan", "adnan",
+  "tariq", "imran", "hamza", "zeeshan", "salman", "faisal", "kashif", "rizwan", "adnan",
   "naeem", "irfan", "waqas", "arslan", "hamza", "danish", "babar", "shahid", "nadeem",
   "zubair", "javed", "rashid", "khalid", "sohail", "ahsan", "yasir", "farhan", "abbas",
   "afzaal", "afzal", "akram", "aslam", "anwar", "arif", "asif", "atif", "awais", "ayub",

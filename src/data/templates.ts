@@ -3,9 +3,9 @@ import type { SheetTemplate } from "../types";
 export const DEFAULT_TEMPLATES: SheetTemplate[] = [
   {
     id: "tpl-bank-aof",
-    name: "Bank Account Form (NBP)",
-    sheetName: "Account_Master",
-    description: "Extracts customer, CNIC, employer, account, IBAN, Next of Kin, FATCA, and branch fields from 4-column account opening forms.",
+    name: "Standard Form (Multi-Column)",
+    sheetName: "Records_Master",
+    description: "Extracts profile, ID, contact, employment, account, emergency contact, and reference fields from multi-column forms.",
     detectKeywords: [
       "account opening form",
       "cif no",
