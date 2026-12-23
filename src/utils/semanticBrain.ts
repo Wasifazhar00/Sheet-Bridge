@@ -207,6 +207,13 @@ const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["opening"], ["birth", "dob"]],
   [["email", "mail"], ["address", "residential", "permanent"]],
   [["branch", "br"], ["title", "cnic", "birth"]],
+  [["cnic", "nic", "snic", "nicop", "poc", "bform", "national", "identity", "shanakhti"], ["passport", "visa", "license", "licence", "ntn", "tin", "tax"]],
+  [["passport", "visa"], ["license", "licence", "ntn", "tin", "tax", "iban", "account"]],
+  [["account", "ac", "acc", "acct", "cif"], ["iban", "swift", "bic", "cnic", "nic", "passport", "mobile", "phone", "cell", "tel", "email"]],
+  [["iban"], ["cnic", "nic", "passport", "mobile", "phone", "cell", "tel", "ntn", "tin", "email"]],
+  [["mobile", "cell", "phone", "tel", "telephone", "fax", "contact"], ["email", "mail", "cnic", "nic", "passport", "iban", "ntn", "tin"]],
+  [["swift", "bic"], ["iban", "account", "cnic", "mobile", "phone"]],
+  [["ntn", "tin"], ["iban", "account", "mobile", "phone", "cnic", "passport"]],
 ];
 
 let loadedPack: SemanticPackJson | null = null;
@@ -660,6 +667,17 @@ export function scoreSemanticLabelPair(
     hasConflictingTokens(canA.tokens, canB.tokens) ||
     hasConflictingTokens(canA.normalized.split(" "), canB.normalized.split(" "))
   ) {
+    return { score: 0, mechanism: "conflict-blocked", reason: "" };
+  }
+
+  // Prevent expanded "IBAN" ("international bank account number") from colliding with plain "A/C No."
+  const aIsIban =
+    canA.normalized.split(" ").includes("iban") ||
+    canA.expanded.includes("international bank account");
+  const bIsIban =
+    canB.normalized.split(" ").includes("iban") ||
+    canB.expanded.includes("international bank account");
+  if (aIsIban !== bIsIban && !pdfLabel.includes(" / ")) {
     return { score: 0, mechanism: "conflict-blocked", reason: "" };
   }
 

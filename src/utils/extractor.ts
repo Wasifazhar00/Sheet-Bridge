@@ -136,8 +136,9 @@ function trySmartTableMatch(
   rule: FieldRule,
   pairs: FormKeyValuePair[],
   customSynonyms: CustomSynonymEntry[] = [],
-  matchingMode: AiMiniToolsConfig["matchingMode"] = "balanced"
-): ExtractedFieldValue | null {
+  matchingMode: AiMiniToolsConfig["matchingMode"] = "balanced",
+  excludedPairIds?: Set<string>
+): (ExtractedFieldValue & { matchedPairId?: string }) | null {
   if (pairs.length === 0) return null;
 
   const aliasHints = FIELD_ALIASES[rule.key] ?? [];
@@ -151,6 +152,7 @@ function trySmartTableMatch(
   let bestReason = "";
 
   for (const pair of pairs) {
+    if (pair.id && excludedPairIds?.has(pair.id)) continue;
     const sem = explainFieldToLabel(
       rule.key,
       rule.label,
@@ -231,6 +233,7 @@ function trySmartTableMatch(
     aiReason: value
       ? `${bestReason || `Matched "${bestPair.label}"`} · p.${bestPair.page} · ${conf}%`
       : `PDF label "${bestPair.label}" is blank on p.${bestPair.page}`,
+    matchedPairId: bestPair.id,
   };
 }
 
@@ -572,14 +575,26 @@ export function extractFieldsFromDocument(
     }
   }
 
-  for (const rule of template.fields) {
+  const claimedPairIds = new Set<string>();
+  const resolvedByIndex = new Map<number, ExtractedFieldValue>();
+  const smartCandidates: Array<{
+    idx: number;
+    rule: FieldRule;
+    hit: ExtractedFieldValue & { matchedPairId?: string };
+  }> = [];
+
+  for (let idx = 0; idx < template.fields.length; idx++) {
+    const rule = template.fields[idx];
     // Tier 1: User-taught learned memory rule
     const learnedRule = tplLearned.find((r) => r.fieldKey === rule.key);
     if (learnedRule) {
       const pairHit = matchLearnedRuleToPair(learnedRule, doc.pairs);
       if (pairHit) {
         const cleaned = pairHit.value ? cleanValueByType(pairHit.value, rule.type) : "";
-        fields.push({
+        if (pairHit.id && !/\s\/\s/.test(pairHit.label)) {
+          claimedPairIds.add(pairHit.id);
+        }
+        resolvedByIndex.set(idx, {
           fieldId: rule.id,
           key: rule.key,
           label: rule.label,
@@ -607,28 +622,65 @@ export function extractFieldsFromDocument(
       }
     }
 
-    // Tier 2: Offline Semantic & Spatial Form/Table Pair Match
-    const smartHit = trySmartTableMatch(rule, doc.pairs, customSynonyms, matchingMode);
+    // Tier 2 candidate evaluation (resolved in descending confidence order below so exact matches claim boxes first)
+    const smartHit = trySmartTableMatch(
+      rule,
+      doc.pairs,
+      customSynonyms,
+      matchingMode,
+      claimedPairIds
+    );
     if (smartHit) {
-      if (smartHit.source === "smart-table" && smartHit.value) {
-        fields.push({
-          ...smartHit,
-          ocrConfidence: doc.ocrUsed ? doc.ocrConfidence : undefined,
-          originalValue: smartHit.value,
-        });
-        rowValues[rule.key] = smartHit.value;
-        continue;
-      }
-      if (smartHit.source === "missing" && smartHit.sourceLabel) {
-        fields.push({
-          ...smartHit,
-          value: "",
-          originalValue: "",
-        });
-        rowValues[rule.key] = "";
-        continue;
-      }
+      smartCandidates.push({ idx, rule, hit: smartHit });
     }
+  }
+
+  // Assign non-combined PDF pairs to highest-confidence field first
+  smartCandidates.sort((a, b) => (b.hit.confidence ?? 0) - (a.hit.confidence ?? 0));
+  for (const cand of smartCandidates) {
+    let chosen: (ExtractedFieldValue & { matchedPairId?: string }) | null = cand.hit;
+    if (chosen.matchedPairId && claimedPairIds.has(chosen.matchedPairId)) {
+      chosen = trySmartTableMatch(
+        cand.rule,
+        doc.pairs,
+        customSynonyms,
+        matchingMode,
+        claimedPairIds
+      );
+    }
+    if (!chosen) continue;
+
+    const { matchedPairId, ...cleanHit } = chosen;
+    if (cleanHit.source === "smart-table" && cleanHit.value) {
+      if (matchedPairId && !/\s\/\s/.test(cleanHit.sourceLabel || "")) {
+        claimedPairIds.add(matchedPairId);
+      }
+      resolvedByIndex.set(cand.idx, {
+        ...cleanHit,
+        ocrConfidence: doc.ocrUsed ? doc.ocrConfidence : undefined,
+        originalValue: cleanHit.value,
+      });
+      rowValues[cand.rule.key] = cleanHit.value;
+    } else if (cleanHit.source === "missing" && cleanHit.sourceLabel) {
+      if (matchedPairId && !/\s\/\s/.test(cleanHit.sourceLabel)) {
+        claimedPairIds.add(matchedPairId);
+      }
+      resolvedByIndex.set(cand.idx, {
+        ...cleanHit,
+        value: "",
+        originalValue: "",
+      });
+      rowValues[cand.rule.key] = "";
+    }
+  }
+
+  for (let idx = 0; idx < template.fields.length; idx++) {
+    const resolved = resolvedByIndex.get(idx);
+    if (resolved) {
+      fields.push(resolved);
+      continue;
+    }
+    const rule = template.fields[idx];
 
     // Tier 3–5: Regex -> Anchor -> Safe Heuristic (strict blank preservation when absent)
     const match =

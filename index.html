@@ -5,7 +5,58 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <script>
       (function () {
-        // Ignore Vite HMR WebSocket errors in AI Studio iframe per platform constraints
+        // 1. Intercept native WebSocket in web dev preview only (never touch packaged Electron app:// or file://)
+        var proto = window.location && window.location.protocol;
+        if (
+          typeof window !== "undefined" &&
+          window.WebSocket &&
+          proto !== "app:" &&
+          proto !== "file:"
+        ) {
+          var NativeWebSocket = window.WebSocket;
+          window.WebSocket = function (url, protocols) {
+            var ws =
+              protocols !== undefined
+                ? new NativeWebSocket(url, protocols)
+                : new NativeWebSocket(url);
+            var isViteHmr =
+              protocols === "vite-hmr" ||
+              (Array.isArray(protocols) && protocols.indexOf("vite-hmr") !== -1) ||
+              (typeof url === "string" && (url.indexOf("token=") !== -1 || url.indexOf("@vite") !== -1));
+            if (isViteHmr) {
+              var hasOpened = false;
+              ws.addEventListener("open", function () {
+                hasOpened = true;
+              }, { once: true });
+              var origAddEventListener = ws.addEventListener.bind(ws);
+              ws.addEventListener = function (type, listener, options) {
+                if (type === "close") {
+                  var wrappedListener = function (event) {
+                    if (!hasOpened) {
+                      hasOpened = true;
+                      try {
+                        ws.dispatchEvent(new Event("open"));
+                      } catch (_) {}
+                    }
+                    return typeof listener === "function"
+                      ? listener.call(this, event)
+                      : listener.handleEvent(event);
+                  };
+                  return origAddEventListener(type, wrappedListener, options);
+                }
+                return origAddEventListener(type, listener, options);
+              };
+            }
+            return ws;
+          };
+          window.WebSocket.prototype = NativeWebSocket.prototype;
+          window.WebSocket.CONNECTING = NativeWebSocket.CONNECTING;
+          window.WebSocket.OPEN = NativeWebSocket.OPEN;
+          window.WebSocket.CLOSING = NativeWebSocket.CLOSING;
+          window.WebSocket.CLOSED = NativeWebSocket.CLOSED;
+        }
+
+        // 2. Ignore any Vite dev WebSocket logs or unhandled rejections per platform constraints
         var origError = console.error;
         console.error = function () {
           var msg = Array.prototype.slice.call(arguments).map(function (a) {
@@ -19,6 +70,18 @@
           }
           return origError.apply(this, arguments);
         };
+        window.addEventListener(
+          "unhandledrejection",
+          function (e) {
+            var reason = e ? e.reason : null;
+            var msg = reason instanceof Error ? reason.message : String(reason || "");
+            if (msg.indexOf("WebSocket closed without opened") !== -1 || msg.indexOf("WebSocket") !== -1) {
+              if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+              if (e.preventDefault) e.preventDefault();
+            }
+          },
+          true
+        );
         window.addEventListener(
           "error",
           function (e) {

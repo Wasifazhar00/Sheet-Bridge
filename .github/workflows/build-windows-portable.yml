@@ -32,9 +32,9 @@ jobs:
         shell: pwsh
         run: |
           if (Test-Path package-lock.json) {
-            npm ci --no-audit --no-fund
+            npm ci --no-audit --no-fund --legacy-peer-deps
           } else {
-            npm install --no-audit --no-fund
+            npm install --no-audit --no-fund --legacy-peer-deps
           }
 
       - name: Type-check TypeScript and validate Electron scripts
@@ -58,7 +58,8 @@ jobs:
             "dist/pwa-512x512.png",
             "dist/ocr/worker.min.js",
             "dist/ocr/lang/eng.traineddata.gz",
-            "dist/ocr/lang/urd.traineddata.gz"
+            "dist/ocr/lang/urd.traineddata.gz",
+            "dist/ai-pack/semantic-brain-v1.json"
           )
           foreach ($file in $required) {
             if (-not (Test-Path $file)) {
@@ -75,7 +76,7 @@ jobs:
           Write-Host "Offline bundle verified successfully."
 
       - name: Install Electron packager tooling
-        run: npm install --no-save --no-audit --no-fund electron electron-builder
+        run: npm install --no-save --no-audit --no-fund --legacy-peer-deps electron electron-builder
 
       - name: Package portable Windows executable
         env:
