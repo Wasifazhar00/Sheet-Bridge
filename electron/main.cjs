@@ -1,5 +1,7 @@
 const { app, BrowserWindow, dialog, ipcMain, protocol, shell } = require("electron");
+const { execFile } = require("child_process");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const isDev = process.env.ELECTRON_DEV === "true";
@@ -408,6 +410,276 @@ ipcMain.handle("sheetbridge:export-pdf", async (_event, payload) => {
   } finally {
     if (printWin && !printWin.isDestroyed()) {
       printWin.close();
+    }
+  }
+});
+
+// ---------- Native Microsoft Excel Print-to-PDF (Windows only, optional) ----------
+
+function runPowerShell(script, extraEnv = {}, timeoutMs = 60000) {
+  return new Promise((resolve) => {
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+      {
+        env: { ...process.env, ...extraEnv },
+        timeout: timeoutMs,
+        windowsHide: true,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          stdout: String(stdout || "").trim(),
+          stderr: String(stderr || "").trim(),
+          error: err ? err.message : undefined,
+        });
+      }
+    );
+  });
+}
+
+ipcMain.handle("sheetbridge:check-excel-available", async () => {
+  if (process.platform !== "win32") {
+    return { available: false, reason: "Windows only" };
+  }
+  const probe = await runPowerShell(
+    "if (Test-Path 'Registry::HKEY_CLASSES_ROOT\\Excel.Application') { 'YES' } else { 'NO' }",
+    {},
+    8000
+  );
+  return { available: probe.ok && probe.stdout.includes("YES") };
+});
+
+ipcMain.handle("sheetbridge:open-in-excel", async (_event, payload) => {
+  try {
+    const safeName = String(payload?.fileName || "SheetBridge_Filled.xlsx").replace(/[\\/:*?"<>|]/g, "_");
+    const targetPath = path.join(getPortableDirs().exportsDir, safeName);
+    await fs.promises.writeFile(targetPath, Buffer.from(payload?.data || []));
+    const err = await shell.openPath(targetPath);
+    if (err) return { opened: false, error: err };
+    return { opened: true, filePath: targetPath };
+  } catch (err) {
+    return { opened: false, error: err && err.message ? err.message : "Could not open Excel file" };
+  }
+});
+
+ipcMain.handle("sheetbridge:export-pdf-native-excel", async (_event, payload) => {
+  if (process.platform !== "win32") {
+    return { saved: false, error: "Native Excel PDF export is available on Windows desktop." };
+  }
+
+  let tempXlsx = null;
+  try {
+    const defaultName = String(payload?.fileName || "SheetBridge_Forms.pdf").replace(/[\\/:*?"<>|]/g, "_");
+    const defaultPath = path.join(getPortableDirs().exportsDir, defaultName);
+    const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
+      title: "Export PDF via Microsoft Excel (Native Layout)",
+      defaultPath,
+      filters: [{ name: "PDF Document", extensions: ["pdf"] }],
+    });
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { saved: false, canceled: true };
+    }
+
+    const sheetNames = Array.isArray(payload?.sheetNames)
+      ? payload.sheetNames.map((s) => String(s)).filter(Boolean)
+      : [];
+
+    tempXlsx = path.join(os.tmpdir(), `sheetbridge_native_${process.pid}_${Date.now()}.xlsx`);
+    await fs.promises.writeFile(tempXlsx, Buffer.from(payload?.data || []));
+
+    const psScript = [
+      "$ErrorActionPreference = 'Stop'",
+      "$excel = $null",
+      "$wb = $null",
+      "try {",
+      "  $excel = New-Object -ComObject Excel.Application",
+      "  $excel.Visible = $false",
+      "  $excel.DisplayAlerts = $false",
+      "  $excel.ScreenUpdating = $false",
+      "  $wb = $excel.Workbooks.Open($env:SB_XLSX, $false, $true)",
+      "  $excel.CalculateFullRebuild()",
+      "  $wanted = @()",
+      "  if ($env:SB_SHEETS_JSON) { $wanted = @(ConvertFrom-Json -InputObject $env:SB_SHEETS_JSON) }",
+      "  if ($wanted.Count -gt 0) {",
+      "    $valid = @()",
+      "    foreach ($nm in $wanted) {",
+      "      try { $null = $wb.Sheets.Item($nm); $valid += $nm } catch {}",
+      "    }",
+      "    if ($valid.Count -eq 1) {",
+      "      $wb.Sheets.Item($valid[0]).ExportAsFixedFormat(0, $env:SB_PDF)",
+      "    } elseif ($valid.Count -gt 1) {",
+      "      $wb.Sheets.Item($valid).Select()",
+      "      $wb.ActiveSheet.ExportAsFixedFormat(0, $env:SB_PDF)",
+      "    } else {",
+      "      $wb.ExportAsFixedFormat(0, $env:SB_PDF)",
+      "    }",
+      "  } else {",
+      "    $wb.ExportAsFixedFormat(0, $env:SB_PDF)",
+      "  }",
+      "  Write-Output 'OK'",
+      "} finally {",
+      "  if ($wb -ne $null) { try { $wb.Close($false) } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) }",
+      "  if ($excel -ne $null) { try { $excel.Quit() } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) }",
+      "  [GC]::Collect()",
+      "  [GC]::WaitForPendingFinalizers()",
+      "}",
+    ].join("; ");
+
+    const res = await runPowerShell(
+      psScript,
+      {
+        SB_XLSX: tempXlsx,
+        SB_PDF: saveRes.filePath,
+        SB_SHEETS_JSON: JSON.stringify(sheetNames),
+      },
+      120000
+    );
+
+    if (!res.ok || !res.stdout.includes("OK") || !fs.existsSync(saveRes.filePath)) {
+      return {
+        saved: false,
+        error: res.stderr || res.error || "Microsoft Excel could not export this PDF.",
+      };
+    }
+
+    return { saved: true, filePath: saveRes.filePath, engine: "excel" };
+  } catch (err) {
+    return { saved: false, error: err && err.message ? err.message : "Native Excel export failed" };
+  } finally {
+    if (tempXlsx && fs.existsSync(tempXlsx)) {
+      try {
+        await fs.promises.unlink(tempXlsx);
+      } catch {
+        // Ignore temp cleanup failure
+      }
+    }
+  }
+});
+
+ipcMain.handle("sheetbridge:export-batch-pdfs-native-excel", async (_event, payload) => {
+  if (process.platform !== "win32") {
+    return { saved: false, error: "Batch native Excel PDF export is available on Windows desktop." };
+  }
+
+  const jobsInput = Array.isArray(payload?.jobs) ? payload.jobs : [];
+  if (jobsInput.length === 0) {
+    return { saved: false, error: "No packets provided for batch export." };
+  }
+
+  const tempFiles = [];
+  try {
+    const dirRes = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: "Select Folder for Batch Native Excel PDFs",
+      defaultPath: getPortableDirs().exportsDir,
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (dirRes.canceled || !dirRes.filePaths || dirRes.filePaths.length === 0) {
+      return { saved: false, canceled: true };
+    }
+
+    const outDir = dirRes.filePaths[0];
+    const saveCopies = Boolean(payload?.saveXlsxCopies);
+    const jobs = [];
+
+    for (let i = 0; i < jobsInput.length; i++) {
+      const item = jobsInput[i] || {};
+      const safePdfName = String(item.fileName || `SheetBridge_Packet_${i + 1}.pdf`).replace(/[\\/:*?"<>|]/g, "_");
+      const safeXlsxName = String(item.xlsxFileName || safePdfName.replace(/\.pdf$/i, ".xlsx")).replace(/[\\/:*?"<>|]/g, "_");
+      const pdfPath = path.join(outDir, safePdfName.toLowerCase().endsWith(".pdf") ? safePdfName : `${safePdfName}.pdf`);
+      const xlsxPath = saveCopies
+        ? path.join(outDir, safeXlsxName.toLowerCase().endsWith(".xlsx") ? safeXlsxName : `${safeXlsxName}.xlsx`)
+        : path.join(os.tmpdir(), `sheetbridge_batch_${process.pid}_${Date.now()}_${i}.xlsx`);
+
+      await fs.promises.writeFile(xlsxPath, Buffer.from(item.data || []));
+      if (!saveCopies) tempFiles.push(xlsxPath);
+
+      const sheetNames = Array.isArray(item.sheetNames)
+        ? item.sheetNames.map((s) => String(s)).filter(Boolean)
+        : [];
+      jobs.push({ xlsx: xlsxPath, pdf: pdfPath, sheets: sheetNames });
+    }
+
+    const psScript = [
+      "$ErrorActionPreference = 'Stop'",
+      "$jobs = @(ConvertFrom-Json -InputObject $env:SB_JOBS_JSON)",
+      "$excel = $null",
+      "$okCount = 0",
+      "try {",
+      "  $excel = New-Object -ComObject Excel.Application",
+      "  $excel.Visible = $false",
+      "  $excel.DisplayAlerts = $false",
+      "  $excel.ScreenUpdating = $false",
+      "  foreach ($job in $jobs) {",
+      "    $wb = $null",
+      "    try {",
+      "      $wb = $excel.Workbooks.Open($job.xlsx, $false, $true)",
+      "      $excel.CalculateFullRebuild()",
+      "      $wanted = @()",
+      "      if ($job.sheets) { $wanted = @($job.sheets) }",
+      "      if ($wanted.Count -gt 0) {",
+      "        $valid = @()",
+      "        foreach ($nm in $wanted) {",
+      "          try { $null = $wb.Sheets.Item($nm); $valid += $nm } catch {}",
+      "        }",
+      "        if ($valid.Count -eq 1) {",
+      "          $wb.Sheets.Item($valid[0]).ExportAsFixedFormat(0, $job.pdf)",
+      "        } elseif ($valid.Count -gt 1) {",
+      "          $wb.Sheets.Item($valid).Select()",
+      "          $wb.ActiveSheet.ExportAsFixedFormat(0, $job.pdf)",
+      "        } else {",
+      "          $wb.ExportAsFixedFormat(0, $job.pdf)",
+      "        }",
+      "      } else {",
+      "        $wb.ExportAsFixedFormat(0, $job.pdf)",
+      "      }",
+      "      $okCount++",
+      "    } finally {",
+      "      if ($wb -ne $null) { try { $wb.Close($false) } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) }",
+      "    }",
+      "  }",
+      "  Write-Output (\"OK:\" + $okCount)",
+      "} finally {",
+      "  if ($excel -ne $null) { try { $excel.Quit() } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) }",
+      "  [GC]::Collect()",
+      "  [GC]::WaitForPendingFinalizers()",
+      "}",
+    ].join("; ");
+
+    const res = await runPowerShell(
+      psScript,
+      { SB_JOBS_JSON: JSON.stringify(jobs) },
+      180000
+    );
+
+    if (!res.ok || !res.stdout.includes("OK:")) {
+      return {
+        saved: false,
+        error: res.stderr || res.error || "Batch native Excel PDF export failed.",
+      };
+    }
+
+    const match = res.stdout.match(/OK:(\d+)/);
+    const exportedCount = match ? Number(match[1]) : jobs.length;
+    return {
+      saved: exportedCount > 0,
+      count: exportedCount,
+      folderPath: outDir,
+      files: jobs.map((j) => j.pdf),
+      engine: "excel",
+    };
+  } catch (err) {
+    return { saved: false, error: err && err.message ? err.message : "Batch Excel export failed" };
+  } finally {
+    for (const f of tempFiles) {
+      if (fs.existsSync(f)) {
+        try {
+          await fs.promises.unlink(f);
+        } catch {
+          // Ignore temp cleanup failure
+        }
+      }
     }
   }
 });

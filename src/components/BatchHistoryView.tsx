@@ -433,6 +433,16 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                                   </option>
                                 ))}
                               </select>
+                              {item.incomeStatus && (
+                                <p
+                                  title={item.incomeStatus.reason}
+                                  className={`mt-1 text-[10px] font-medium ${
+                                    item.incomeStatus.isDependent ? "text-[#B45309]" : "text-[#106C43]"
+                                  }`}
+                                >
+                                  {item.incomeStatus.statusLabel}
+                                </p>
+                              )}
                             </td>
                             <td className="py-2.5 px-3 max-w-[190px]">
                               <p dir="auto" className="text-[#0F172A] truncate">

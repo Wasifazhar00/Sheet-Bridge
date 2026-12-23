@@ -214,6 +214,9 @@ const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["mobile", "cell", "phone", "tel", "telephone", "fax", "contact"], ["email", "mail", "cnic", "nic", "passport", "iban", "ntn", "tin"]],
   [["swift", "bic"], ["iban", "account", "cnic", "mobile", "phone"]],
   [["ntn", "tin"], ["iban", "account", "mobile", "phone", "cnic", "passport"]],
+  [["residence", "residency", "resident", "residential"], ["country", "nationality", "citizenship"]],
+  [["cnic", "nic", "snic", "nicop", "identity", "shanakhti"], ["gender", "sex", "jins", "marital", "religion"]],
+  [["signature", "sign", "thumb", "stamp", "witness"], ["account", "title", "name", "type", "branch", "iban", "cnic"]],
 ];
 
 let loadedPack: SemanticPackJson | null = null;

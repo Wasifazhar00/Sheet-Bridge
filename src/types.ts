@@ -8,6 +8,42 @@ export type ApplicantRole =
   | "Joint Applicant 3"
   | "Authorized Signatory";
 
+export type JointAccountMode = "single" | "joint-dependent" | "joint-minor-eos";
+
+export interface DependentClassification {
+  isDependent: boolean;
+  reason: string;
+  statusLabel:
+    | "Funds Provider"
+    | "Income Earner"
+    | "Housewife / Dependent"
+    | "Unemployed / Household"
+    | "Student / Dependent"
+    | "Minor / Dependent"
+    | "Dependent";
+}
+
+export interface SavedBoxLayoutRect {
+  fieldKey: string;
+  fieldLabel: string;
+  page: number;
+  normX: number;
+  normY: number;
+  normW: number;
+  normH: number;
+}
+
+export interface SavedBoxLayoutProfile {
+  id: string;
+  name: string;
+  pageCount: number;
+  keywords: string[];
+  boxes: SavedBoxLayoutRect[];
+  createdAt: string;
+  updatedAt: string;
+  useCount: number;
+}
+
 export type ValidationSeverity = "error" | "warning";
 
 export interface FieldValidationIssue {
@@ -274,6 +310,7 @@ export interface PortableBackup {
   activityLog?: ActivityLogEntry[];
   customSynonyms?: CustomSynonymEntry[];
   aiToolsConfig?: AiMiniToolsConfig;
+  boxLayoutProfiles?: SavedBoxLayoutProfile[];
   activeTemplateId: string;
 }
 
@@ -287,6 +324,8 @@ export interface WorkbookColumnInfo {
   mappedFieldKey: string;
   isFormulaColumn: boolean;
   confidence: number;
+  /** Human labels discovered on linked Form sheets via formulas pointing to this column */
+  tracedFormLabels?: string[];
 }
 
 export interface FormSheetSlot {
@@ -435,6 +474,11 @@ export interface BatchQueueItem {
   approvedAt?: string;
   transferredAt?: string;
   extractedValues: Record<string, string>;
+  /** Optional joint/dependent packet metadata */
+  incomeStatus?: DependentClassification;
+  jointAccountMode?: JointAccountMode;
+  accountTitle?: string;
+  customerName?: string;
   /** Kept in memory during the current session for instant visual review */
   pdfDoc?: ParsedPdfDocument;
   extraction?: ExtractionResult;

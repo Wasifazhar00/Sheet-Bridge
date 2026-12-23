@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
+  ArrowLeftRight,
   Check,
   ChevronDown,
   ChevronUp,
@@ -8,6 +10,8 @@ import {
   FileText,
   Lock,
   Printer,
+  RotateCcw,
+  SlidersHorizontal,
   Upload,
   Users,
   ZoomIn,
@@ -18,7 +22,9 @@ import type {
   BatchQueueItem,
   ExtractionResult,
   FormPrintConfig,
+  JointAccountMode,
   MasterRow,
+  SheetTemplate,
   WorkbookProfile,
   WorkbookSheetVisuals,
 } from "../types";
@@ -33,7 +39,25 @@ import {
   renderWorkbookFormsPreview,
   type PrintableApplicantRecord,
 } from "../utils/formPdfRenderer";
+import {
+  ACCOUNT_PACKET_LABELS,
+  detectAccountPacketType,
+  resolveAccountPacketSheets,
+  snapshotTicksToPacketOverride,
+  toggleSheetInPacketOverride,
+  type AccountCategory,
+  type AccountPacketType,
+  type PacketOptionalFlags,
+  type PacketOverridesByType,
+} from "../utils/accountPacketRules";
+import {
+  buildJointSeparatePackets,
+  classifyApplicantIncomeStatus,
+  resolveIndividualCustomerName,
+} from "../utils/jointExtractor";
+import { validateExtractedFields } from "../utils/validation";
 import { loadWorkbookBuffer } from "../utils/workbookStorage";
+import { fillWorkbookSurgically, getOutputWorkbookFileName } from "../utils/workbookSurgicalFill";
 import { extractWorkbookVisuals } from "../utils/xlsxStyleReader";
 
 interface FormsPdfViewProps {
@@ -45,14 +69,18 @@ interface FormsPdfViewProps {
   batchItems: BatchQueueItem[];
   masterRows: MasterRow[];
   activeTemplateId: string;
+  activeTemplate?: SheetTemplate;
   onSelectProfile: (id: string) => void;
   onUploadWorkbook: (file: File) => void;
   onLoadSampleWorkbook: () => void;
   onRecordExportActivity: (summary: string, target: string) => void;
+  packetOverrides?: PacketOverridesByType;
+  onChangePacketOverrides?: (next: PacketOverridesByType) => void;
 }
 
 interface ElectronDesktopApi {
   isElectron?: boolean;
+  platform?: string;
   exportPdf?: (payload: {
     html: string;
     fileName: string;
@@ -61,6 +89,20 @@ interface ElectronDesktopApi {
     margins: "narrow" | "normal" | "wide";
     preferCSSPageSize?: boolean;
   }) => Promise<{ saved: boolean; filePath?: string; canceled?: boolean; error?: string }>;
+  checkExcelAvailable?: () => Promise<{ available: boolean }>;
+  exportPdfNativeExcel?: (payload: {
+    data: Uint8Array;
+    fileName: string;
+    sheetNames: string[];
+  }) => Promise<{ saved: boolean; filePath?: string; canceled?: boolean; error?: string }>;
+  exportBatchPdfsNativeExcel?: (payload: {
+    jobs: { data: Uint8Array; fileName: string; xlsxFileName: string; sheetNames: string[] }[];
+    saveXlsxCopies?: boolean;
+  }) => Promise<{ saved: boolean; count?: number; folderPath?: string; canceled?: boolean; error?: string }>;
+  openInExcel?: (payload: {
+    data: Uint8Array;
+    fileName: string;
+  }) => Promise<{ opened: boolean; filePath?: string; error?: string }>;
 }
 
 const DEFAULT_CONFIG: FormPrintConfig = {
@@ -86,10 +128,13 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   batchItems,
   masterRows,
   activeTemplateId,
+  activeTemplate,
   onSelectProfile,
   onUploadWorkbook,
   onLoadSampleWorkbook,
   onRecordExportActivity,
+  packetOverrides = {},
+  onChangePacketOverrides,
 }) => {
   const uploadRef = useRef<HTMLInputElement>(null);
   const [workbookBuffer, setWorkbookBuffer] = useState<ArrayBuffer | null>(null);
@@ -101,58 +146,96 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const [selectedSheets, setSelectedSheets] = useState<Set<string>>(new Set());
   const [selectedRecordIds, setSelectedRecordIds] = useState<Set<string>>(new Set());
   const [combineJointRecords, setCombineJointRecords] = useState(false);
+  const [jointPacketMode, setJointPacketMode] = useState<JointAccountMode>("single");
+  const [sharedAccountTitle, setSharedAccountTitle] = useState("");
+  const [providerRecordId, setProviderRecordId] = useState<string>("");
+  const [targetRowInput, setTargetRowInput] = useState<string>("");
   const [excludedPageIds, setExcludedPageIds] = useState<Set<string>>(new Set());
   const [excludedFieldsBySheet, setExcludedFieldsBySheet] = useState<Record<string, Set<string>>>({});
   const [expandedFieldSheet, setExpandedFieldSheet] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number>(100);
   const [isDraggingXlsx, setIsDraggingXlsx] = useState(false);
+  const [hasNativeExcel, setHasNativeExcel] = useState(false);
   const [config, setConfig] = useState<FormPrintConfig>(DEFAULT_CONFIG);
+
+  // Smart Account-Type Form Packet rules state
+  const [usePacketRules, setUsePacketRules] = useState(false);
+  const [packetType, setPacketType] = useState<AccountPacketType>("asaan");
+  const [accountCategory, setAccountCategory] = useState<AccountCategory>("auto");
+  const [packetFlags, setPacketFlags] = useState<PacketOptionalFlags>({
+    signDiffer: false,
+    naSignDeclaration: false,
+    providerIsBusiness: "auto",
+  });
+  const [showPacketChecklist, setShowPacketChecklist] = useState(false);
+  const [showPacketEditor, setShowPacketEditor] = useState(false);
 
   const desktopApi: ElectronDesktopApi | undefined =
     typeof window !== "undefined"
       ? (window as unknown as { sheetBridgeDesktop?: ElectronDesktopApi }).sheetBridgeDesktop
       : undefined;
 
+  useEffect(() => {
+    if (!desktopApi?.isElectron || typeof desktopApi.checkExcelAvailable !== "function") return;
+    desktopApi
+      .checkExcelAvailable()
+      .then((res) => setHasNativeExcel(Boolean(res?.available)))
+      .catch(() => setHasNativeExcel(false));
+  }, [desktopApi?.isElectron]);
+
   // Build available applicant records / files list (Current PDF, Batch Queue, Master Sheet rows)
   const availableRecords = useMemo<PrintableApplicantRecord[]>(() => {
     const list: PrintableApplicantRecord[] = [];
     if (currentExtraction && currentPdfName) {
+      const custName = resolveIndividualCustomerName(currentExtraction.rowValues, currentPdfName);
       list.push({
         id: "current-pdf",
         label:
-          currentExtraction.rowValues.title_of_account ||
           currentExtraction.rowValues.name_as_per_cnic ||
+          currentExtraction.rowValues.title_of_account ||
           currentPdfName,
         sourceFile: currentPdfName,
         role: currentRole,
         values: currentExtraction.rowValues,
+        accountTitle: currentExtraction.rowValues.title_of_account,
+        customerName: custName,
+        incomeStatus: classifyApplicantIncomeStatus(currentExtraction.rowValues),
       });
     }
     for (const item of batchItems) {
       if (item.fileName === currentPdfName && item.applicantRole === currentRole && currentExtraction) {
         continue;
       }
+      const custName = item.customerName || resolveIndividualCustomerName(item.extractedValues, item.fileName);
       list.push({
         id: `batch-${item.id}`,
         label:
-          item.extractedValues.title_of_account ||
+          item.customerName ||
           item.extractedValues.name_as_per_cnic ||
+          item.extractedValues.title_of_account ||
           item.fileName,
         sourceFile: item.fileName,
         role: item.applicantRole,
         values: item.extractedValues,
+        accountTitle: item.accountTitle || item.extractedValues.title_of_account,
+        customerName: custName,
+        incomeStatus: item.incomeStatus || classifyApplicantIncomeStatus(item.extractedValues),
       });
     }
     for (const row of masterRows.filter((r) => r.templateId === activeTemplateId).slice(0, 40)) {
+      const custName = resolveIndividualCustomerName(row.values, row.sourceFile);
       list.push({
         id: `row-${row.id}`,
         label:
-          row.values.title_of_account ||
           row.values.name_as_per_cnic ||
+          row.values.title_of_account ||
           row.sourceFile,
         sourceFile: row.sourceFile,
         role: row.applicantRole || "Primary Applicant",
         values: row.values,
+        accountTitle: row.values.title_of_account,
+        customerName: custName,
+        incomeStatus: classifyApplicantIncomeStatus(row.values),
       });
     }
     return list;
@@ -216,10 +299,203 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     });
   }, [availableRecords]);
 
-  const activeRecords = useMemo(
+  const rawSelectedRecords = useMemo(
     () => availableRecords.filter((r) => selectedRecordIds.has(r.id)),
     [availableRecords, selectedRecordIds]
   );
+
+  // Sync shared account title default & provider record when entering joint/dependent mode
+  useEffect(() => {
+    if (rawSelectedRecords.length >= 2 && jointPacketMode !== "single") {
+      if (!sharedAccountTitle.trim()) {
+        const pdfTitle = rawSelectedRecords
+          .find((r) => (r.accountTitle || r.values.title_of_account || "").trim())
+          ?.accountTitle || rawSelectedRecords.find((r) => r.values.title_of_account?.trim())?.values.title_of_account || "";
+        if (pdfTitle) setSharedAccountTitle(pdfTitle);
+      }
+      if (!providerRecordId || !rawSelectedRecords.some((r) => r.id === providerRecordId)) {
+        const earner = rawSelectedRecords.find((r) => !r.incomeStatus?.isDependent) || rawSelectedRecords[0];
+        setProviderRecordId(earner.id);
+      }
+    }
+  }, [rawSelectedRecords, jointPacketMode, sharedAccountTitle, providerRecordId]);
+
+  const activeRecords = useMemo(() => {
+    if (jointPacketMode === "single" || rawSelectedRecords.length < 2) {
+      return rawSelectedRecords;
+    }
+    return buildJointSeparatePackets(rawSelectedRecords, {
+      mode: jointPacketMode,
+      sharedAccountTitle: sharedAccountTitle.trim() || undefined,
+      providerRecordId: providerRecordId || undefined,
+    });
+  }, [rawSelectedRecords, jointPacketMode, sharedAccountTitle, providerRecordId]);
+
+  const parsedTargetRowOverride = useMemo(() => {
+    const n = parseInt(targetRowInput.trim(), 10);
+    if (!Number.isFinite(n) || !activeProfile) return undefined;
+    return n > activeProfile.headerRow ? n : undefined;
+  }, [targetRowInput, activeProfile]);
+
+  const sanityIssues = useMemo(() => {
+    if (!activeTemplate || activeRecords.length === 0) return [];
+    const collected: { recordLabel: string; fieldLabel: string; message: string; severity: "error" | "warning" }[] = [];
+    for (const rec of activeRecords) {
+      const pseudoFields = activeTemplate.fields.map((f) => ({
+        fieldId: f.id,
+        key: f.key,
+        label: f.label,
+        type: f.type,
+        value: (rec.values[f.key] ?? "").trim(),
+        source: "manual" as const,
+      }));
+      const issues = validateExtractedFields(pseudoFields, activeTemplate, true);
+      for (const iss of issues) {
+        collected.push({
+          recordLabel: rec.customerName || rec.label,
+          fieldLabel: iss.fieldLabel,
+          message: iss.message,
+          severity: iss.severity,
+        });
+      }
+    }
+    return collected;
+  }, [activeTemplate, activeRecords]);
+
+  const handleSwapJointRoles = () => {
+    if (rawSelectedRecords.length < 2) return;
+    const other = rawSelectedRecords.find((r) => r.id !== providerRecordId) || rawSelectedRecords[0];
+    setProviderRecordId(other.id);
+  };
+
+  const resolvedPacket = useMemo(() => {
+    if (!activeProfile) return null;
+    const providerRec =
+      activeRecords.find((r) => !r.incomeStatus?.isDependent) || activeRecords[0];
+    return resolveAccountPacketSheets(activeProfile.sheets, activeProfile.masterSheetName, {
+      packetType,
+      category: accountCategory,
+      flags: packetFlags,
+      primaryValues: activeRecords[0]?.values || currentExtraction?.rowValues,
+      providerValues: providerRec?.values || activeRecords[0]?.values,
+      customOverride: packetOverrides[packetType],
+    });
+  }, [
+    activeProfile,
+    packetType,
+    accountCategory,
+    packetFlags,
+    activeRecords,
+    currentExtraction,
+    packetOverrides,
+  ]);
+
+  const applyPacketSelection = (
+    nextType: AccountPacketType,
+    nextCategory: AccountCategory = accountCategory,
+    nextFlags: PacketOptionalFlags = packetFlags,
+    overridesArg: PacketOverridesByType = packetOverrides
+  ) => {
+    if (!activeProfile) return;
+    const providerRec =
+      activeRecords.find((r) => !r.incomeStatus?.isDependent) || activeRecords[0];
+    const resolved = resolveAccountPacketSheets(activeProfile.sheets, activeProfile.masterSheetName, {
+      packetType: nextType,
+      category: nextCategory,
+      flags: nextFlags,
+      primaryValues: activeRecords[0]?.values || currentExtraction?.rowValues,
+      providerValues: providerRec?.values || activeRecords[0]?.values,
+      customOverride: overridesArg[nextType],
+    });
+    setPacketType(nextType);
+    setAccountCategory(nextCategory);
+    setPacketFlags(nextFlags);
+    setUsePacketRules(true);
+    setSelectedSheets(new Set(resolved.allSelectedSheets));
+    if (nextType === "joint-minor-eos" && rawSelectedRecords.length >= 2) {
+      setJointPacketMode("joint-minor-eos");
+      setCombineJointRecords(false);
+    }
+  };
+
+  const formSheetNames = useMemo(
+    () =>
+      activeProfile
+        ? activeProfile.sheets
+            .filter((s) => s.name !== activeProfile.masterSheetName)
+            .map((s) => s.name)
+        : [],
+    [activeProfile]
+  );
+
+  const handleToggleSheetInPacket = (sheetName: string, shouldInclude: boolean) => {
+    if (!resolvedPacket || !onChangePacketOverrides) return;
+    const nextOverrides = toggleSheetInPacketOverride(
+      packetOverrides,
+      packetType,
+      sheetName,
+      resolvedPacket.defaultSelectedSheets,
+      shouldInclude
+    );
+    onChangePacketOverrides(nextOverrides);
+    applyPacketSelection(packetType, accountCategory, packetFlags, nextOverrides);
+  };
+
+  const handleSaveCurrentTicksToPacket = () => {
+    if (!resolvedPacket || !onChangePacketOverrides) return;
+    const nextOverrides = snapshotTicksToPacketOverride(
+      packetOverrides,
+      packetType,
+      formSheetNames,
+      resolvedPacket.defaultSelectedSheets,
+      selectedSheets
+    );
+    onChangePacketOverrides(nextOverrides);
+    setUsePacketRules(true);
+    setStatusNotice(
+      `Saved current sheet selection as custom forms for ${ACCOUNT_PACKET_LABELS[packetType]}.`
+    );
+  };
+
+  const handleResetPacketOverride = () => {
+    if (!onChangePacketOverrides) return;
+    const nextOverrides = { ...packetOverrides };
+    delete nextOverrides[packetType];
+    onChangePacketOverrides(nextOverrides);
+    applyPacketSelection(packetType, accountCategory, packetFlags, nextOverrides);
+    setStatusNotice(`Reset ${ACCOUNT_PACKET_LABELS[packetType]} back to default forms.`);
+  };
+
+  const handleAutoDetectPacket = () => {
+    if (!activeProfile) return;
+    const isJoint = rawSelectedRecords.length >= 2 || jointPacketMode !== "single";
+    const detected = detectAccountPacketType(
+      activeRecords[0]?.values || currentExtraction?.rowValues || {},
+      isJoint
+    );
+    applyPacketSelection(detected, "auto", packetFlags);
+  };
+
+  // Per-individual sheet routing for Joint Minor / Dependent mode (Provider vs Dependent forms)
+  const sheetNamesByRecordId = useMemo<Record<string, string[]> | undefined>(() => {
+    if (
+      !usePacketRules ||
+      packetType !== "joint-minor-eos" ||
+      !resolvedPacket ||
+      activeRecords.length < 2
+    ) {
+      return undefined;
+    }
+    const map: Record<string, string[]> = {};
+    for (const rec of activeRecords) {
+      const roleList = rec.incomeStatus?.isDependent
+        ? resolvedPacket.dependentSheets
+        : resolvedPacket.providerSheets;
+      const filtered = roleList.filter((name) => selectedSheets.has(name));
+      if (filtered.length > 0) map[rec.id] = filtered;
+    }
+    return Object.keys(map).length > 0 ? map : undefined;
+  }, [usePacketRules, packetType, resolvedPacket, activeRecords, selectedSheets]);
 
   // Compute unfiltered preview pages once so we can inspect EVERY field inside each selected form sheet
   const rawPreviewPages = useMemo(() => {
@@ -232,6 +508,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         profile: activeProfile,
         sourceBuffer: workbookBuffer,
         selectedSheetNames: orderedNames,
+        sheetNamesByRecordId,
         records: activeRecords,
         combineJointRecords,
         config,
@@ -240,7 +517,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     } catch {
       return [];
     }
-  }, [activeProfile, workbookBuffer, selectedSheets, activeRecords, combineJointRecords, config, visualsBySheet]);
+  }, [activeProfile, workbookBuffer, selectedSheets, sheetNamesByRecordId, activeRecords, combineJointRecords, config, visualsBySheet]);
 
   // Extract unique inspectable fields per sheet from the first rendered page of that sheet
   const sheetFieldsMap = useMemo(() => {
@@ -279,6 +556,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         profile: activeProfile,
         sourceBuffer: workbookBuffer,
         selectedSheetNames: orderedNames,
+        sheetNamesByRecordId,
         records: activeRecords,
         combineJointRecords,
         config,
@@ -288,7 +566,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     } catch {
       return rawPreviewPages;
     }
-  }, [rawPreviewPages, excludedFieldsBySheet, activeProfile, workbookBuffer, selectedSheets, activeRecords, combineJointRecords, config, visualsBySheet]);
+  }, [rawPreviewPages, excludedFieldsBySheet, activeProfile, workbookBuffer, selectedSheets, sheetNamesByRecordId, activeRecords, combineJointRecords, config, visualsBySheet]);
 
   const toggleSheetField = (sheetName: string, fieldId: string) => {
     setExcludedFieldsBySheet((prev) => {
@@ -428,6 +706,142 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     onRecordExportActivity(`Exported ${pagesToExport.length} selected sheets to Excel`, outName);
   };
 
+  const buildFilledCopyForNativeExcel = async (
+    targetRec = activeRecords[0]
+  ): Promise<{ buffer: ArrayBuffer; sheetNames: string[] }> => {
+    if (!activeProfile || !workbookBuffer) {
+      throw new Error("Please load an Excel workbook first.");
+    }
+    const sheetNames = Array.from(new Set(pagesToExport.map((p) => p.sheetName)));
+    if (!targetRec) {
+      return { buffer: workbookBuffer, sheetNames };
+    }
+    const filled = await fillWorkbookSurgically({
+      profile: { ...activeProfile, formSheetsReadOnly: true, updateFormDirectSlots: false },
+      sourceBuffer: workbookBuffer,
+      extractedValues: targetRec.values,
+      mode: parsedTargetRowOverride ? "update" : "auto",
+      targetRowOverride: parsedTargetRowOverride,
+      allowFormSheetWrites: false,
+    });
+    return { buffer: filled.buffer, sheetNames };
+  };
+
+  const handleExportPdfViaExcel = async () => {
+    if (!activeProfile || !workbookBuffer || pagesToExport.length === 0) return;
+    if (!desktopApi?.exportPdfNativeExcel) return;
+    setIsExporting(true);
+    setLoadError(null);
+    setStatusNotice("Preparing filled copy and exporting via Microsoft Excel...");
+    try {
+      const { buffer, sheetNames } = await buildFilledCopyForNativeExcel(activeRecords[0]);
+      const suggestedName = getSuggestedPdfFilename(
+        activeProfile.fileName,
+        activeRecords[0]?.customerName || activeRecords[0]?.label
+      );
+      const res = await desktopApi.exportPdfNativeExcel({
+        data: new Uint8Array(buffer),
+        fileName: suggestedName,
+        sheetNames,
+      });
+      if (res.canceled) {
+        setStatusNotice(null);
+        return;
+      }
+      if (!res.saved) {
+        throw new Error(res.error || "Microsoft Excel could not generate PDF.");
+      }
+      setStatusNotice(`Saved native Excel PDF: ${res.filePath || suggestedName}`);
+      onRecordExportActivity(
+        `Exported native Excel PDF (${sheetNames.length} sheets) from "${activeProfile.fileName}"`,
+        suggestedName
+      );
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Native Excel PDF export failed.");
+      setStatusNotice(null);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleBatchExportPdfViaExcel = async () => {
+    if (!activeProfile || !workbookBuffer || activeRecords.length < 2 || pagesToExport.length === 0) return;
+    if (!desktopApi?.exportBatchPdfsNativeExcel) return;
+    setIsExporting(true);
+    setLoadError(null);
+    setStatusNotice(`Preparing ${activeRecords.length} separate form packets for Microsoft Excel...`);
+    try {
+      const jobs: { data: Uint8Array; fileName: string; xlsxFileName: string; sheetNames: string[] }[] = [];
+      for (let i = 0; i < activeRecords.length; i++) {
+        const rec = activeRecords[i];
+        const { buffer, sheetNames: defaultSheetNames } = await buildFilledCopyForNativeExcel(rec);
+        const recSheetNames =
+          sheetNamesByRecordId?.[rec.id]?.length ? sheetNamesByRecordId[rec.id] : defaultSheetNames;
+        const tag = (rec.customerName || rec.label || `Packet_${i + 1}`)
+          .replace(/[^a-zA-Z0-9\s_-]/g, "")
+          .trim()
+          .replace(/\s+/g, "_")
+          .slice(0, 36);
+        const roleTag = rec.incomeStatus?.isDependent ? "Dependent" : rec.jointAccountMode && rec.jointAccountMode !== "single" ? "Provider" : `Holder${i + 1}`;
+        const pdfName = getSuggestedPdfFilename(activeProfile.fileName, `${tag}_${roleTag}`);
+        const xlsxName = pdfName.replace(/\.pdf$/i, ".xlsx");
+        jobs.push({
+          data: new Uint8Array(buffer),
+          fileName: pdfName,
+          xlsxFileName: xlsxName,
+          sheetNames: recSheetNames,
+        });
+      }
+      const res = await desktopApi.exportBatchPdfsNativeExcel({
+        jobs,
+        saveXlsxCopies: true,
+      });
+      if (res.canceled) {
+        setStatusNotice(null);
+        return;
+      }
+      if (!res.saved) {
+        throw new Error(res.error || "Batch Excel PDF export failed.");
+      }
+      setStatusNotice(
+        `Exported ${res.count || jobs.length} separate PDF & .xlsx packets to: ${res.folderPath || "exports folder"}`
+      );
+      onRecordExportActivity(
+        `Batch exported ${res.count || jobs.length} separate native Excel PDFs from "${activeProfile.fileName}"`,
+        res.folderPath || activeProfile.fileName
+      );
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Batch native Excel PDF export failed.");
+      setStatusNotice(null);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleOpenInExcel = async () => {
+    if (!activeProfile || !workbookBuffer || !desktopApi?.openInExcel) return;
+    setIsExporting(true);
+    setLoadError(null);
+    setStatusNotice(null);
+    try {
+      const { buffer } = await buildFilledCopyForNativeExcel();
+      const outName = getOutputWorkbookFileName(activeProfile.fileName);
+      const res = await desktopApi.openInExcel({
+        data: new Uint8Array(buffer),
+        fileName: outName,
+      });
+      if (!res.opened) {
+        throw new Error(res.error || "Could not open file in Microsoft Excel.");
+      }
+      setStatusNotice(`Opened filled copy in Excel (master file untouched): ${res.filePath || outName}`);
+      onRecordExportActivity(`Opened filled copy "${outName}" in Microsoft Excel`, outName);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Could not open Excel.");
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   const handleDropXlsx = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDraggingXlsx(false);
@@ -502,6 +916,42 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
             Export .xlsx
           </button>
+          {desktopApi?.isElectron && hasNativeExcel && (
+            <>
+              <button
+                type="button"
+                onClick={handleOpenInExcel}
+                disabled={!workbookBuffer || isExporting}
+                title="Open a filled copy in Microsoft Excel (keeps master file untouched)"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                Open in Excel
+              </button>
+              <button
+                type="button"
+                onClick={handleExportPdfViaExcel}
+                disabled={pagesToExport.length === 0 || isExporting}
+                title="Generate PDF using Microsoft Excel's native print engine for 100% original layout"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] disabled:opacity-45 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                {isExporting ? "Exporting..." : "Excel PDF (Native)"}
+              </button>
+              {activeRecords.length >= 2 && typeof desktopApi.exportBatchPdfsNativeExcel === "function" && (
+                <button
+                  type="button"
+                  onClick={handleBatchExportPdfViaExcel}
+                  disabled={pagesToExport.length === 0 || isExporting}
+                  title="Export each selected holder/packet as its own separate .xlsx + native Excel PDF"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] disabled:opacity-45 whitespace-nowrap"
+                >
+                  <Users className="w-3.5 h-3.5" aria-hidden="true" />
+                  Batch Excel PDFs ({activeRecords.length})
+                </button>
+              )}
+            </>
+          )}
           <button
             type="button"
             onClick={handlePrintSelected}
@@ -515,7 +965,11 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             type="button"
             onClick={handleExportPdf}
             disabled={pagesToExport.length === 0 || isExporting}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] disabled:opacity-45 whitespace-nowrap"
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md disabled:opacity-45 whitespace-nowrap ${
+              desktopApi?.isElectron && hasNativeExcel
+                ? "text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] hover:bg-[#DCFCE7]"
+                : "text-white bg-[#106C43] hover:bg-[#0D5A37]"
+            }`}
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             {isExporting ? "Preparing..." : `Export PDF (${pagesToExport.length})`}
@@ -605,6 +1059,287 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                   </button>
                 </div>
               </div>
+              {/* Smart Account-Type Form Packet Selector */}
+              <div className="px-4 py-3 border-b border-[#ECEFF4] bg-[#F8FAFC] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[#0F172A]">
+                    Account Packet Preset
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleAutoDetectPacket}
+                    className="text-[10px] font-semibold text-[#106C43] hover:underline"
+                    title="Auto-detect account type and Current/Saving KFS from extracted PDF fields"
+                  >
+                    Auto-detect
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Account packet type">
+                  {([
+                    ["asaan", "Asaan Account"],
+                    ["business", "Business / Self-Emp"],
+                    ["salaried", "Salaried / Govt"],
+                    ["joint-minor-eos", "Joint Minor (E/S)"],
+                  ] as const).map(([key, label]) => {
+                    const active = usePacketRules && packetType === key;
+                    const ov = packetOverrides[key];
+                    const addCount = ov?.includeSheets?.length || 0;
+                    const remCount = ov?.excludeSheets?.length || 0;
+                    const hasCustom = addCount > 0 || remCount > 0;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => applyPacketSelection(key)}
+                        className={`px-2 py-1.5 text-[10px] font-medium rounded border transition-colors text-left flex items-center gap-1.5 ${
+                          active
+                            ? "bg-[#106C43] text-white border-[#106C43]"
+                            : "bg-white text-[#334155] border-[#D4DAE3] hover:border-[#106C43]/60"
+                        }`}
+                      >
+                        <span
+                          className={`w-3 h-3 rounded-full border shrink-0 flex items-center justify-center ${
+                            active ? "border-white bg-white/15" : "border-[#94A3B8]"
+                          }`}
+                          aria-hidden="true"
+                        >
+                          {active && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                        </span>
+                        <span className="truncate flex-1">{label}</span>
+                        {hasCustom && (
+                          <span
+                            className={`text-[9px] font-semibold shrink-0 ${
+                              active ? "text-[#DCFCE7]" : "text-[#106C43]"
+                            }`}
+                            title={`Custom forms: ${addCount} added, ${remCount} excluded`}
+                          >
+                            {addCount > 0 ? `+${addCount}` : ""}
+                            {remCount > 0 ? `−${remCount}` : ""}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                  <div className="flex items-center gap-1">
+                    <span className="text-[#64748B]">KFS:</span>
+                    {(["auto", "current", "saving"] as const).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => applyPacketSelection(packetType, cat, packetFlags)}
+                        className={`px-1.5 py-0.5 rounded font-medium ${
+                          accountCategory === cat
+                            ? "bg-[#DCFCE7] text-[#14532D]"
+                            : "text-[#475569] hover:bg-white"
+                        }`}
+                      >
+                        {cat === "auto"
+                          ? `Auto (${resolvedPacket?.effectiveCategory === "saving" ? "Sav" : "Cur"})`
+                          : cat === "current"
+                          ? "Current"
+                          : "Saving"}
+                      </button>
+                    ))}
+                  </div>
+                  {packetType === "joint-minor-eos" && (
+                    <div className="flex items-center gap-1">
+                      <span className="text-[#64748B]">Provider:</span>
+                      {([
+                        ["auto", "Auto"],
+                        ["yes", "Business"],
+                        ["no", "Salaried"],
+                      ] as const).map(([val, lbl]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() =>
+                            applyPacketSelection(packetType, accountCategory, {
+                              ...packetFlags,
+                              providerIsBusiness: val,
+                            })
+                          }
+                          className={`px-1.5 py-0.5 rounded font-medium ${
+                            packetFlags.providerIsBusiness === val
+                              ? "bg-[#DCFCE7] text-[#14532D]"
+                              : "text-[#475569] hover:bg-white"
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#334155]">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={packetFlags.signDiffer}
+                      onChange={(e) =>
+                        applyPacketSelection(packetType, accountCategory, {
+                          ...packetFlags,
+                          signDiffer: e.target.checked,
+                        })
+                      }
+                      className="w-3 h-3 accent-[#106C43]"
+                    />
+                    <span>Sign Differ</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={packetFlags.naSignDeclaration}
+                      onChange={(e) =>
+                        applyPacketSelection(packetType, accountCategory, {
+                          ...packetFlags,
+                          naSignDeclaration: e.target.checked,
+                        })
+                      }
+                      className="w-3 h-3 accent-[#106C43]"
+                    />
+                    <span>N/A Sign Decl.</span>
+                  </label>
+                  {usePacketRules && resolvedPacket && (
+                    <div className="ml-auto flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowPacketEditor((v) => !v)}
+                        className="inline-flex items-center gap-0.5 text-[#334155] font-medium hover:text-[#106C43]"
+                        title="Include or exclude specific Excel forms for this account type"
+                      >
+                        <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
+                        {showPacketEditor ? "Done" : "Edit forms"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowPacketChecklist((v) => !v)}
+                        className="inline-flex items-center gap-0.5 text-[#106C43] font-medium hover:underline"
+                      >
+                        {resolvedPacket.checklist.filter((c) => c.found).length}/{resolvedPacket.checklist.length} matched
+                        {showPacketChecklist ? (
+                          <ChevronUp className="w-3 h-3" aria-hidden="true" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {usePacketRules && showPacketEditor && resolvedPacket && (
+                  <div className="pt-2 border-t border-[#E2E6EC] space-y-1.5 text-[10px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#0F172A]">
+                        Include / Exclude for {ACCOUNT_PACKET_LABELS[packetType]}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleSaveCurrentTicksToPacket}
+                          className="text-[#106C43] font-medium hover:underline"
+                          title="Save the checked sheets below as this account type's custom form list"
+                        >
+                          Save current ticks
+                        </button>
+                        {packetOverrides[packetType] && (
+                          <button
+                            type="button"
+                            onClick={handleResetPacketOverride}
+                            className="inline-flex items-center gap-0.5 text-[#92400E] font-medium hover:underline"
+                            title="Remove custom include/exclude overrides for this account type"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" aria-hidden="true" />
+                            Reset type
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-[#64748B] leading-snug">
+                      Saved automatically in portable storage for future packets of this type.
+                    </p>
+                    <div className="max-h-44 overflow-y-auto divide-y divide-[#EEF2F6] bg-white border border-[#E2E6EC] rounded">
+                      {formSheetNames.length === 0 ? (
+                        <div className="px-2.5 py-2 text-[#64748B]">No form sheets found in workbook.</div>
+                      ) : (
+                        formSheetNames.map((sheetName) => {
+                          const isDefault = resolvedPacket.defaultSelectedSheets.has(sheetName);
+                          const isIncluded = resolvedPacket.allSelectedSheets.has(sheetName);
+                          const isCustomAdded = isIncluded && !isDefault;
+                          const isCustomExcluded = !isIncluded && isDefault;
+                          return (
+                            <label
+                              key={sheetName}
+                              className="flex items-center gap-2 px-2 py-1.5 cursor-pointer hover:bg-[#F8FAFC]"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isIncluded}
+                                onChange={(e) => handleToggleSheetInPacket(sheetName, e.target.checked)}
+                                className="w-3 h-3 accent-[#106C43] shrink-0"
+                              />
+                              <span
+                                className={`truncate flex-1 ${
+                                  isCustomExcluded
+                                    ? "line-through text-[#94A3B8]"
+                                    : isIncluded
+                                    ? "text-[#0F172A] font-medium"
+                                    : "text-[#64748B]"
+                                }`}
+                                title={sheetName}
+                              >
+                                {sheetName}
+                              </span>
+                              {isCustomAdded && (
+                                <span className="text-[9px] font-semibold text-[#14532D] bg-[#DCFCE7] px-1 py-0.5 rounded shrink-0">
+                                  + Added
+                                </span>
+                              )}
+                              {isCustomExcluded && (
+                                <span className="text-[9px] font-semibold text-[#92400E] bg-[#FEF3C7] px-1 py-0.5 rounded shrink-0">
+                                  − Excluded
+                                </span>
+                              )}
+                              {isDefault && !isCustomExcluded && (
+                                <span className="text-[9px] text-[#64748B] shrink-0">Default</span>
+                              )}
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {usePacketRules && showPacketChecklist && resolvedPacket && (
+                  <div className="pt-1.5 border-t border-[#E2E6EC] space-y-1 max-h-40 overflow-y-auto text-[10px]">
+                    <p className="text-[#64748B] font-medium">
+                      {ACCOUNT_PACKET_LABELS[packetType]} ·{" "}
+                      {resolvedPacket.effectiveCategory === "saving" ? "Saving" : "Current"}
+                      {packetType === "joint-minor-eos"
+                        ? ` · Provider: ${resolvedPacket.effectiveProviderIsBusiness ? "Business/Self-Emp" : "Salaried/Govt"}`
+                        : ""}
+                    </p>
+                    {resolvedPacket.checklist.map((item) => (
+                      <div key={item.id} className="flex items-center justify-between gap-2">
+                        <span className={item.found ? "text-[#14532D]" : "text-[#92400E]"}>
+                          {item.found ? "✓" : "○"} {item.label}
+                        </span>
+                        <span className="text-[#64748B] truncate max-w-[110px]">
+                          {item.found ? item.matchedSheets.join(", ") : "not in workbook"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="divide-y divide-[#F1F5F9] max-h-[340px] overflow-y-auto">
                 {activeProfile.sheets.map((sheet) => {
                   const checked = selectedSheets.has(sheet.name);
@@ -782,19 +1517,116 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                       );
                     })}
                   </div>
-                  {activeRecords.length > 1 && (
-                    <div className="px-4 py-2.5 border-t border-[#ECEFF4] bg-[#FAFBFD]">
-                      <label className="flex items-start gap-2 text-[11px] text-[#334155] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={combineJointRecords}
-                          onChange={(e) => setCombineJointRecords(e.target.checked)}
-                          className="w-3.5 h-3.5 accent-[#106C43] mt-0.5 shrink-0"
-                        />
-                        <span>
-                          Combine selected joint holders into 1 shared form packet (maps Joint/2nd Applicant labels automatically)
+                  {rawSelectedRecords.length > 1 && (
+                    <div className="px-4 py-3 border-t border-[#ECEFF4] bg-[#FAFBFD] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[#0F172A]">
+                          Joint / Dependent Packet Mode
                         </span>
-                      </label>
+                        {jointPacketMode !== "single" && (
+                          <button
+                            type="button"
+                            onClick={handleSwapJointRoles}
+                            className="inline-flex items-center gap-1 text-[10px] font-medium text-[#106C43] hover:underline"
+                          >
+                            <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
+                            Swap Roles
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#E2E8F0]/60 rounded text-[10px] font-medium">
+                        {([
+                          ["single", "Individual"],
+                          ["joint-dependent", "Joint / Dependent"],
+                          ["joint-minor-eos", "Minor (E/S)"],
+                        ] as const).map(([mode, label]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => {
+                              setJointPacketMode(mode);
+                              if (mode !== "single") setCombineJointRecords(false);
+                            }}
+                            className={`px-1.5 py-1 rounded transition-colors ${
+                              jointPacketMode === mode
+                                ? "bg-white text-[#106C43] shadow-sm"
+                                : "text-[#475569] hover:text-[#0F172A]"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {jointPacketMode !== "single" ? (
+                        <div className="space-y-2 text-[11px]">
+                          <label className="block space-y-1">
+                            <span className="text-[10px] text-[#64748B] block">
+                              Shared Account Title (kept identical on both packets)
+                            </span>
+                            <input
+                              type="text"
+                              dir="auto"
+                              value={sharedAccountTitle}
+                              onChange={(e) => setSharedAccountTitle(e.target.value)}
+                              placeholder="e.g. Ali Raza & Sara Ali"
+                              className="w-full px-2 py-1 text-[11px] bg-white border border-[#CBD5E1] rounded"
+                            />
+                          </label>
+                          <div className="space-y-1">
+                            {activeRecords.map((rec) => {
+                              const isDep = Boolean(rec.incomeStatus?.isDependent);
+                              return (
+                                <div
+                                  key={rec.id}
+                                  className="px-2 py-1.5 bg-white border border-[#E2E6EC] rounded flex items-center justify-between gap-2"
+                                >
+                                  <div className="min-w-0">
+                                    <p dir="auto" className="font-medium text-[#0F172A] truncate">
+                                      {rec.customerName || rec.label}
+                                    </p>
+                                    <p className="text-[10px] text-[#64748B] truncate">
+                                      {isDep
+                                        ? `Funds: ${rec.fundsProviderName || "Provider"}${rec.fundsProviderSource ? ` (${rec.fundsProviderSource})` : ""}`
+                                        : `Income: ${rec.incomeStatus?.reason || "Source"}`}
+                                    </p>
+                                  </div>
+                                  <span
+                                    className={`text-[9px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                                      isDep
+                                        ? "bg-[#FEF3C7] text-[#92400E]"
+                                        : "bg-[#ECFDF3] text-[#14532D]"
+                                    }`}
+                                  >
+                                    {jointPacketMode === "joint-minor-eos"
+                                      ? isDep
+                                        ? "Minor"
+                                        : "Guardian"
+                                      : isDep
+                                      ? "Dependent"
+                                      : "Provider"}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <p className="text-[10px] text-[#64748B]">
+                            Generates {activeRecords.length} separate form packets — Account Title stays shared, Customer Name &amp; personal details change per individual.
+                          </p>
+                        </div>
+                      ) : (
+                        <label className="flex items-start gap-2 text-[11px] text-[#334155] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={combineJointRecords}
+                            onChange={(e) => setCombineJointRecords(e.target.checked)}
+                            className="w-3.5 h-3.5 accent-[#106C43] mt-0.5 shrink-0"
+                          />
+                          <span>
+                            Combine selected joint holders into 1 shared form packet (maps Joint/2nd Applicant labels automatically)
+                          </span>
+                        </label>
+                      )}
                     </div>
                   )}
                 </>
@@ -868,18 +1700,33 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 </label>
               </div>
 
-              <label className="block space-y-1 text-xs">
-                <span className="text-[11px] text-[#64748B] block">
-                  Page range (blank = all, e.g. 1, 3-4)
-                </span>
-                <input
-                  type="text"
-                  value={config.pageRange}
-                  onChange={(e) => setConfig({ ...config, pageRange: e.target.value })}
-                  placeholder="All pages"
-                  className="w-full px-2.5 py-1.5 font-mono text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
-                />
-              </label>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-[#64748B] block">
+                    Page range (e.g. 1, 3-4)
+                  </span>
+                  <input
+                    type="text"
+                    value={config.pageRange}
+                    onChange={(e) => setConfig({ ...config, pageRange: e.target.value })}
+                    placeholder="All pages"
+                    className="w-full px-2.5 py-1.5 font-mono text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                  />
+                </label>
+                <label className="block space-y-1" title="When Excel forms point to a fixed row like =Data!B2, enter 2 to overwrite that exact row in the exported copy">
+                  <span className="text-[11px] text-[#64748B] block">
+                    Target Data row
+                  </span>
+                  <input
+                    type="number"
+                    min={activeProfile ? activeProfile.headerRow + 1 : 2}
+                    value={targetRowInput}
+                    onChange={(e) => setTargetRowInput(e.target.value)}
+                    placeholder="Auto"
+                    className="w-full px-2.5 py-1.5 font-mono text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                  />
+                </label>
+              </div>
 
               <label className="block space-y-1 text-xs">
                 <span className="text-[11px] text-[#64748B] block">
@@ -967,6 +1814,27 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
               </div>
             </div>
 
+            {sanityIssues.length > 0 && (
+              <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-lg px-4 py-2.5 text-xs text-[#92400E] space-y-1">
+                <div className="flex items-center gap-2 font-semibold">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#B45309]" aria-hidden="true" />
+                  <span>
+                    Pre-export check: {sanityIssues.length} {sanityIssues.length === 1 ? "item" : "items"} to review
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[#78350F]">
+                  {sanityIssues.slice(0, 4).map((iss, idx) => (
+                    <span key={`${iss.fieldLabel}-${idx}`}>
+                      <strong>{iss.fieldLabel}:</strong> {iss.message}
+                    </span>
+                  ))}
+                  {sanityIssues.length > 4 && (
+                    <span className="font-medium">+{sanityIssues.length - 4} more</span>
+                  )}
+                </div>
+              </div>
+            )}
+
             {allPages.length === 0 ? (
               <div className="bg-white border border-[#E2E6EC] rounded-lg px-6 py-16 text-center">
                 <FileText className="w-8 h-8 mx-auto text-[#94A3B8]" aria-hidden="true" />
@@ -1016,6 +1884,14 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                         {(() => {
                           const ps = config.useExcelPrintSetup !== false ? page.printSetup : undefined;
                           const effectiveOrientation = ps?.orientation || config.orientation;
+                          const totalW = Math.max(
+                            200,
+                            page.colWidths.reduce((a, b) => a + b, 0)
+                          );
+                          const naturalPaperW = Math.max(
+                            effectiveOrientation === "landscape" ? 900 : 700,
+                            config.fitToWidth ? 0 : totalW + 48
+                          );
                           const padCss = ps?.marginsIn
                             ? `${Math.max(8, Math.round(ps.marginsIn.top * 42))}px ${Math.max(8, Math.round(ps.marginsIn.right * 42))}px ${Math.max(8, Math.round(ps.marginsIn.bottom * 42))}px ${Math.max(8, Math.round(ps.marginsIn.left * 42))}px`
                             : config.margins === "narrow"
@@ -1027,8 +1903,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                         <div
                           className="mx-auto bg-white shadow-sm border border-[#CBD5E1] transition-all"
                           style={{
-                            width: effectiveOrientation === "landscape" ? `${Math.round(860 * (zoom / 100))}px` : `${Math.round(640 * (zoom / 100))}px`,
-                            maxWidth: zoom <= 100 ? "100%" : undefined,
+                            width: `${Math.round(naturalPaperW * (zoom / 100))}px`,
+                            minWidth: config.fitToWidth ? undefined : `${Math.round((totalW + 48) * (zoom / 100))}px`,
                             padding: padCss,
                           }}
                         >
@@ -1063,27 +1939,22 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                             })}
 
                             <table
-                              className={`w-full border-collapse text-[10px] leading-snug ${
-                                config.fitToWidth ? "table-fixed" : "table-auto"
-                              }`}
+                              className="border-collapse text-[10px] leading-snug table-fixed"
+                              style={{
+                                width: config.fitToWidth ? "100%" : `${totalW}px`,
+                              }}
                             >
                               <colgroup>
-                                {(() => {
-                                  const totalW = Math.max(
-                                    1,
-                                    page.colWidths.reduce((a, b) => a + b, 0)
-                                  );
-                                  return page.colWidths.map((w, idx) => (
-                                    <col
-                                      key={`${page.id}-col-${idx}`}
-                                      style={{
-                                        width: config.fitToWidth
-                                          ? `${((w / totalW) * 100).toFixed(2)}%`
-                                          : `${w}px`,
-                                      }}
-                                    />
-                                  ));
-                                })()}
+                                {page.colWidths.map((w, idx) => (
+                                  <col
+                                    key={`${page.id}-col-${idx}`}
+                                    style={{
+                                      width: config.fitToWidth
+                                        ? `${((w / totalW) * 100).toFixed(2)}%`
+                                        : `${w}px`,
+                                    }}
+                                  />
+                                ))}
                               </colgroup>
                               <tbody>
                                 {page.rows.map((row, rIdx) => {
@@ -1119,9 +1990,9 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                                             colSpan={cell.colSpan}
                                             rowSpan={cell.rowSpan}
                                             dir={cell.isRtl ? "rtl" : "ltr"}
-                                            className={`px-1.5 py-1 align-middle break-words ${
+                                            className={`px-1 py-0.5 align-middle ${
                                               cell.isTitleRow
-                                                ? "bg-[#ECFDF3] text-[#14532D] font-bold text-[11px] py-2"
+                                                ? "bg-[#ECFDF3] text-[#14532D] font-bold text-[11px] py-1.5"
                                                 : cell.isHeader
                                                 ? "bg-[#F1F5F9] text-[#0F172A] font-bold"
                                                 : cell.isLabel
@@ -1137,9 +2008,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                                               fontWeight: st?.bold || cell.isBold ? 700 : undefined,
                                               fontStyle: st?.italic ? "italic" : undefined,
                                               fontSize: st?.fontSize
-                                                ? `${Math.max(8, Math.min(18, st.fontSize))}pt`
+                                                ? `${Math.max(7.5, Math.min(18, st.fontSize))}pt`
                                                 : undefined,
                                               verticalAlign: st?.verticalAlign || undefined,
+                                              whiteSpace: st?.wrapText === false ? "nowrap" : "pre-wrap",
+                                              wordBreak: "normal",
+                                              overflowWrap: "break-word",
                                               borderTop: hasCustomBorders
                                                 ? borderEdgeToCss(st?.borderTop, fallbackBorder)
                                                 : fallbackBorder,

@@ -36,6 +36,8 @@ import type {
   MasterRow,
   MatchSource,
   ParsedPdfDocument,
+  SavedBoxLayoutProfile,
+  SavedBoxLayoutRect,
   SheetTemplate,
 } from "../types";
 import { findMatchingMasterRow } from "../utils/extractor";
@@ -115,6 +117,12 @@ interface ExtractViewProps {
   onUndoLastLearn?: () => void;
   canUndoLearn?: boolean;
   excelSyncedColCount?: number;
+  excelMappedKeys?: Set<string>;
+  autoSelectExcelOnly?: boolean;
+  onToggleAutoSelectExcelOnly?: (val: boolean) => void;
+  boxLayoutProfiles?: SavedBoxLayoutProfile[];
+  onSaveBoxLayoutRect?: (rect: SavedBoxLayoutRect) => void;
+  onDeleteBoxLayoutProfile?: (id: string) => void;
   batchPosition?: { index: number; total: number };
   onStepBatch?: (delta: -1 | 1) => void;
 }
@@ -209,6 +217,12 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   onUndoLastLearn,
   canUndoLearn,
   excelSyncedColCount,
+  excelMappedKeys,
+  autoSelectExcelOnly = true,
+  onToggleAutoSelectExcelOnly,
+  boxLayoutProfiles = [],
+  onSaveBoxLayoutRect,
+  onDeleteBoxLayoutProfile,
   batchPosition,
   onStepBatch,
 }) => {
@@ -247,6 +261,19 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   const [taughtKeys, setTaughtKeys] = useState<Set<string>>(new Set());
   const [showCompare, setShowCompare] = useState(false);
   const [showAiDrawer, setShowAiDrawer] = useState(false);
+  const pageWrapRef = useRef<HTMLDivElement>(null);
+  const [boxSelectMode, setBoxSelectMode] = useState(false);
+  const [dragBoxStart, setDragBoxStart] = useState<{ x: number; y: number } | null>(null);
+  const [dragBoxCurr, setDragBoxCurr] = useState<{ x: number; y: number } | null>(null);
+  const [capturedBox, setCapturedBox] = useState<{
+    text: string;
+    page: number;
+    normX: number;
+    normY: number;
+    normW: number;
+    normH: number;
+    targetKey: string;
+  } | null>(null);
 
   useEffect(() => {
     setPageNumber(1);
@@ -261,6 +288,10 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     setTaughtKeys(new Set());
     setShowCompare(false);
     setHighlightField(null);
+    setBoxSelectMode(false);
+    setDragBoxStart(null);
+    setDragBoxCurr(null);
+    setCapturedBox(null);
     if (currentPdf) {
       setLeftTab(currentPdf.ocrUsed || currentPdf.pairs.length === 0 ? "preview" : "pairs");
     }
@@ -453,6 +484,162 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     setGuidedTeachStep("idle");
   };
 
+  const extractTextInNormalizedRect = (
+    page: number,
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number
+  ): string => {
+    if (!currentPdf) return "";
+    const dim = currentPdf.pageDimensions?.[page] || { width: 612, height: 792 };
+    const safeW = dim.width || 612;
+    const safeH = dim.height || 792;
+
+    const hits: { x: number; y: number; text: string }[] = [];
+    for (const line of currentPdf.lines) {
+      if (line.page !== page) continue;
+      if (line.tokens && line.tokens.length > 0) {
+        for (const tok of line.tokens) {
+          const cx = (tok.x + Math.max(2, tok.width) * 0.5) / safeW;
+          const cy = 1 - (tok.y + Math.max(2, tok.height || 8) * 0.5) / safeH;
+          if (cx >= minX && cx <= maxX && cy >= minY && cy <= maxY) {
+            hits.push({ x: cx, y: cy, text: tok.text.trim() });
+          }
+        }
+      } else {
+        const cx = line.x / safeW;
+        const cy = 1 - line.y / safeH;
+        if (cx >= minX && cx <= maxX && cy >= minY && cy <= maxY) {
+          hits.push({ x: cx, y: cy, text: line.text.trim() });
+        }
+      }
+    }
+
+    if (hits.length === 0) {
+      // Fallback: match overlapping detected pairs
+      const pairHits = currentPdf.pairs.filter(
+        (p) =>
+          p.page === page &&
+          p.normX >= minX - 0.04 &&
+          p.normX <= maxX + 0.04 &&
+          p.normY >= minY - 0.04 &&
+          p.normY <= maxY + 0.04
+      );
+      return pairHits
+        .map((p) => (p.value || p.label).trim())
+        .filter(Boolean)
+        .join(" ")
+        .trim();
+    }
+
+    // Sort top-to-bottom (row tolerance 0.015), then left-to-right
+    hits.sort((a, b) => {
+      if (Math.abs(a.y - b.y) > 0.015) return a.y - b.y;
+      return a.x - b.x;
+    });
+    return hits
+      .map((h) => h.text)
+      .filter(Boolean)
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+  };
+
+  const getPointerNormCoords = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = pageWrapRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+    };
+  };
+
+  const handleBoxPointerDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!boxSelectMode || e.button !== 0 || isRenderingPage) return;
+    const pt = getPointerNormCoords(e);
+    if (!pt) return;
+    e.preventDefault();
+    setDragBoxStart(pt);
+    setDragBoxCurr(pt);
+    setCapturedBox(null);
+  };
+
+  const handleBoxPointerMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!dragBoxStart) return;
+    const pt = getPointerNormCoords(e);
+    if (pt) setDragBoxCurr(pt);
+  };
+
+  const handleBoxPointerUp = () => {
+    if (!dragBoxStart || !dragBoxCurr) return;
+    const minX = Math.min(dragBoxStart.x, dragBoxCurr.x);
+    const maxX = Math.max(dragBoxStart.x, dragBoxCurr.x);
+    const minY = Math.min(dragBoxStart.y, dragBoxCurr.y);
+    const maxY = Math.max(dragBoxStart.y, dragBoxCurr.y);
+    setDragBoxStart(null);
+    setDragBoxCurr(null);
+
+    if (maxX - minX < 0.015 || maxY - minY < 0.01) return;
+
+    const extracted = extractTextInNormalizedRect(pageNumber, minX, minY, maxX, maxY);
+    const defaultTarget =
+      pickingFieldKey ||
+      draftTeach?.targetFieldKey ||
+      currentExtraction?.fields.find((f) => !f.value.trim())?.key ||
+      activeTemplate.fields[0]?.key ||
+      "";
+    setCapturedBox({
+      text: extracted,
+      page: pageNumber,
+      normX: Math.round(minX * 1000) / 1000,
+      normY: Math.round(minY * 1000) / 1000,
+      normW: Math.round((maxX - minX) * 1000) / 1000,
+      normH: Math.round((maxY - minY) * 1000) / 1000,
+      targetKey: defaultTarget,
+    });
+  };
+
+  const handleApplyCapturedBox = (alsoRemember: boolean) => {
+    if (!capturedBox || !capturedBox.targetKey) return;
+    const targetField = currentExtraction?.fields.find((f) => f.key === capturedBox.targetKey);
+    onUpdateFieldValue(capturedBox.targetKey, capturedBox.text, {
+      page: capturedBox.page,
+      normX: capturedBox.normX,
+      normY: capturedBox.normY,
+      normW: capturedBox.normW,
+      normH: capturedBox.normH,
+      matchedLine: capturedBox.text || "(custom box)",
+    });
+    if (alsoRemember && targetField) {
+      onTeachField({
+        ...targetField,
+        value: capturedBox.text,
+        sourceLabel: targetField.label,
+        page: capturedBox.page,
+        normX: capturedBox.normX,
+        normY: capturedBox.normY,
+        normW: capturedBox.normW,
+        normH: capturedBox.normH,
+      });
+      onSaveBoxLayoutRect?.({
+        fieldKey: targetField.key,
+        fieldLabel: targetField.label,
+        page: capturedBox.page,
+        normX: capturedBox.normX,
+        normY: capturedBox.normY,
+        normW: capturedBox.normW,
+        normH: capturedBox.normH,
+      });
+      setTaughtKeys((prev) => new Set(prev).add(targetField.key));
+    }
+    setPickingFieldKey(null);
+    setCapturedBox(null);
+    setBoxSelectMode(false);
+  };
+
   const handleToggleSelectField = (key: string) => {
     const next = new Set(selectedFieldKeys);
     if (next.has(key)) next.delete(key);
@@ -496,7 +683,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     "debit_card",
   ]);
 
-  const handleQuickSelect = (mode: "all" | "core" | "identity" | "account" | "filled" | "none") => {
+  const handleQuickSelect = (mode: "all" | "excel" | "core" | "identity" | "account" | "filled" | "none") => {
     if (!currentExtraction) return;
     if (mode === "none") {
       onChangeSelectedFieldKeys(new Set());
@@ -504,6 +691,16 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     }
     if (mode === "all") {
       onChangeSelectedFieldKeys(new Set(currentExtraction.fields.map((f) => f.key)));
+      return;
+    }
+    if (mode === "excel" && excelMappedKeys && excelMappedKeys.size > 0) {
+      onChangeSelectedFieldKeys(
+        new Set(
+          currentExtraction.fields
+            .filter((f) => f.value.trim() !== "" && excelMappedKeys.has(f.key))
+            .map((f) => f.key)
+        )
+      );
       return;
     }
     if (mode === "filled") {
@@ -726,7 +923,9 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               >
                 {templates.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.name} ({t.fields.length} cols)
+                    {t.id === activeTemplate.id && activeWorkbookName
+                      ? `${activeWorkbookName} · ${t.fields.length} cols`
+                      : `${t.name} (${t.fields.length} cols)`}
                   </option>
                 ))}
               </select>
@@ -1031,6 +1230,24 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        setBoxSelectMode((prev) => !prev);
+                        setDragBoxStart(null);
+                        setDragBoxCurr(null);
+                        setCapturedBox(null);
+                      }}
+                      title="Draw a custom rectangle anywhere on the PDF page to capture missing text"
+                      className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                        boxSelectMode
+                          ? "bg-[#106C43] text-white border-[#106C43]"
+                          : "bg-white text-[#334155] border-[#D4DAE3] hover:bg-[#F8FAFC]"
+                      }`}
+                    >
+                      <Crosshair className="w-3 h-3" aria-hidden="true" />
+                      {boxSelectMode ? "Drawing box..." : "Select box"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         if (pdfZoom === "fit") setPdfZoom(100);
                         else if (pdfZoom === 150) setPdfZoom(125);
                         else if (pdfZoom === 125) setPdfZoom(100);
@@ -1059,6 +1276,101 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   </div>
                 </div>
 
+                {boxSelectMode && !capturedBox && (
+                  <div className="px-4 py-1.5 bg-[#ECFDF3] border-b border-[#BBF7D0] text-[11px] text-[#14532D] flex items-center justify-between gap-2">
+                    <span>Click and drag a box anywhere on this PDF page to capture missing text.</span>
+                    <button
+                      type="button"
+                      onClick={() => setBoxSelectMode(false)}
+                      className="font-semibold hover:underline shrink-0"
+                    >
+                      Done
+                    </button>
+                  </div>
+                )}
+
+                {boxLayoutProfiles.length > 0 && currentPdf && (
+                  <div className="px-4 py-1.5 bg-[#F8FAFC] border-b border-[#ECEFF4] flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-[#475569]">
+                    <span className="font-medium text-[#0F172A]">Saved box profiles:</span>
+                    {boxLayoutProfiles
+                      .filter((p) => p.pageCount === currentPdf.pageCount)
+                      .slice(0, 3)
+                      .map((p) => (
+                        <span
+                          key={p.id}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-white border border-[#E2E6EC] rounded"
+                        >
+                          <span>
+                            {p.name} ({p.boxes.length})
+                          </span>
+                          {onDeleteBoxLayoutProfile && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteBoxLayoutProfile(p.id)}
+                              title={`Remove box profile "${p.name}"`}
+                              className="text-[#94A3B8] hover:text-[#DC2626]"
+                            >
+                              <X className="w-2.5 h-2.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                  </div>
+                )}
+
+                {capturedBox && (
+                  <div className="px-4 py-2.5 bg-[#F2FBF6] border-b border-[#BBF7D0] space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[#14532D] shrink-0">Captured:</span>
+                      <input
+                        type="text"
+                        dir="auto"
+                        value={capturedBox.text}
+                        onChange={(e) => setCapturedBox({ ...capturedBox, text: e.target.value })}
+                        placeholder="No text found — type value manually"
+                        className="flex-1 min-w-[140px] px-2 py-1 text-xs font-mono bg-white border border-[#CBD5E1] rounded"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <select
+                        value={capturedBox.targetKey}
+                        onChange={(e) => setCapturedBox({ ...capturedBox, targetKey: e.target.value })}
+                        aria-label="Assign captured box to field"
+                        className="flex-1 min-w-[140px] px-2 py-1 text-xs bg-white border border-[#CBD5E1] rounded"
+                      >
+                        {activeTemplate.fields.map((f) => (
+                          <option key={f.key} value={f.key}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setCapturedBox(null)}
+                          className="px-2 py-1 text-[11px] text-[#475569] hover:text-[#0F172A]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleApplyCapturedBox(false)}
+                          className="px-2.5 py-1 text-[11px] font-medium bg-white border border-[#D4DAE3] text-[#0F172A] rounded hover:bg-[#F8FAFC]"
+                        >
+                          Apply
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleApplyCapturedBox(true)}
+                          className="px-2.5 py-1 text-[11px] font-medium bg-[#106C43] text-white rounded hover:bg-[#0D5A37]"
+                        >
+                          Apply &amp; Learn
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div
                   ref={previewScrollRef}
                   className="flex-1 overflow-auto bg-[#F1F5F9] p-4 flex items-start justify-center min-h-[460px] max-h-[650px]"
@@ -1066,13 +1378,46 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   {renderError ? (
                     <div className="p-6 text-xs text-[#64748B] text-center">{renderError}</div>
                   ) : (
-                    <div className="relative inline-block">
+                    <div
+                      ref={pageWrapRef}
+                      onMouseDown={handleBoxPointerDown}
+                      onMouseMove={handleBoxPointerMove}
+                      onMouseUp={handleBoxPointerUp}
+                      onMouseLeave={() => {
+                        if (dragBoxStart) handleBoxPointerUp();
+                      }}
+                      className={`relative inline-block select-none ${
+                        boxSelectMode ? "cursor-crosshair" : ""
+                      }`}
+                    >
                       <canvas
                         ref={canvasRef}
                         className={`bg-white shadow-sm border border-[#E2E6EC] h-auto block transition-opacity duration-150 ${
                           pdfZoom === "fit" ? "max-w-full" : ""
                         } ${isRenderingPage ? "opacity-45" : "opacity-100"}`}
                       />
+                      {boxSelectMode && dragBoxStart && dragBoxCurr && (
+                        <div
+                          className="pointer-events-none absolute border-2 border-dashed border-[#106C43] bg-[#106C43]/15 z-20"
+                          style={{
+                            left: `${Math.min(dragBoxStart.x, dragBoxCurr.x) * 100}%`,
+                            top: `${Math.min(dragBoxStart.y, dragBoxCurr.y) * 100}%`,
+                            width: `${Math.abs(dragBoxCurr.x - dragBoxStart.x) * 100}%`,
+                            height: `${Math.abs(dragBoxCurr.y - dragBoxStart.y) * 100}%`,
+                          }}
+                        />
+                      )}
+                      {capturedBox && capturedBox.page === pageNumber && (
+                        <div
+                          className="pointer-events-none absolute border-2 border-[#106C43] bg-[#106C43]/20 z-20"
+                          style={{
+                            left: `${capturedBox.normX * 100}%`,
+                            top: `${capturedBox.normY * 100}%`,
+                            width: `${capturedBox.normW * 100}%`,
+                            height: `${capturedBox.normH * 100}%`,
+                          }}
+                        />
+                      )}
                       {isRenderingPage && (
                         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                           <span className="px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white/95 border border-[#E2E6EC] rounded-md shadow-sm tabular-nums">
@@ -1083,6 +1428,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
 
                       {/* Detected field bounding-box overlays on the current page */}
                       {!isRenderingPage &&
+                        !boxSelectMode &&
                         currentPdf.pairs
                           .filter(
                             (p) =>
@@ -1419,6 +1765,19 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               {/* Easy quick-select links & instant formatting helpers for Excel filling */}
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#64748B]">
                 <span>Select:</span>
+                {excelMappedKeys && excelMappedKeys.size > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickSelect("excel")}
+                      title="Select only fields required by the active Excel Data sheet that have a value in this PDF"
+                      className="text-[#106C43] font-semibold hover:underline"
+                    >
+                      Excel matched
+                    </button>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => handleQuickSelect("core")}
@@ -1466,6 +1825,23 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 >
                   None
                 </button>
+                {onToggleAutoSelectExcelOnly && excelMappedKeys && excelMappedKeys.size > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <label
+                      className="inline-flex items-center gap-1 text-[#0F172A] cursor-pointer select-none"
+                      title="Automatically check only fields matching your active Excel Data sheet columns found in the PDF. Other extracted fields stay unchecked."
+                    >
+                      <input
+                        type="checkbox"
+                        checked={autoSelectExcelOnly}
+                        onChange={(e) => onToggleAutoSelectExcelOnly(e.target.checked)}
+                        className="w-3 h-3 accent-[#106C43]"
+                      />
+                      <span>Auto-select Excel matches only</span>
+                    </label>
+                  </>
+                )}
                 <span aria-hidden="true">·</span>
                 <button
                   type="button"

@@ -141,7 +141,7 @@ function detectHeaderRow(ws: XLSX.WorkSheet): { headerRow: number; rowCount: num
     const seen = new Set<string>();
     let nonEmptyBelow = 0;
 
-    for (let c = range.s.c; c <= Math.min(range.e.c, 80); c++) {
+    for (let c = range.s.c; c <= Math.min(range.e.c, 160); c++) {
       const addr = XLSX.utils.encode_cell({ r, c });
       const cell = ws[addr];
       const txt = cell?.v !== undefined && cell?.v !== null ? String(cell.v).trim() : "";
@@ -183,6 +183,87 @@ function formulaReferencesSheet(formula: string, targetSheetName: string): boole
   return re.test(formula);
 }
 
+function colLettersToIndex(letters: string): number {
+  let idx = 0;
+  for (let i = 0; i < letters.length; i++) {
+    idx = idx * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return idx - 1;
+}
+
+/**
+ * Extracts all Master Sheet column indices referenced by a formula (direct ref, INDEX, or VLOOKUP).
+ */
+function extractMasterColRefsFromFormula(formula: string, masterSheetName: string): number[] {
+  if (!formula || !masterSheetName) return [];
+  const escaped = escapeRegExp(masterSheetName);
+  const cols = new Set<number>();
+
+  // Direct cell references like Data!D2, 'Master Data'!$AA$3
+  const cellRefRe = new RegExp(`(?:'${escaped}'|${escaped})!\\$?([A-Z]+)\\$?\\d+`, "gi");
+  let m: RegExpExecArray | null;
+  while ((m = cellRefRe.exec(formula)) !== null) {
+    cols.add(colLettersToIndex(m[1].toUpperCase()));
+  }
+
+  // INDEX(Data!D:D, ...) or INDEX(Data!$D$2:$D$100, ...)
+  const indexColRe = new RegExp(
+    `INDEX\\s*\\(\\s*(?:'${escaped}'|${escaped})!\\$?([A-Z]+)(?:\\$\\d+)?\\s*:\\s*\\$?[A-Z]+(?:\\$\\d+)?`,
+    "gi"
+  );
+  while ((m = indexColRe.exec(formula)) !== null) {
+    cols.add(colLettersToIndex(m[1].toUpperCase()));
+  }
+
+  // VLOOKUP(..., Data!A:Z, colNum, ...)
+  const vlookupRe = new RegExp(
+    `VLOOKUP\\s*\\([^,]+,\\s*(?:'${escaped}'|${escaped})!\\$?([A-Z]+)(?:\\$\\d+)?:\\$?[A-Z]+(?:\\$\\d+)?\\s*,\\s*(\\d+)`,
+    "gi"
+  );
+  while ((m = vlookupRe.exec(formula)) !== null) {
+    const startIdx = colLettersToIndex(m[1].toUpperCase());
+    const offset = parseInt(m[2], 10) - 1;
+    if (Number.isFinite(offset) && offset >= 0) cols.add(startIdx + offset);
+  }
+
+  return Array.from(cols);
+}
+
+/**
+ * Finds the nearest concise human label to the left (or directly above) a formula cell on a Form sheet.
+ */
+function findNearbyFormLabel(ws: XLSX.WorkSheet, row: number, col: number): string {
+  const merges = ws["!merges"] ?? [];
+  const getCellText = (r: number, c: number): string => {
+    if (r < 0 || c < 0) return "";
+    let rr = r;
+    let cc = c;
+    for (const mg of merges) {
+      if (r >= mg.s.r && r <= mg.e.r && c >= mg.s.c && c <= mg.e.c) {
+        rr = mg.s.r;
+        cc = mg.s.c;
+        break;
+      }
+    }
+    const cell = ws[XLSX.utils.encode_cell({ r: rr, c: cc })] as XLSX.CellObject | undefined;
+    if (!cell || cell.f) return "";
+    const raw = cell.w !== undefined ? String(cell.w) : cell.v !== undefined ? String(cell.v) : "";
+    return raw.replace(/[:\s]+$/g, "").replace(/\s+/g, " ").trim();
+  };
+
+  for (let back = 1; back <= 4; back++) {
+    const t = getCellText(row, col - back);
+    if (t && t.length >= 2 && t.length <= 52 && !/^[\d.,/\-+\s]+$/.test(t)) {
+      return t;
+    }
+  }
+  const above = getCellText(row - 1, col);
+  if (above && above.length >= 2 && above.length <= 52 && !/^[\d.,/\-+\s]+$/.test(above)) {
+    return above;
+  }
+  return "";
+}
+
 function extractMasterColumns(
   ws: XLSX.WorkSheet,
   headerRow: number,
@@ -195,7 +276,7 @@ function extractMasterColumns(
   const hIdx = headerRow - 1;
   const cols: WorkbookColumnInfo[] = [];
 
-  for (let c = range.s.c; c <= Math.min(range.e.c, 90); c++) {
+  for (let c = range.s.c; c <= Math.min(range.e.c, 160); c++) {
     const hAddr = XLSX.utils.encode_cell({ r: hIdx, c });
     const hCell = ws[hAddr];
     const header = hCell?.v !== undefined && hCell?.v !== null ? String(hCell.v).trim() : "";
@@ -245,8 +326,8 @@ function extractFormSlots(
   if (!ref) return [];
   const range = XLSX.utils.decode_range(ref);
   const merges = ws["!merges"] ?? [];
-  const maxR = Math.min(range.e.r, 120);
-  const maxC = Math.min(range.e.c, 26);
+  const maxR = Math.min(range.e.r, 220);
+  const maxC = Math.min(range.e.c, 60);
 
   const findMergeEndCol = (r: number, c: number): number => {
     for (const m of merges) {
@@ -309,7 +390,7 @@ function extractFormSlots(
     }
   }
 
-  return slots.slice(0, 60);
+  return slots.slice(0, 120);
 }
 
 function chooseDefaultMatchColumn(columns: WorkbookColumnInfo[]): string {
@@ -508,7 +589,70 @@ export async function analyzeExcelWorkbook(
     });
   }
 
+  // Trace formula links on every Form sheet back to Master Data sheet column headers
+  const tracedLabelsByMasterCol = new Map<number, Set<string>>();
+  for (const sp of sheetPaths) {
+    if (sp.name === bestMasterName) continue;
+    const ws = wb.Sheets[sp.name];
+    if (!ws) continue;
+    const fMap = formulasBySheet.get(sp.name);
+    const processFormulaCell = (addr: string, formula: string) => {
+      const refCols = extractMasterColRefsFromFormula(formula, bestMasterName);
+      if (refCols.length === 0) return;
+      try {
+        const decoded = XLSX.utils.decode_cell(addr);
+        const nearbyLabel = findNearbyFormLabel(ws, decoded.r, decoded.c);
+        if (!nearbyLabel) return;
+        for (const colIdx of refCols) {
+          let set = tracedLabelsByMasterCol.get(colIdx);
+          if (!set) {
+            set = new Set<string>();
+            tracedLabelsByMasterCol.set(colIdx, set);
+          }
+          set.add(nearbyLabel);
+        }
+      } catch {
+        // Ignore malformed cell address
+      }
+    };
+    if (fMap) {
+      for (const [addr, formula] of fMap.entries()) {
+        processFormulaCell(addr, formula);
+      }
+    }
+    for (const key of Object.keys(ws)) {
+      if (key.startsWith("!")) continue;
+      const cell = ws[key] as XLSX.CellObject | undefined;
+      if (cell?.f) processFormulaCell(key, String(cell.f));
+    }
+  }
+
   const masterSheet = sheets.find((s) => s.name === bestMasterName) || sheets[0];
+  if (masterSheet && tracedLabelsByMasterCol.size > 0) {
+    masterSheet.columns = masterSheet.columns.map((col) => {
+      const traced = tracedLabelsByMasterCol.get(col.index);
+      if (!traced || traced.size === 0) return col;
+      const labels = Array.from(traced).slice(0, 8);
+      // If column header was cryptic (unmapped), re-match using traced form labels!
+      let mappedFieldKey = col.mappedFieldKey;
+      let confidence = col.confidence;
+      if (!mappedFieldKey && !col.isFormulaColumn) {
+        for (const lbl of labels) {
+          const hit = suggestFieldKeyForLabel(lbl, template, customSynonyms);
+          if (hit.fieldKey && hit.confidence > confidence) {
+            mappedFieldKey = hit.fieldKey;
+            confidence = hit.confidence;
+          }
+        }
+      }
+      return {
+        ...col,
+        mappedFieldKey,
+        confidence,
+        tracedFormLabels: labels,
+      };
+    });
+  }
   const now = new Date().toISOString();
 
   onProgress?.({ percent: 100, detail: `Workbook "${fileName}" ready` });

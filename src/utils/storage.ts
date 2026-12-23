@@ -26,13 +26,24 @@ export function loadTemplates(): SheetTemplate[] {
             }
           : t
       );
+      const seenIds = new Set<string>();
+      const seenNames = new Set<string>();
+      const deduped: SheetTemplate[] = [];
+      for (const t of merged) {
+        const idKey = String(t.id || "");
+        const nameKey = `${String(t.name || "").trim().toLowerCase()}::${Array.isArray(t.fields) ? t.fields.length : 0}`;
+        if (!idKey || seenIds.has(idKey) || seenNames.has(nameKey)) continue;
+        seenIds.add(idKey);
+        seenNames.add(nameKey);
+        deduped.push(t);
+      }
       for (const builtInId of ["tpl-bilingual", "tpl-bank-aof"]) {
-        if (!merged.some((t: SheetTemplate) => t.id === builtInId)) {
+        if (!deduped.some((t: SheetTemplate) => t.id === builtInId)) {
           const tpl = DEFAULT_TEMPLATES.find((t) => t.id === builtInId);
-          if (tpl) merged.unshift(tpl);
+          if (tpl) deduped.unshift(tpl);
         }
       }
-      return merged;
+      return deduped;
     }
     return DEFAULT_TEMPLATES;
   } catch {

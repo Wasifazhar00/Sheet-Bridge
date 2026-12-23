@@ -30,11 +30,30 @@ import type {
   ParsedPdfDocument,
   ProgressState,
   RawTextLogEntry,
+  SavedBoxLayoutProfile,
+  SavedBoxLayoutRect,
   SheetTemplate,
   WorkbookProfile,
 } from "./types";
 import { appendActivity, loadActivityLog, saveActivityLog } from "./utils/activityLog";
-import { buildExcelAwareTemplate } from "./utils/excelRequirementSync";
+import {
+  loadPacketOverrides,
+  savePacketOverrides,
+  type PacketOverridesByType,
+} from "./utils/accountPacketRules";
+import {
+  applyBoxLayoutToExtraction,
+  deleteBoxLayoutProfile,
+  findMatchingBoxLayout,
+  loadBoxLayoutProfiles,
+  saveBoxLayoutProfiles,
+  upsertBoxRectIntoProfile,
+} from "./utils/boxLayoutProfiles";
+import {
+  buildExcelAwareTemplate,
+  computeAutoSelectedFieldKeys,
+  getActiveExcelMappedKeys,
+} from "./utils/excelRequirementSync";
 import {
   enrichPreviewSuggestions,
   offlineAuditRecord,
@@ -172,6 +191,20 @@ export default function App() {
   } | null>(null);
   const [autoDetectTemplate, setAutoDetectTemplate] = useState(true);
   const [autoAppendRows, setAutoAppendRows] = useState<boolean>(() => loadAutoAppend());
+  const [autoSelectExcelOnly, setAutoSelectExcelOnly] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("sheetbridge_auto_select_excel_only_v1");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+  const [boxLayoutProfiles, setBoxLayoutProfiles] = useState<SavedBoxLayoutProfile[]>(() =>
+    loadBoxLayoutProfiles()
+  );
+  const [packetOverrides, setPacketOverrides] = useState<PacketOverridesByType>(() =>
+    loadPacketOverrides()
+  );
 
   const [currentPdf, setCurrentPdf] = useState<ParsedPdfDocument | null>(null);
   const [currentExtraction, setCurrentExtraction] = useState<ExtractionResult | null>(null);
@@ -244,6 +277,15 @@ export default function App() {
   useEffect(() => saveAiMiniToolsConfig(aiConfig), [aiConfig]);
   useEffect(() => saveActiveTemplateId(activeTemplateId), [activeTemplateId]);
   useEffect(() => saveAutoAppend(autoAppendRows), [autoAppendRows]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("sheetbridge_auto_select_excel_only_v1", String(autoSelectExcelOnly));
+    } catch {
+      // Ignore storage error
+    }
+  }, [autoSelectExcelOnly]);
+  useEffect(() => saveBoxLayoutProfiles(boxLayoutProfiles), [boxLayoutProfiles]);
+  useEffect(() => savePacketOverrides(packetOverrides), [packetOverrides]);
   useEffect(() => saveWorkbookProfiles(workbookProfiles), [workbookProfiles]);
   useEffect(() => saveActiveWorkbookId(activeWorkbookId), [activeWorkbookId]);
   useEffect(() => saveActivityLog(activityLog), [activityLog]);
@@ -272,6 +314,11 @@ export default function App() {
           setActiveTemplateId(data.activeTemplateId);
         }
         if (typeof data.autoAppendRows === "boolean") setAutoAppendRows(data.autoAppendRows);
+        if (typeof data.autoSelectExcelOnly === "boolean") setAutoSelectExcelOnly(data.autoSelectExcelOnly);
+        if (Array.isArray(data.boxLayoutProfiles)) setBoxLayoutProfiles(data.boxLayoutProfiles);
+        if (data.packetOverrides && typeof data.packetOverrides === "object") {
+          setPacketOverrides(data.packetOverrides);
+        }
         if (Array.isArray(data.workbookProfiles)) setWorkbookProfiles(data.workbookProfiles);
         if (typeof data.activeWorkbookId === "string" || data.activeWorkbookId === null) {
           setActiveWorkbookId(data.activeWorkbookId);
@@ -301,6 +348,9 @@ export default function App() {
           aiConfig,
           activeTemplateId,
           autoAppendRows,
+          autoSelectExcelOnly,
+          boxLayoutProfiles,
+          packetOverrides,
           workbookProfiles,
           activeWorkbookId,
           activityLog,
@@ -321,6 +371,9 @@ export default function App() {
     aiConfig,
     activeTemplateId,
     autoAppendRows,
+    autoSelectExcelOnly,
+    boxLayoutProfiles,
+    packetOverrides,
     workbookProfiles,
     activeWorkbookId,
     activityLog,
@@ -385,11 +438,11 @@ export default function App() {
         );
         setCurrentExtraction(nextExt);
         setSelectedFieldKeys(
-          new Set(nextExt.fields.filter((f) => f.value.trim() !== "").map((f) => f.key))
+          computeAutoSelectedFieldKeys(nextExt.fields, effectiveWorkbook, autoSelectExcelOnly)
         );
       }
     },
-    [templates, currentPdf, learnedRules, activeWorkbook, customSynonyms, aiConfig]
+    [templates, currentPdf, learnedRules, activeWorkbook, effectiveWorkbook, autoSelectExcelOnly, customSynonyms, aiConfig]
   );
 
   const processPdfFiles = useCallback(
@@ -471,8 +524,17 @@ export default function App() {
           const hasReadableContent =
             parsed.hasTextLayer || (Boolean(parsed.ocrUsed) && parsed.lines.length > 0);
 
+          const matchingBoxProfile = findMatchingBoxLayout(parsed, boxLayoutProfiles);
+          let boxAppliedCount = 0;
+
           for (const holder of detectedHolders) {
-            const result = holder.extraction;
+            let result = holder.extraction;
+            if (matchingBoxProfile) {
+              const applied = applyBoxLayoutToExtraction(parsed, result, matchingBoxProfile);
+              result = applied.extraction;
+              holder.extraction = result;
+              boxAppliedCount += applied.filledCount;
+            }
             const issues = validateExtractedFields(result.fields, matchedTpl, hasReadableContent);
             const errorCount = issues.filter((i) => i.severity === "error").length;
             const warningCount = issues.filter((i) => i.severity === "warning").length;
@@ -501,6 +563,9 @@ export default function App() {
               status: hasReadableContent ? "pending" : "needs-ocr",
               addedAt: new Date().toISOString(),
               extractedValues: { ...result.rowValues },
+              incomeStatus: holder.incomeStatus,
+              accountTitle: holder.accountTitle,
+              customerName: holder.customerName,
               pdfDoc: parsed,
               extraction: result,
             };
@@ -517,6 +582,14 @@ export default function App() {
                 values: { ...result.rowValues },
               });
             }
+          }
+
+          if (matchingBoxProfile && boxAppliedCount > 0) {
+            setBoxLayoutProfiles((prev) =>
+              prev.map((p) =>
+                p.id === matchingBoxProfile.id ? { ...p, useCount: p.useCount + 1 } : p
+              )
+            );
           }
 
           lastDoc = parsed;
@@ -559,7 +632,7 @@ export default function App() {
           setCurrentExtraction(lastResult);
           setAiAuditResult(null);
           setSelectedFieldKeys(
-            new Set(lastResult.fields.filter((f) => f.value.trim() !== "").map((f) => f.key))
+            computeAutoSelectedFieldKeys(lastResult.fields, effectiveWorkbook, autoSelectExcelOnly)
           );
           setActiveTemplateId(lastTplId);
         }
@@ -607,6 +680,8 @@ export default function App() {
       activeTemplateId,
       autoDetectTemplate,
       autoAppendRows,
+      autoSelectExcelOnly,
+      boxLayoutProfiles,
       learnedRules,
       applicantRole,
       effectiveWorkbook,
@@ -1676,7 +1751,7 @@ export default function App() {
       );
       setCurrentExtraction(nextExt);
       setSelectedFieldKeys(
-        new Set(nextExt.fields.filter((f) => f.value.trim() !== "").map((f) => f.key))
+        computeAutoSelectedFieldKeys(nextExt.fields, effectiveWorkbook, autoSelectExcelOnly)
       );
     }
   };
@@ -1731,11 +1806,31 @@ export default function App() {
       setApplicantRole(item.applicantRole);
       setCurrentBatchItemId(item.id);
       setSelectedFieldKeys(
-        new Set(item.extraction.fields.filter((f) => f.value.trim() !== "").map((f) => f.key))
+        computeAutoSelectedFieldKeys(item.extraction.fields, effectiveWorkbook, autoSelectExcelOnly)
       );
       setView("extract");
     }
   };
+
+  const handleSaveBoxLayoutRect = useCallback(
+    (rect: SavedBoxLayoutRect) => {
+      if (!currentPdf) return;
+      const { profiles, savedProfile } = upsertBoxRectIntoProfile(
+        boxLayoutProfiles,
+        currentPdf,
+        rect
+      );
+      setBoxLayoutProfiles(profiles);
+      setBatchNotice(
+        `Saved "${rect.fieldLabel}" box into layout profile "${savedProfile.name}" (${savedProfile.boxes.length} ${savedProfile.boxes.length === 1 ? "box" : "boxes"}).`
+      );
+    },
+    [currentPdf, boxLayoutProfiles]
+  );
+
+  const handleDeleteBoxLayoutProfile = useCallback((id: string) => {
+    setBoxLayoutProfiles((prev) => deleteBoxLayoutProfile(prev, id));
+  }, []);
 
   const handleApproveBatchItem = (id: string) => {
     const item = batchItems.find((b) => b.id === id);
@@ -2301,6 +2396,12 @@ export default function App() {
               onUndoLastLearn={handleUndoLastLearn}
               canUndoLearn={Boolean(lastLearnedUndo)}
               excelSyncedColCount={excelSyncedColCount}
+              excelMappedKeys={getActiveExcelMappedKeys(effectiveWorkbook)}
+              autoSelectExcelOnly={autoSelectExcelOnly}
+              onToggleAutoSelectExcelOnly={setAutoSelectExcelOnly}
+              boxLayoutProfiles={boxLayoutProfiles}
+              onSaveBoxLayoutRect={handleSaveBoxLayoutRect}
+              onDeleteBoxLayoutProfile={handleDeleteBoxLayoutProfile}
               batchPosition={batchPosition}
               onStepBatch={handleStepBatch}
             />
@@ -2361,6 +2462,9 @@ export default function App() {
               batchItems={batchItems}
               masterRows={rows}
               activeTemplateId={activeTemplate.id}
+              activeTemplate={effectiveTemplate}
+              packetOverrides={packetOverrides}
+              onChangePacketOverrides={setPacketOverrides}
               onSelectProfile={(id) => setActiveWorkbookId(id)}
               onUploadWorkbook={handleUploadWorkbook}
               onLoadSampleWorkbook={handleLoadSampleWorkbook}

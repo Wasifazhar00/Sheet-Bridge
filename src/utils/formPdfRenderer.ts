@@ -2,7 +2,9 @@ import * as XLSX from "xlsx";
 import type {
   AnalyzedSheetInfo,
   ApplicantRole,
+  DependentClassification,
   FormPrintConfig,
+  JointAccountMode,
   WorkbookBorderEdge,
   WorkbookCellStyle,
   WorkbookEmbeddedImage,
@@ -20,6 +22,12 @@ export interface PrintableApplicantRecord {
   sourceFile: string;
   role: ApplicantRole;
   values: Record<string, string>;
+  accountTitle?: string;
+  customerName?: string;
+  incomeStatus?: DependentClassification;
+  jointAccountMode?: JointAccountMode;
+  fundsProviderName?: string;
+  fundsProviderSource?: string;
 }
 
 export interface RenderedSheetCell {
@@ -152,6 +160,39 @@ function splitTopLevelConcat(expr: string): string[] {
   return parts;
 }
 
+function resolveValueForLabelOrKey(
+  record: PrintableApplicantRecord,
+  labelOrHeader: string,
+  fieldKey: string
+): string {
+  const normLabel = normalizeForMatching(labelOrHeader || "").toLowerCase();
+  const isAccountTitleSlot =
+    /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/c\s+title|ac\s+title|عنوان\s*کھاتہ|اکاؤنٹ\s*ٹائٹل)\b/.test(
+      normLabel
+    ) || /(title_of_account|account_title)/.test(fieldKey.toLowerCase());
+
+  if (isAccountTitleSlot) {
+    return (record.accountTitle || record.values.title_of_account || record.values[fieldKey] || "").trim();
+  }
+
+  const isIndividualNameSlot =
+    (fieldKey === "name_as_per_cnic" ||
+      /(customer_name|applicant_name|holder_name)/.test(fieldKey.toLowerCase()) ||
+      /\b(customer\s+name|applicant\s+name|account\s+holder\s+name|holder\s+name|name\s+as\s+per\s+cnic|full\s+name)\b/.test(
+        normLabel
+      ) ||
+      /^name\s*[:\-]?$/i.test(normLabel)) &&
+    !/(father|husband|mother|kin|nominee|branch|bank|employer|company|title|officer|manager)/.test(
+      normLabel
+    );
+
+  if (isIndividualNameSlot && record.customerName) {
+    return record.customerName.trim();
+  }
+
+  return (record.values[fieldKey] ?? "").trim();
+}
+
 function buildInjectedMasterValues(
   masterSheetInfo: AnalyzedSheetInfo | undefined,
   record: PrintableApplicantRecord | null
@@ -160,7 +201,7 @@ function buildInjectedMasterValues(
   if (!masterSheetInfo || !record) return map;
   for (const col of masterSheetInfo.columns) {
     if (!col.mappedFieldKey || col.isFormulaColumn) continue;
-    const val = (record.values[col.mappedFieldKey] ?? "").trim();
+    const val = resolveValueForLabelOrKey(record, col.header, col.mappedFieldKey);
     if (val) map.set(col.index, val);
   }
   return map;
@@ -174,8 +215,20 @@ function detectSlotApplicantRole(labelText: string, defaultRole: ApplicantRole):
   return defaultRole;
 }
 
+const NON_FILLABLE_FORM_LABEL_RE =
+  /\b(signature|sign\b|signed|thumb|impression|stamp|seal|witness|attestation|acknowledg|verified|checked|approved|terms|conditions|declaration|date\s+of\s+sign|for\s+office|for\s+branch|for\s+bank|remarks|notes|manager|officer\s+sign|initial)\b/i;
+const NON_FILLABLE_URDU_LABEL_RE = /(دستخط|انگوٹھا|مہر|گواہ|شرائط|ضوابط|اقرار)/;
+
 function matchFieldKeyForPlainLabel(labelText: string): string | null {
-  const norm = normalizeForMatching(labelText).toLowerCase().replace(/[:?()]/g, " ").replace(/\s+/g, " ").trim();
+  const raw = labelText.replace(/[\s\u00A0]+/g, " ").trim();
+  if (!raw || NON_FILLABLE_FORM_LABEL_RE.test(raw) || NON_FILLABLE_URDU_LABEL_RE.test(raw)) {
+    return null;
+  }
+  const norm = normalizeForMatching(raw)
+    .toLowerCase()
+    .replace(/[:?()]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!norm || norm.length < 2) return null;
 
   let bestKey: string | null = null;
@@ -188,8 +241,11 @@ function matchFieldKeyForPlainLabel(labelText: string): string | null {
       if (!nc) continue;
       let score = 0;
       if (norm === nc) score = 100;
-      else if (norm.includes(nc) && nc.length >= 4) score = Math.round(74 + (nc.length / norm.length) * 20);
-      else if (nc.includes(norm) && norm.length >= 4) score = Math.round(66 + (norm.length / nc.length) * 18);
+      else if (norm.includes(nc) && nc.length >= 4 && norm.length <= nc.length + 14) {
+        score = Math.round(78 + (nc.length / norm.length) * 18);
+      } else if (nc.includes(norm) && norm.length >= 4 && nc.length <= norm.length + 12) {
+        score = Math.round(72 + (norm.length / nc.length) * 16);
+      }
       if (score > bestScore) {
         bestScore = score;
         bestKey = fieldKey;
@@ -197,14 +253,16 @@ function matchFieldKeyForPlainLabel(labelText: string): string | null {
     }
   }
 
-  return bestScore >= 78 ? bestKey : null;
+  return bestScore >= 86 ? bestKey : null;
 }
 
 function createFormulaEvaluator(
   wb: XLSX.WorkBook,
   masterSheetName: string,
+  headerRowCount: number,
   injectedRowIndex: number | null,
-  injectedCols: Map<number, string>
+  injectedCols: Map<number, string>,
+  isolateToSingleRecord: boolean
 ) {
   const sheetCache = new Map<string, XLSX.WorkSheet>();
   for (const name of wb.SheetNames) {
@@ -224,14 +282,14 @@ function createFormulaEvaluator(
 
   const getRawCell = (sheetName: string, row: number, col: number, depth: number): string => {
     if (depth > 8) return "";
-    // Override with the currently previewed applicant row on the Master Sheet
-    if (
-      injectedRowIndex !== null &&
-      sheetName.toLowerCase() === masterSheetName.toLowerCase() &&
-      row === injectedRowIndex &&
-      injectedCols.has(col)
-    ) {
-      return injectedCols.get(col) ?? "";
+
+    const isMaster = sheetName.toLowerCase() === masterSheetName.toLowerCase();
+    // When previewing a selected record, isolate ALL Master Sheet data rows to that single record
+    // so formulas referencing row 2 (=Data!B2) and formulas referencing the last row never mix two customers!
+    if (isMaster && injectedRowIndex !== null && row >= headerRowCount) {
+      if (isolateToSingleRecord || row === injectedRowIndex) {
+        return injectedCols.get(col) ?? "";
+      }
     }
 
     const ws = getWs(sheetName);
@@ -261,9 +319,13 @@ function createFormulaEvaluator(
     if (!ws) return 0;
     const dim = getRangeDim(ws);
 
+    const isMasterRange = sheet.toLowerCase() === masterSheetName.toLowerCase();
     // Whole-column range like A:A
     const colOnly = clean.match(/^([A-Z]+):([A-Z]+)$/i);
     if (colOnly) {
+      if (isMasterRange && isolateToSingleRecord && injectedRowIndex !== null) {
+        return headerRowCount + 1;
+      }
       const c1 = colLettersToIndex(colOnly[1].toUpperCase());
       const c2 = colLettersToIndex(colOnly[2].toUpperCase());
       let count = 0;
@@ -432,6 +494,43 @@ function createFormulaEvaluator(
           return getRawCell(targetSheet, r, c, depth + 1);
         }
       }
+      if (fn === "MID" && args.length >= 3) {
+        const txt = evalExpr(args[0], currentSheet, depth + 1);
+        const start = Math.max(1, parseInt(evalExpr(args[1], currentSheet, depth + 1), 10) || 1);
+        const count = Math.max(0, parseInt(evalExpr(args[2], currentSheet, depth + 1), 10) || 0);
+        return txt.slice(start - 1, start - 1 + count);
+      }
+      if (fn === "VLOOKUP" && args.length >= 3) {
+        const needle = evalExpr(args[0], currentSheet, depth + 1).trim().toLowerCase();
+        let rangeRaw = args[1].trim();
+        let targetSheet = currentSheet;
+        const bang = rangeRaw.lastIndexOf("!");
+        if (bang >= 0) {
+          targetSheet = unquoteSheetName(rangeRaw.slice(0, bang));
+          rangeRaw = rangeRaw.slice(bang + 1);
+        }
+        const colIdxOffset = Math.max(1, parseInt(evalExpr(args[2], currentSheet, depth + 1), 10) || 1) - 1;
+        const cleanRange = rangeRaw.replace(/\$/g, "");
+        const colOnly = cleanRange.match(/^([A-Z]+):([A-Z]+)$/i);
+        const std = cleanRange.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
+        const wsTarget = getWs(targetSheet);
+        if (wsTarget && (colOnly || std)) {
+          const cStart = colLettersToIndex((colOnly ? colOnly[1] : std![1]).toUpperCase());
+          const rStart = std ? parseInt(std[2], 10) - 1 : 0;
+          const rEnd = std ? Math.min(parseInt(std[4], 10) - 1, 500) : Math.min(getRangeDim(wsTarget).maxRow, 500);
+          const isMasterTarget = targetSheet.toLowerCase() === masterSheetName.toLowerCase();
+          if (isMasterTarget && isolateToSingleRecord && injectedRowIndex !== null) {
+            return getRawCell(targetSheet, headerRowCount, cStart + colIdxOffset, depth + 1);
+          }
+          for (let r = rStart; r <= rEnd; r++) {
+            const candidate = getRawCell(targetSheet, r, cStart, depth + 1).trim().toLowerCase();
+            if (candidate && candidate === needle) {
+              return getRawCell(targetSheet, r, cStart + colIdxOffset, depth + 1);
+            }
+          }
+        }
+        return "";
+      }
       if (fn === "IFERROR" && args.length >= 2) {
         const v = evalExpr(args[0], currentSheet, depth + 1);
         return v !== "" ? v : evalExpr(args[1], currentSheet, depth + 1);
@@ -478,6 +577,8 @@ export interface RenderFormsOptions {
   profile: WorkbookProfile;
   sourceBuffer: ArrayBuffer;
   selectedSheetNames: string[];
+  /** Optional per-record sheet list override (e.g. Funds Provider vs Dependent packets) */
+  sheetNamesByRecordId?: Record<string, string[]>;
   records: PrintableApplicantRecord[];
   combineJointRecords: boolean;
   config: FormPrintConfig;
@@ -496,6 +597,7 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
     profile,
     sourceBuffer,
     selectedSheetNames,
+    sheetNamesByRecordId,
     records,
     combineJointRecords,
     config,
@@ -534,16 +636,23 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
 
   for (const primaryRec of effectiveRecords) {
     const injectedRowIdx = primaryRec ? Math.max(profile.headerRow, baseMasterLastRow) : null;
-    // Wait: if the master sheet already contains this exact record's data row, don't duplicate it!
     const injectedCols = buildInjectedMasterValues(masterInfo, primaryRec);
+    // Isolate previewed form formulas to the single selected record so old workbook rows never mix with new extracted data!
     const evaluator = createFormulaEvaluator(
       wb,
       profile.masterSheetName,
+      profile.headerRow,
       injectedRowIdx,
-      injectedCols
+      injectedCols,
+      Boolean(primaryRec && !combineJointRecords) || Boolean(primaryRec && records.length === 1)
     );
 
-    for (const sheetName of selectedSheetNames) {
+    const recordSheetList =
+      primaryRec && sheetNamesByRecordId?.[primaryRec.id]
+        ? sheetNamesByRecordId[primaryRec.id]
+        : selectedSheetNames;
+
+    for (const sheetName of recordSheetList) {
       const ws = wb.Sheets[sheetName];
       if (!ws) continue;
       const sheetInfo = profile.sheets.find((s) => s.name === sheetName);
@@ -556,9 +665,9 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
       let startCol = 0;
       let maxRow = Math.min(
         Math.max(range.e.r, sheetName === profile.masterSheetName && injectedRowIdx !== null ? injectedRowIdx : 0),
-        160
+        260
       );
-      let maxCol = Math.min(range.e.c, 22);
+      let maxCol = Math.min(range.e.c, 80);
 
       // Respect Excel's defined Print_Area strictly when using Excel print setup
       if (useExcelPrint && printSetup?.printArea && !isMasterSheetName(sheetName, profile.masterSheetName)) {
@@ -566,8 +675,8 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
           const pa = XLSX.utils.decode_range(printSetup.printArea);
           startRow = Math.max(0, pa.s.r);
           startCol = Math.max(0, pa.s.c);
-          maxRow = Math.min(Math.max(startRow, pa.e.r), 160);
-          maxCol = Math.min(Math.max(startCol, pa.e.c), 26);
+          maxRow = Math.min(Math.max(startRow, pa.e.r), 260);
+          maxCol = Math.min(Math.max(startCol, pa.e.c), 80);
         } catch {
           // Ignore malformed print area
         }
@@ -592,7 +701,7 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
         }
       }
 
-      // Column widths normalized from OpenXML <col width> first, then SheetJS wch metadata
+      // Column widths normalized proportionally from OpenXML <col width> first, then SheetJS wch metadata
       const colMeta = ws["!cols"] || [];
       const colWidths: number[] = [];
       for (let c = startCol; c <= maxCol; c++) {
@@ -600,7 +709,7 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
           sheetVisuals?.colWidthsChars?.[c] ??
           colMeta[c]?.wch ??
           sheetVisuals?.defaultColWidthChars;
-        colWidths.push(wch ? Math.max(42, Math.min(320, Math.round(wch * 7.4 + 6))) : 112);
+        colWidths.push(wch ? Math.max(18, Math.min(540, Math.round(wch * 7.6 + 5))) : 96);
       }
 
       // Map configured formSlots for instant slot-based value injection
@@ -637,7 +746,8 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
           if (cellObj?.f) {
             text = evaluator.evalExpr(cellObj.f, sheetName, 0);
             isFormulaResult = true;
-            if (!text && cellObj.w !== undefined) text = String(cellObj.w);
+            // Only fall back to cached workbook value if we are NOT isolating a single newly selected record
+            if (!text && !primaryRec && cellObj.w !== undefined) text = String(cellObj.w);
           } else if (
             isMaster &&
             injectedRowIdx !== null &&
@@ -648,13 +758,18 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
             isFormulaResult = true;
           } else if (slotMap.has(addr.toUpperCase()) && config.autoFillFormSlots && primaryRec) {
             const slot = slotMap.get(addr.toUpperCase())!;
-            const role = combineJointRecords
-              ? detectSlotApplicantRole(slot.labelText, primaryRec.role)
-              : primaryRec.role;
-            const targetRec = recordByRole.get(role) || primaryRec;
-            text = (targetRec.values[slot.fieldKey] ?? "").trim();
+            const isBlockedSlot =
+              NON_FILLABLE_FORM_LABEL_RE.test(slot.labelText) ||
+              NON_FILLABLE_URDU_LABEL_RE.test(slot.labelText);
+            if (!isBlockedSlot) {
+              const role = combineJointRecords
+                ? detectSlotApplicantRole(slot.labelText, primaryRec.role)
+                : primaryRec.role;
+              const targetRec = recordByRole.get(role) || primaryRec;
+              text = resolveValueForLabelOrKey(targetRec, slot.labelText, slot.fieldKey);
+              isFormulaResult = Boolean(text);
+            }
             if (!text && cellObj?.w !== undefined) text = String(cellObj.w);
-            isFormulaResult = Boolean(text);
           } else if (cellObj) {
             text = cellObj.w !== undefined ? String(cellObj.w) : cellObj.v !== undefined ? String(cellObj.v) : "";
           }
@@ -678,7 +793,7 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
                   ? detectSlotApplicantRole(leftText, primaryRec.role)
                   : primaryRec.role;
                 const targetRec = recordByRole.get(role) || primaryRec;
-                const candidate = (targetRec.values[matchedKey] ?? "").trim();
+                const candidate = resolveValueForLabelOrKey(targetRec, leftText, matchedKey);
                 if (candidate) {
                   text = candidate;
                   isFormulaResult = true;
@@ -976,6 +1091,11 @@ export function buildPrintableDocumentHtml(
               if (st?.italic) inlineStyles.push("font-style:italic");
               if (st?.fontSize) inlineStyles.push(`font-size:${Math.max(8, Math.min(20, st.fontSize))}pt`);
               if (st?.verticalAlign) inlineStyles.push(`vertical-align:${st.verticalAlign}`);
+              if (st?.wrapText === false) {
+                inlineStyles.push("white-space:nowrap");
+              } else {
+                inlineStyles.push("white-space:pre-wrap");
+              }
               if (st?.borderTop || st?.borderRight || st?.borderBottom || st?.borderLeft) {
                 inlineStyles.push(`border-top:${borderEdgeToCss(st.borderTop, fallbackBorder)}`);
                 inlineStyles.push(`border-right:${borderEdgeToCss(st.borderRight, fallbackBorder)}`);
@@ -1000,7 +1120,8 @@ export function buildPrintableDocumentHtml(
         : "";
 
       const tableCenterStyle = ps?.horizontalCentered ? "margin:0 auto;" : "";
-      const tableInlineStyle = `font-size:${fontScale};table-layout:${fitWidth ? "fixed" : "auto"};${tableCenterStyle}`;
+      const tableWidthStyle = fitWidth ? "width:100%;" : `width:${totalWidthPx}px;`;
+      const tableInlineStyle = `font-size:${fontScale};${tableWidthStyle}table-layout:fixed;${tableCenterStyle}`;
 
       return `<section class="print-page" style="page:${pageRuleName};">
         ${headerHtml}
@@ -1028,7 +1149,7 @@ export function buildPrintableDocumentHtml(
     body {
       margin: 0;
       padding: 0;
-      font-family: "Segoe UI", "Noto Naskh Arabic", Tahoma, Arial, sans-serif;
+      font-family: "Segoe UI", "Jameel Noori Nastaleeq", "Noto Nastaliq Urdu", "Noto Naskh Arabic", "Urdu Typesetting", Tahoma, Arial, sans-serif;
       color: #0f172a;
       background: #ffffff;
       -webkit-print-color-adjust: exact;
@@ -1071,14 +1192,13 @@ export function buildPrintableDocumentHtml(
       color: #475569;
     }
     .form-table {
-      width: 100%;
       border-collapse: collapse;
     }
     .form-table td {
-      padding: 4px 6px;
+      padding: 2px 4px;
       vertical-align: middle;
-      word-wrap: break-word;
-      overflow-wrap: anywhere;
+      word-break: normal;
+      overflow-wrap: break-word;
     }
     .cell-title {
       background: #ecfdf3;

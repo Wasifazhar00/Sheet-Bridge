@@ -135,6 +135,9 @@ const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["applicant", "customer", "holder"], ["kin", "nominee", "nok"]],
   [["opening"], ["birth", "dob"]],
   [["email"], ["address", "residential", "permanent"]],
+  [["residence", "residency", "resident", "residential"], ["country", "nationality", "citizenship"]],
+  [["cnic", "nic", "snic", "nicop", "identity"], ["gender", "sex", "marital", "religion"]],
+  [["signature", "sign", "thumb", "stamp", "witness"], ["account", "title", "name", "type", "branch", "iban", "cnic"]],
 ];
 
 function hasConflictingTokens(aWords: string[], bWords: string[]): boolean {

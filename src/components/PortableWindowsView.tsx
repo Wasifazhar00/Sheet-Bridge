@@ -66,34 +66,6 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
     }
   }, [isElectron]);
 
-  const downloadWindowsLauncher = () => {
-    const appUrl = window.location.origin;
-    const batContent = [
-      "@echo off",
-      "title SheetBridge Portable Launcher",
-      `set "APP_URL=${appUrl}"`,
-      "where msedge >nul 2>&1 && (",
-      '  start "" msedge --app="%APP_URL%"',
-      "  exit /b 0",
-      ")",
-      "where chrome >nul 2>&1 && (",
-      '  start "" chrome --app="%APP_URL%"',
-      "  exit /b 0",
-      ")",
-      'start "" "%APP_URL%"',
-    ].join("\r\n");
-
-    const blob = new Blob([batContent], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "Launch-SheetBridge-Windows.bat";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
   return (
     <div className="space-y-5 max-w-4xl">
       {/* Install as Windows Desktop App */}
@@ -113,8 +85,8 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-2 shrink-0">
-            {isInstallable && !isInstalled && (
+          {isInstallable && !isInstalled && (
+            <div className="flex flex-col sm:flex-row gap-2 shrink-0">
               <button
                 type="button"
                 onClick={install}
@@ -123,16 +95,8 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 Install App
               </button>
-            )}
-            <button
-              type="button"
-              onClick={downloadWindowsLauncher}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              Download .bat launcher
-            </button>
-          </div>
+            </div>
+          )}
         </div>
 
         <div className="mt-5 pt-4 border-t border-[#ECEFF4] grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-[#475569]">

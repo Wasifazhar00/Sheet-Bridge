@@ -1,5 +1,6 @@
 import type {
   CustomSynonymEntry,
+  ExtractedFieldValue,
   FieldRule,
   FieldType,
   SheetTemplate,
@@ -32,6 +33,47 @@ function inferFieldTypeFromExcel(header: string, samples: string[]): FieldType {
   }
 
   return "text";
+}
+
+/**
+ * Returns the set of field keys required by the active Excel Master Data sheet
+ * (all non-formula columns that have been mapped to a template or dynamic field key).
+ */
+export function getActiveExcelMappedKeys(workbook: WorkbookProfile | null): Set<string> {
+  const keys = new Set<string>();
+  if (!workbook) return keys;
+  const masterSheet =
+    workbook.sheets.find((s) => s.name === workbook.masterSheetName) || workbook.sheets[0];
+  if (!masterSheet) return keys;
+  for (const col of masterSheet.columns) {
+    if (!col.isFormulaColumn && col.mappedFieldKey) {
+      keys.add(col.mappedFieldKey);
+    }
+  }
+  return keys;
+}
+
+/**
+ * Computes the default selected field keys after PDF extraction:
+ * - When an Excel workbook is active AND `excelOnly` is enabled: selects ONLY fields
+ *   that are mapped to a non-formula Excel Data sheet column AND have a non-empty value.
+ *   All other extracted fields remain populated in the UI but unchecked for opt-in.
+ * - Otherwise selects all non-empty extracted fields.
+ */
+export function computeAutoSelectedFieldKeys(
+  fields: ExtractedFieldValue[],
+  workbook: WorkbookProfile | null,
+  excelOnly = true
+): Set<string> {
+  const excelKeys = excelOnly ? getActiveExcelMappedKeys(workbook) : new Set<string>();
+  if (excelOnly && excelKeys.size > 0) {
+    return new Set(
+      fields
+        .filter((f) => f.value.trim() !== "" && excelKeys.has(f.key))
+        .map((f) => f.key)
+    );
+  }
+  return new Set(fields.filter((f) => f.value.trim() !== "").map((f) => f.key));
 }
 
 /**
@@ -74,6 +116,19 @@ export function buildExcelAwareTemplate(
 
   const updatedColumns = masterSheet.columns.map((col) => {
     if (col.isFormulaColumn) return col;
+    const tracedLabels = (col.tracedFormLabels ?? []).filter(Boolean);
+    const mergeAnchors = (anchors: string[]) => {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const a of [col.header, ...tracedLabels, ...anchors]) {
+        const clean = a.trim();
+        const key = normalizeBasic(clean);
+        if (!clean || !key || seen.has(key)) continue;
+        seen.add(key);
+        out.push(clean);
+      }
+      return out;
+    };
 
     // 1. Check if column already maps to an existing built-in field
     if (col.mappedFieldKey && fieldByKey.has(col.mappedFieldKey)) {
@@ -81,35 +136,34 @@ export function buildExcelAwareTemplate(
       if (!existingField.excelHeader) {
         existingField.excelHeader = col.header;
       }
-      if (!existingField.anchors.some((a) => normalizeBasic(a) === normalizeBasic(col.header))) {
-        existingField.anchors = Array.from(new Set([col.header, ...existingField.anchors]));
-      }
+      existingField.anchors = mergeAnchors(existingField.anchors);
       return col;
     }
 
-    // 2. Try semantic match against existing template fields + custom synonyms
+    // 2. Try semantic match against existing template fields + custom synonyms (using header AND traced form labels!)
     let bestField: FieldRule | null = null;
     let bestScore = 0;
-    for (const f of nextFields) {
-      const sem = explainFieldToLabel(
-        f.key,
-        f.label,
-        f.anchors,
-        col.header,
-        customSynonyms,
-        "balanced"
-      );
-      if (sem.score > bestScore) {
-        bestScore = sem.score;
-        bestField = f;
+    const labelCandidates = [col.header, ...tracedLabels];
+    for (const candidateLabel of labelCandidates) {
+      for (const f of nextFields) {
+        const sem = explainFieldToLabel(
+          f.key,
+          f.label,
+          f.anchors,
+          candidateLabel,
+          customSynonyms,
+          "balanced"
+        );
+        if (sem.score > bestScore) {
+          bestScore = sem.score;
+          bestField = f;
+        }
       }
     }
 
     if (bestField && bestScore >= 84) {
       if (!bestField.excelHeader) bestField.excelHeader = col.header;
-      if (!bestField.anchors.some((a) => normalizeBasic(a) === normalizeBasic(col.header))) {
-        bestField.anchors = Array.from(new Set([col.header, ...bestField.anchors]));
-      }
+      bestField.anchors = mergeAnchors(bestField.anchors);
       wbChanged = true;
       return {
         ...col,
@@ -136,7 +190,7 @@ export function buildExcelAwareTemplate(
       label: col.header,
       type: inferFieldTypeFromExcel(col.header, col.sampleValues),
       required: false,
-      anchors: Array.from(new Set([col.header, ...dynSynonyms])),
+      anchors: mergeAnchors(dynSynonyms),
       regex: "",
       isExcelDynamic: true,
       excelHeader: col.header,
