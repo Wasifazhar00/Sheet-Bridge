@@ -1,6 +1,9 @@
 node_modules/
 build/
 dist/
+dev-dist/
+release/
+SheetBridge-Data/
 coverage/
 .DS_Store
 *.log

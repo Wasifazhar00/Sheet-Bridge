@@ -8,6 +8,7 @@ files:
   - dist/**/*
   - electron/**/*
   - package.json
+  - "!node_modules/**/*"
 asar: true
 win:
   icon: public/pwa-512x512.png

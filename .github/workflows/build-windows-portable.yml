@@ -31,7 +31,29 @@ jobs:
       - name: Install dependencies
         shell: pwsh
         run: |
+          $useNpmCi = $false
           if (Test-Path package-lock.json) {
+            $check = @'
+          const fs = require("fs");
+          try {
+            const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+            const pkgs = Object.entries(lock.packages || {}).filter(([k]) => k !== "");
+            const missingResolved = pkgs.filter(([, v]) => !v.resolved && !v.link).length;
+            const ok = pkgs.length > 0 && missingResolved === 0;
+            console.log(ok ? "OK" : `INCOMPLETE:${missingResolved}/${pkgs.length}`);
+          } catch {
+            console.log("INVALID");
+          }
+          '@
+            $status = (($check | node --input-type=commonjs -) -join "").Trim()
+            if ($status -eq "OK") {
+              $useNpmCi = $true
+            } else {
+              Write-Host "Detected incomplete/non-portable package-lock.json ($status); resolving clean Windows tree..."
+              Remove-Item package-lock.json -Force
+            }
+          }
+          if ($useNpmCi) {
             npm ci --no-audit --no-fund --legacy-peer-deps --include=optional
           } else {
             npm install --no-audit --no-fund --legacy-peer-deps --include=optional
