@@ -42,6 +42,11 @@ import {
   type PacketOverridesByType,
 } from "./utils/accountPacketRules";
 import {
+  dehydrateBatchItems,
+  loadBatchItems,
+  saveBatchItems,
+} from "./utils/batchStorage";
+import {
   applyBoxLayoutToExtraction,
   deleteBoxLayoutProfile,
   findMatchingBoxLayout,
@@ -211,7 +216,10 @@ export default function App() {
   const [selectedFieldKeys, setSelectedFieldKeys] = useState<Set<string>>(new Set());
   const [applicantRole, setApplicantRole] = useState<ApplicantRole>("Primary Applicant");
   const [currentBatchItemId, setCurrentBatchItemId] = useState<string | null>(null);
-  const [batchItems, setBatchItems] = useState<BatchQueueItem[]>([]);
+  const [batchItems, setBatchItems] = useState<BatchQueueItem[]>(() => loadBatchItems());
+  const [focusRecordRequest, setFocusRecordRequest] = useState<{ id: string; nonce: number } | null>(
+    null
+  );
   const [activityLog, setActivityLog] = useState<ActivityLogEntry[]>(() => loadActivityLog());
   const [isTransferringBatch, setIsTransferringBatch] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -288,6 +296,7 @@ export default function App() {
   useEffect(() => savePacketOverrides(packetOverrides), [packetOverrides]);
   useEffect(() => saveWorkbookProfiles(workbookProfiles), [workbookProfiles]);
   useEffect(() => saveActiveWorkbookId(activeWorkbookId), [activeWorkbookId]);
+  useEffect(() => saveBatchItems(batchItems), [batchItems]);
   useEffect(() => saveActivityLog(activityLog), [activityLog]);
 
   // Portable .exe folder hydration & auto-sync (keeps learning rules, templates, master profiles, and rows next to .exe)
@@ -323,6 +332,7 @@ export default function App() {
         if (typeof data.activeWorkbookId === "string" || data.activeWorkbookId === null) {
           setActiveWorkbookId(data.activeWorkbookId);
         }
+        if (Array.isArray(data.batchItems)) setBatchItems(data.batchItems);
         if (Array.isArray(data.activityLog)) setActivityLog(data.activityLog);
       })
       .catch(() => {})
@@ -353,6 +363,7 @@ export default function App() {
           packetOverrides,
           workbookProfiles,
           activeWorkbookId,
+          batchItems: dehydrateBatchItems(batchItems),
           activityLog,
         });
         api.savePortableState?.(snapshot).catch(() => {});
@@ -376,6 +387,7 @@ export default function App() {
     packetOverrides,
     workbookProfiles,
     activeWorkbookId,
+    batchItems,
     activityLog,
   ]);
 
@@ -1212,7 +1224,7 @@ export default function App() {
     let changedCount = 0;
     const nextFields = currentExtraction.fields.map((field) => {
       if (!field.value.trim()) return field;
-      const normalized = normalizeBankingFieldValue(field.key, field.value);
+      const normalized = normalizeBankingFieldValue(field.key, field.value, field.type);
       if (normalized !== field.value) {
         changedCount += 1;
         return { ...field, value: normalized };
@@ -1232,7 +1244,9 @@ export default function App() {
     };
     setCurrentExtraction(nextExtraction);
     syncActiveBatchItem(nextExtraction);
-    setBatchNotice(`Cleaned & formatted ${changedCount} ${changedCount === 1 ? "field" : "fields"} (CNIC, IBAN, mobile & spacing).`);
+    setBatchNotice(
+      `Cleaned & formatted ${changedCount} ${changedCount === 1 ? "field" : "fields"} (CNIC, IBAN, dates, casing, addresses & Urdu spacing).`
+    );
   };
 
   const handleAiMapColumns = () => {
@@ -1535,6 +1549,9 @@ export default function App() {
           extractedValues: currentExtraction.rowValues,
           selectedFieldKeys,
           mode: opts.mode,
+          template: effectiveTemplate,
+          customSynonyms,
+          enableLabelValueCells: true,
         },
         (p) => {
           setTaskProgress({
@@ -1812,6 +1829,73 @@ export default function App() {
     }
   };
 
+  const handleReprintBatchItem = (item: BatchQueueItem) => {
+    if (templates.some((t) => t.id === item.templateId)) {
+      setActiveTemplateId(item.templateId);
+    }
+    setApplicantRole(item.applicantRole);
+    setCurrentBatchItemId(item.id);
+    setFocusRecordRequest({ id: `batch-${item.id}`, nonce: Date.now() });
+    setView("forms");
+  };
+
+  const handleUpdateFormRecordField = (recordId: string, fieldKey: string, value: string) => {
+    if (recordId === "current" && currentExtraction) {
+      const nextRowValues = { ...currentExtraction.rowValues, [fieldKey]: value };
+      const nextFields = currentExtraction.fields.map((f) =>
+        f.key === fieldKey ? { ...f, value, source: value.trim() ? ("manual" as const) : ("missing" as const) } : f
+      );
+      const nextExt: ExtractionResult = {
+        ...currentExtraction,
+        fields: nextFields,
+        rowValues: nextRowValues,
+      };
+      setCurrentExtraction(nextExt);
+      syncActiveBatchItem(nextExt);
+      return;
+    }
+
+    if (recordId.startsWith("batch-")) {
+      const batchId = recordId.slice("batch-".length);
+      setBatchItems((prev) =>
+        prev.map((item) => {
+          if (item.id !== batchId) return item;
+          const nextValues = { ...item.extractedValues, [fieldKey]: value };
+          const nextExt = item.extraction
+            ? {
+                ...item.extraction,
+                rowValues: nextValues,
+                fields: item.extraction.fields.map((f) =>
+                  f.key === fieldKey ? { ...f, value, source: value.trim() ? ("manual" as const) : ("missing" as const) } : f
+                ),
+              }
+            : undefined;
+          return {
+            ...item,
+            extractedValues: nextValues,
+            extraction: nextExt,
+          };
+        })
+      );
+      return;
+    }
+
+    if (recordId.startsWith("row-")) {
+      const rowId = recordId.slice("row-".length);
+      setRows((prev) =>
+        prev.map((r) =>
+          r.id === rowId
+            ? {
+                ...r,
+                updatedAt: new Date().toISOString(),
+                values: { ...r.values, [fieldKey]: value },
+              }
+            : r
+        )
+      );
+    }
+  };
+
   const handleSaveBoxLayoutRect = useCallback(
     (rect: SavedBoxLayoutRect) => {
       if (!currentPdf) return;
@@ -1954,6 +2038,9 @@ export default function App() {
             sourceBuffer: rollingBuffer,
             extractedValues: item.extractedValues,
             mode: "auto",
+            template: effectiveTemplate,
+            customSynonyms,
+            enableLabelValueCells: true,
           },
           (p) => {
             const overall = Math.round(((i + p.percent / 100) / approved.length) * 98);
@@ -2415,6 +2502,7 @@ export default function App() {
               activeWorkbookName={effectiveWorkbook?.fileName || null}
               isTransferringBatch={isTransferringBatch}
               onReviewBatchItem={handleReviewBatchItem}
+              onReprintBatchItem={handleReprintBatchItem}
               onApproveBatchItem={handleApproveBatchItem}
               onApproveAllClean={handleApproveAllClean}
               onUpdateBatchItemRole={handleUpdateBatchItemRole}
@@ -2465,6 +2553,9 @@ export default function App() {
               activeTemplate={effectiveTemplate}
               packetOverrides={packetOverrides}
               onChangePacketOverrides={setPacketOverrides}
+              focusRecordRequest={focusRecordRequest}
+              onUpdateRecordField={handleUpdateFormRecordField}
+              customSynonyms={customSynonyms}
               onSelectProfile={(id) => setActiveWorkbookId(id)}
               onUploadWorkbook={handleUploadWorkbook}
               onLoadSampleWorkbook={handleLoadSampleWorkbook}

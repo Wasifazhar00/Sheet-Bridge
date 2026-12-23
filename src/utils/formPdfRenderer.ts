@@ -1158,11 +1158,16 @@ export function buildPrintableDocumentHtml(
     .print-page {
       page-break-after: always;
       break-after: page;
-      padding: 4px 0;
+      padding: 0;
+      margin: 0;
     }
     .print-page:last-child {
       page-break-after: auto;
       break-after: auto;
+    }
+    @media print {
+      html, body { margin: 0 !important; padding: 0 !important; }
+      .print-page { margin: 0 !important; padding: 0 !important; }
     }
     .sheet-stage {
       position: relative;

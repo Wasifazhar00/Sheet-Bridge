@@ -16,5 +16,6 @@ contextBridge.exposeInMainWorld("sheetBridgeDesktop", {
   checkExcelAvailable: () => ipcRenderer.invoke("sheetbridge:check-excel-available"),
   exportPdfNativeExcel: (payload) => ipcRenderer.invoke("sheetbridge:export-pdf-native-excel", payload),
   exportBatchPdfsNativeExcel: (payload) => ipcRenderer.invoke("sheetbridge:export-batch-pdfs-native-excel", payload),
+  exportFullPacketFolder: (payload) => ipcRenderer.invoke("sheetbridge:export-full-packet-folder", payload),
   openInExcel: (payload) => ipcRenderer.invoke("sheetbridge:open-in-excel", payload),
 });

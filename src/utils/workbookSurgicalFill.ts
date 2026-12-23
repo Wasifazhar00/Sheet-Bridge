@@ -1,6 +1,13 @@
 import JSZip from "jszip";
-import type { AnalyzedSheetInfo, ProgressCallback, WorkbookProfile } from "../types";
+import type {
+  AnalyzedSheetInfo,
+  CustomSynonymEntry,
+  ProgressCallback,
+  SheetTemplate,
+  WorkbookProfile,
+} from "../types";
 import { columnIndexToLetter } from "./excelEngine";
+import { explainFieldToLabel } from "./semanticBrain";
 
 function escapeXml(value: string): string {
   return value
@@ -293,6 +300,95 @@ function getPlainCellValue(cellXml: string, sharedStrings: string[]): string {
   return vMatch ? vMatch[1].trim() : "";
 }
 
+function readRowCellText(
+  sheetXml: string,
+  cellRef: string,
+  sharedStrings: string[]
+): { value: string; isFormula: boolean } {
+  const { row } = parseCellRef(cellRef);
+  const rowRe = new RegExp(`<row\\b[^>]*\\br="${row}"[^>]*>([\\s\\S]*?)</row>`, "i");
+  const rowMatch = sheetXml.match(rowRe);
+  if (!rowMatch) return { value: "", isFormula: false };
+  const cell = findCellInRowXml(rowMatch[1], cellRef);
+  if (!cell) return { value: "", isFormula: false };
+  return {
+    value: getPlainCellValue(cell.fullMatch, sharedStrings),
+    isFormula: cell.isFormula,
+  };
+}
+
+/**
+ * Parses an inline "Label: Value" cell such as "CNIC: 35202-1234567-1" or "Title of Account:".
+ * Ignores URLs (http:/https:), clock times (12:30), or overly long sentences.
+ */
+export function parseInlineLabelValueCell(
+  rawText: string
+): { label: string; separator: string; value: string } | null {
+  const text = rawText.replace(/\u00A0/g, " ").trim();
+  if (!text || text.length < 3 || text.length > 180) return null;
+  if (/^https?:\/\//i.test(text)) return null;
+
+  const m = text.match(/^([^:=：\n]{2,52}?)(\s*[:：=])\s*(.*)$/);
+  if (!m) return null;
+
+  const label = m[1].trim();
+  const separator = m[2];
+  const value = (m[3] || "").trim();
+
+  // Skip bare times like "10:30" or pure numeric labels
+  if (/^[\d.,/\-+\s]+$/.test(label)) return null;
+  if (separator.trim() === ":" && /^\d{1,2}$/.test(label) && /^\d{2}/.test(value)) return null;
+
+  return { label, separator, value };
+}
+
+/**
+ * Matches a cell label text to the safest template field key using the offline Semantic Brain AI,
+ * with strict anti-swap guards (e.g. Father vs Mother, Present vs Permanent, Issue vs Expiry).
+ */
+function matchLabelToFieldSafe(
+  rawLabel: string,
+  template: SheetTemplate,
+  customSynonyms: CustomSynonymEntry[] = []
+): { fieldKey: string; confidence: number; reason: string } | null {
+  const cleanLabel = rawLabel.replace(/[:：=?\s]+$/g, "").trim();
+  if (!cleanLabel || cleanLabel.length < 2) return null;
+  const low = cleanLabel.toLowerCase();
+
+  let best: { fieldKey: string; confidence: number; reason: string } | null = null;
+
+  for (const field of template.fields) {
+    const res = explainFieldToLabel(
+      field.key,
+      field.label,
+      field.anchors,
+      cleanLabel,
+      customSynonyms,
+      "balanced"
+    );
+    let score = res.score;
+
+    // Hard anti-swap penalties so wrong personal info is never written into a sibling slot
+    const fk = field.key.toLowerCase();
+    if (/(father|husband)/.test(low) && fk.includes("mother")) score -= 60;
+    if (/mother/.test(low) && /(father|husband)/.test(fk)) score -= 60;
+    if (/present|current|mail/.test(low) && fk.includes("permanent")) score -= 50;
+    if (/permanent/.test(low) && /(present|current|mailing)/.test(fk)) score -= 50;
+    if (/issue/.test(low) && fk.includes("expiry")) score -= 60;
+    if (/expir/.test(low) && fk.includes("issue")) score -= 60;
+    if (/(kin|nominee|emergency)/.test(low) && !/(kin|nominee)/.test(fk)) score -= 55;
+    if (!/(kin|nominee|emergency)/.test(low) && /(kin|nominee)/.test(fk)) score -= 55;
+    if (/(account\s*title|title\s*of)/.test(low) && fk === "name_as_per_cnic") score -= 45;
+    if (/^name$|\bcustomer\s*name\b|\bname\s*as\s*per/.test(low) && fk === "title_of_account") score -= 35;
+
+    if (score > (best?.confidence ?? 0)) {
+      best = { fieldKey: field.key, confidence: score, reason: res.reason };
+    }
+  }
+
+  return best && best.confidence >= 76 ? best : null;
+}
+
 function findMatchingRowByColumnValue(
   sheetXml: string,
   headerRow: number,
@@ -316,6 +412,21 @@ function findMatchingRowByColumnValue(
   return null;
 }
 
+export type CellWriteLayoutKind = "table-column" | "inline-label-value" | "row-label-value-pair" | "form-slot";
+
+export interface CellWriteAudit {
+  sheetName: string;
+  cellRef: string;
+  layoutKind: CellWriteLayoutKind;
+  matchedLabel: string;
+  fieldKey: string;
+  previousValue: string;
+  newValue: string;
+  matchConfidence: number;
+  matchReason: string;
+  skippedReason?: string;
+}
+
 export interface SurgicalFillOptions {
   profile: WorkbookProfile;
   sourceBuffer: ArrayBuffer;
@@ -328,6 +439,11 @@ export interface SurgicalFillOptions {
   targetRowOverride?: number;
   /** Explicit opt-in override only; by default Form Sheets stay strictly read-only. */
   allowFormSheetWrites?: boolean;
+  /** Optional template + custom synonyms for intelligent Label:Value and multi-pair row cell filling. */
+  template?: SheetTemplate;
+  customSynonyms?: CustomSynonymEntry[];
+  /** When true (default), detects and updates inline "Label: Value" cells and multi-pair "Label | Value" rows inside the Data sheet. */
+  enableLabelValueCells?: boolean;
 }
 
 export interface SurgicalFillResult {
@@ -337,14 +453,18 @@ export interface SurgicalFillResult {
   mode: "append" | "update";
   rowNumber: number;
   updatedCells: number;
+  inlineLabelCellsUpdated: number;
+  pairSlotsUpdated: number;
   formCellsUpdated: number;
   untouchedSheets: string[];
+  writtenChanges: CellWriteAudit[];
+  skippedCells: CellWriteAudit[];
 }
 
 /**
  * Surgically fills the user's real banking Excel workbook (.xlsx) using JSZip:
- * - Updates ONLY the Master Data Sheet XML (and optional non-formula Form Sheet slots if enabled)
- * - Leaves EVERY OTHER sheet, formula, logo, drawing, border, column width, print area, and style byte-for-byte untouched!
+ * - Updates ONLY the Master Data Sheet XML (table columns + inline "Label: Value" cells + multi-pair "Label | Value" rows)
+ * - Leaves EVERY OTHER sheet, formula, logo, drawing, border, column width, print area, pageSetup, and style byte-for-byte untouched!
  * - Preserves cell formatting from the existing/previous row
  * - Protects all formula cells from overwriting
  * - Sets fullCalcOnLoad="1" so linked Form Sheets recalculate immediately when opened in Excel
@@ -355,7 +475,18 @@ export async function fillWorkbookSurgically(
   opts: SurgicalFillOptions,
   onProgress?: ProgressCallback
 ): Promise<SurgicalFillResult> {
-  const { profile, sourceBuffer, extractedValues, selectedFieldKeys, mode, targetRowOverride } = opts;
+  const {
+    profile,
+    sourceBuffer,
+    extractedValues,
+    selectedFieldKeys,
+    mode,
+    targetRowOverride,
+    template,
+    customSynonyms = [],
+    enableLabelValueCells = true,
+  } = opts;
+
   onProgress?.({ percent: 8, detail: `Opening ${profile.fileName}...` });
   await yieldUi();
   const zip = await JSZip.loadAsync(sourceBuffer.slice(0));
@@ -373,13 +504,17 @@ export async function fillWorkbookSurgically(
   }
 
   const sharedStrings = await readSharedStrings(zip);
+  const writtenChanges: CellWriteAudit[] = [];
+  const skippedCells: CellWriteAudit[] = [];
+  const writtenCellRefs = new Set<string>();
+
   const mappedCols = masterSheet.columns.filter((c) => {
     if (!c.mappedFieldKey || c.isFormulaColumn) return false;
     if (selectedFieldKeys && !selectedFieldKeys.has(c.mappedFieldKey)) return false;
     return true;
   });
 
-  // Determine target row (update existing vs append new)
+  // 1) Standard horizontal table filling (when mapped table columns exist)
   let resolvedMode: "append" | "update" = "append";
   let targetRow = 0;
 
@@ -413,6 +548,8 @@ export async function fillWorkbookSurgically(
 
   const styleSourceRow = Math.max(profile.headerRow + 1, targetRow - 1);
   let updatedCells = 0;
+  let inlineLabelCellsUpdated = 0;
+  let pairSlotsUpdated = 0;
   let maxColWritten = 0;
 
   const totalCols = Math.max(1, mappedCols.length);
@@ -420,17 +557,31 @@ export async function fillWorkbookSurgically(
     const col = mappedCols[i];
     const incomingVal = (extractedValues[col.mappedFieldKey] ?? "").trim();
     onProgress?.({
-      percent: 25 + Math.round(((i + 1) / totalCols) * 35),
+      percent: 25 + Math.round(((i + 1) / totalCols) * 30),
       detail: `Writing "${col.header}" (${i + 1}/${totalCols})`,
       current: i + 1,
       total: totalCols,
     });
-    // On update mode, skip empty incoming values so we never wipe existing bank data accidentally
-    if (resolvedMode === "update" && incomingVal === "") continue;
-    // On append mode, skip empty values to keep sheet lightweight
-    if (resolvedMode === "append" && incomingVal === "") continue;
+    if (incomingVal === "") continue;
 
     const cellRef = `${col.letter}${targetRow}`;
+    const prev = readRowCellText(masterXml, cellRef, sharedStrings);
+    if (prev.isFormula) {
+      skippedCells.push({
+        sheetName: masterSheet.name,
+        cellRef,
+        layoutKind: "table-column",
+        matchedLabel: col.header,
+        fieldKey: col.mappedFieldKey,
+        previousValue: prev.value,
+        newValue: incomingVal,
+        matchConfidence: col.confidence || 100,
+        matchReason: "Column mapping",
+        skippedReason: "Protected formula cell",
+      });
+      continue;
+    }
+
     const inheritedStyle =
       resolvedMode === "append"
         ? getStyleFromRow(masterXml, styleSourceRow, col.index)
@@ -440,7 +591,210 @@ export async function fillWorkbookSurgically(
     if (res.written) {
       masterXml = res.xml;
       updatedCells += 1;
+      writtenCellRefs.add(cellRef);
+      writtenChanges.push({
+        sheetName: masterSheet.name,
+        cellRef,
+        layoutKind: "table-column",
+        matchedLabel: col.header,
+        fieldKey: col.mappedFieldKey,
+        previousValue: prev.value,
+        newValue: incomingVal,
+        matchConfidence: col.confidence || 90,
+        matchReason: `Table column "${col.header}"`,
+      });
       if (col.index > maxColWritten) maxColWritten = col.index;
+    }
+  }
+
+  // 2) Intelligent inline "Label: Value" cells & multiple horizontal "Label | Value" pairs per row inside Data sheet
+  if (enableLabelValueCells && template) {
+    onProgress?.({ percent: 58, detail: `Checking "${masterSheet.name}" for Label:Value cells...` });
+    const rowRe = /<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/gi;
+    interface ScannedCell {
+      row: number;
+      col: number;
+      ref: string;
+      text: string;
+      isFormula: boolean;
+    }
+    const rowCellsMap = new Map<number, ScannedCell[]>();
+    let rm: RegExpExecArray | null;
+    while ((rm = rowRe.exec(masterXml)) !== null) {
+      const rNum = parseInt(rm[1], 10);
+      if (rNum > 120) continue; // Bound scan cleanly to structured Data header/form area
+      const inner = rm[2];
+      const cells: ScannedCell[] = [];
+      const cellScanRe = /<c\b[^>]*\br="([A-Z]+)(\d+)"[^>]*(?:\/>|>([\s\S]*?)<\/c>)/gi;
+      let cm: RegExpExecArray | null;
+      while ((cm = cellScanRe.exec(inner)) !== null) {
+        const ref = `${cm[1].toUpperCase()}${cm[2]}`;
+        const col = colLettersToIndex(cm[1].toUpperCase());
+        const full = cm[0];
+        const isFormula = /<f\b/i.test(full);
+        const text = isFormula ? "" : getPlainCellValue(full, sharedStrings);
+        cells.push({ row: rNum, col, ref, text, isFormula });
+      }
+      if (cells.length > 0) rowCellsMap.set(rNum, cells);
+    }
+
+    const pendingWrites: {
+      cellRef: string;
+      col: number;
+      row: number;
+      nextCellText: string;
+      audit: CellWriteAudit;
+    }[] = [];
+
+    // 2a) Inline "Label: Value" cells anywhere in the Data sheet (including multiple per row!)
+    for (const [rNum, cells] of rowCellsMap.entries()) {
+      const byCol = new Map(cells.map((c) => [c.col, c]));
+      for (const sc of cells) {
+        if (sc.isFormula || !sc.text) continue;
+        if (writtenCellRefs.has(sc.ref)) continue;
+
+        const inline = parseInlineLabelValueCell(sc.text);
+        if (!inline) continue;
+
+        // If cell ends with a bare colon ("Father Name:") and the adjacent cell is a value cell
+        // (not another label/inline cell), let step 2b fill the adjacent cell cleanly instead of mutating the label!
+        if (inline.value === "") {
+          const adj = byCol.get(sc.col + 1);
+          const adjIsAnotherLabel =
+            adj?.text &&
+            (Boolean(parseInlineLabelValueCell(adj.text)) || /[:：=]\s*$/.test(adj.text.trim()));
+          if (!adjIsAnotherLabel) continue;
+        }
+
+        const hit = matchLabelToFieldSafe(inline.label, template, customSynonyms);
+        if (!hit) continue;
+        if (selectedFieldKeys && !selectedFieldKeys.has(hit.fieldKey)) continue;
+
+        const incomingVal = (extractedValues[hit.fieldKey] ?? "").trim();
+        if (!incomingVal) continue;
+
+        // Preserve exact label prefix + colon spacing from the user's cell
+        const sepTrimmed = inline.separator.trimEnd();
+        const nextText = `${inline.label}${sepTrimmed} ${incomingVal}`;
+        if (nextText === sc.text) continue;
+
+        pendingWrites.push({
+          cellRef: sc.ref,
+          col: sc.col,
+          row: rNum,
+          nextCellText: nextText,
+          audit: {
+            sheetName: masterSheet.name,
+            cellRef: sc.ref,
+            layoutKind: "inline-label-value",
+            matchedLabel: inline.label,
+            fieldKey: hit.fieldKey,
+            previousValue: sc.text,
+            newValue: nextText,
+            matchConfidence: hit.confidence,
+            matchReason: `Inline Label:Value (${hit.reason})`,
+          },
+        });
+      }
+    }
+
+    // 2b) Multiple horizontal "Label | Value" pairs on the same row (e.g. A2=Name | B2=Val | C2=CNIC | D2=Val)
+    // Only scan rows that are NOT the table's primary header row when a table is already being appended below.
+    for (const [rNum, cells] of rowCellsMap.entries()) {
+      if (mappedCols.length >= 3 && rNum === profile.headerRow) continue;
+      // Avoid overwriting historical rows in a multi-row table unless explicitly targeted or row has <= 1 table hit
+      if (mappedCols.length >= 4 && rNum > profile.headerRow && rNum !== targetRow && resolvedMode === "append") {
+        // Still allow if the row clearly looks like a label-value form strip (at least 2 cells ending in ":")
+        const colonCount = cells.filter((c) => /[:：]\s*$/.test(c.text.trim()) && !parseInlineLabelValueCell(c.text)?.value).length;
+        if (colonCount < 2) continue;
+      }
+
+      const byCol = new Map(cells.map((c) => [c.col, c]));
+      for (const sc of cells) {
+        if (sc.isFormula || !sc.text) continue;
+        if (writtenCellRefs.has(sc.ref)) continue;
+
+        const trimmed = sc.text.trim();
+        // If it already contains "Label: Value" with a non-empty value, handled in 2a
+        const maybeInline = parseInlineLabelValueCell(trimmed);
+        const endsWithColon = /[:：=]\s*$/.test(trimmed);
+        if (maybeInline && maybeInline.value !== "") continue;
+
+        // Require either a trailing colon OR strong label match + non-header row context
+        if (!endsWithColon && rNum === profile.headerRow) continue;
+
+        const labelText = endsWithColon ? trimmed.replace(/[:：=]\s*$/, "").trim() : trimmed;
+        const hit = matchLabelToFieldSafe(labelText, template, customSynonyms);
+        if (!hit || hit.confidence < (endsWithColon ? 76 : 86)) continue;
+        if (selectedFieldKeys && !selectedFieldKeys.has(hit.fieldKey)) continue;
+
+        const incomingVal = (extractedValues[hit.fieldKey] ?? "").trim();
+        if (!incomingVal) continue;
+
+        const targetCol = sc.col + 1;
+        const targetRef = `${columnIndexToLetter(targetCol)}${rNum}`;
+        if (writtenCellRefs.has(targetRef)) continue;
+
+        const adj = byCol.get(targetCol);
+        if (adj?.isFormula) {
+          skippedCells.push({
+            sheetName: masterSheet.name,
+            cellRef: targetRef,
+            layoutKind: "row-label-value-pair",
+            matchedLabel: labelText,
+            fieldKey: hit.fieldKey,
+            previousValue: "",
+            newValue: incomingVal,
+            matchConfidence: hit.confidence,
+            matchReason: `Row label "${labelText}"`,
+            skippedReason: "Protected formula cell",
+          });
+          continue;
+        }
+
+        // Guard: don't overwrite an adjacent cell that is clearly another field's label
+        if (adj?.text) {
+          const adjHit = matchLabelToFieldSafe(adj.text, template, customSynonyms);
+          if (adjHit && adjHit.confidence >= 88 && adjHit.fieldKey !== hit.fieldKey) {
+            continue;
+          }
+          // Skip if it's already an inline "Label: Value" cell of its own
+          if (parseInlineLabelValueCell(adj.text)) continue;
+        }
+
+        pendingWrites.push({
+          cellRef: targetRef,
+          col: targetCol,
+          row: rNum,
+          nextCellText: incomingVal,
+          audit: {
+            sheetName: masterSheet.name,
+            cellRef: targetRef,
+            layoutKind: "row-label-value-pair",
+            matchedLabel: labelText,
+            fieldKey: hit.fieldKey,
+            previousValue: adj?.text ?? "",
+            newValue: incomingVal,
+            matchConfidence: hit.confidence,
+            matchReason: `Row pair "${labelText}" → ${targetRef} (${hit.reason})`,
+          },
+        });
+      }
+    }
+
+    for (const pw of pendingWrites) {
+      if (writtenCellRefs.has(pw.cellRef)) continue;
+      const res = setCellInSheetXml(masterXml, pw.cellRef, pw.nextCellText, null, true);
+      if (res.written) {
+        masterXml = res.xml;
+        writtenCellRefs.add(pw.cellRef);
+        updatedCells += 1;
+        if (pw.audit.layoutKind === "inline-label-value") inlineLabelCellsUpdated += 1;
+        else if (pw.audit.layoutKind === "row-label-value-pair") pairSlotsUpdated += 1;
+        writtenChanges.push(pw.audit);
+        if (pw.col > maxColWritten) maxColWritten = pw.col;
+        if (pw.row > targetRow) targetRow = pw.row;
+      }
     }
   }
 
@@ -475,6 +829,17 @@ export async function fillWorkbookSurgically(
           formXml = res.xml;
           formCellsUpdated += 1;
           sheetChanged = true;
+          writtenChanges.push({
+            sheetName: sheet.name,
+            cellRef: slot.cellAddress,
+            layoutKind: "form-slot",
+            matchedLabel: slot.labelText,
+            fieldKey: slot.suggestedFieldKey,
+            previousValue: slot.currentValue,
+            newValue: val,
+            matchConfidence: slot.confidence,
+            matchReason: `Direct form slot "${slot.labelText}"`,
+          });
         }
       }
 
@@ -491,14 +856,14 @@ export async function fillWorkbookSurgically(
     zip.file("xl/workbook.xml", enableFullCalcOnLoad(wbXml));
   }
 
-  onProgress?.({ percent: 70, detail: "Preserving formulas & compressing workbook..." });
+  onProgress?.({ percent: 72, detail: "Preserving formulas, print areas & packaging..." });
   await yieldUi();
 
   const outBuffer = await zip.generateAsync(
     { type: "arraybuffer", compression: "DEFLATE" },
     (meta) => {
       onProgress?.({
-        percent: 72 + Math.round((meta.percent / 100) * 26),
+        percent: 74 + Math.round((meta.percent / 100) * 24),
         detail: `Packaging ${profile.fileName}...`,
       });
     }
@@ -515,8 +880,12 @@ export async function fillWorkbookSurgically(
     mode: resolvedMode,
     rowNumber: targetRow,
     updatedCells,
+    inlineLabelCellsUpdated,
+    pairSlotsUpdated,
     formCellsUpdated,
     untouchedSheets,
+    writtenChanges,
+    skippedCells,
   };
 }
 

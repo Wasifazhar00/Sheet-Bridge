@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   History,
   ListChecks,
+  Printer,
   Search,
   ShieldCheck,
   Trash2,
@@ -27,6 +28,7 @@ interface BatchHistoryViewProps {
   activeWorkbookName: string | null;
   isTransferringBatch: boolean;
   onReviewBatchItem: (item: BatchQueueItem) => void;
+  onReprintBatchItem?: (item: BatchQueueItem) => void;
   onApproveBatchItem: (id: string) => void;
   onApproveAllClean: () => void;
   onUpdateBatchItemRole: (id: string, role: ApplicantRole) => void;
@@ -97,6 +99,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
   activeWorkbookName,
   isTransferringBatch,
   onReviewBatchItem,
+  onReprintBatchItem,
   onApproveBatchItem,
   onApproveAllClean,
   onUpdateBatchItemRole,
@@ -505,6 +508,17 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                                   >
                                     <Eye className="w-3 h-3" />
                                     Review
+                                  </button>
+                                )}
+                                {onReprintBatchItem && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onReprintBatchItem(item)}
+                                    title="Re-open saved customer in Forms PDF to edit fields or regenerate packet without re-uploading PDF"
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded hover:bg-[#DCFCE7]"
+                                  >
+                                    <Printer className="w-3 h-3" />
+                                    Forms
                                   </button>
                                 )}
                                 {item.status === "pending" && (item.hasTextLayer || item.ocrUsed) && (

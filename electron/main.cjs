@@ -508,15 +508,15 @@ ipcMain.handle("sheetbridge:export-pdf-native-excel", async (_event, payload) =>
       "      try { $null = $wb.Sheets.Item($nm); $valid += $nm } catch {}",
       "    }",
       "    if ($valid.Count -eq 1) {",
-      "      $wb.Sheets.Item($valid[0]).ExportAsFixedFormat(0, $env:SB_PDF)",
+      "      $wb.Sheets.Item($valid[0]).ExportAsFixedFormat(0, $env:SB_PDF, 0, $true, $false)",
       "    } elseif ($valid.Count -gt 1) {",
       "      $wb.Sheets.Item($valid).Select()",
-      "      $wb.ActiveSheet.ExportAsFixedFormat(0, $env:SB_PDF)",
+      "      $wb.ActiveSheet.ExportAsFixedFormat(0, $env:SB_PDF, 0, $true, $false)",
       "    } else {",
-      "      $wb.ExportAsFixedFormat(0, $env:SB_PDF)",
+      "      $wb.ExportAsFixedFormat(0, $env:SB_PDF, 0, $true, $false)",
       "    }",
       "  } else {",
-      "    $wb.ExportAsFixedFormat(0, $env:SB_PDF)",
+      "    $wb.ExportAsFixedFormat(0, $env:SB_PDF, 0, $true, $false)",
       "  }",
       "  Write-Output 'OK'",
       "} finally {",
@@ -624,15 +624,15 @@ ipcMain.handle("sheetbridge:export-batch-pdfs-native-excel", async (_event, payl
       "          try { $null = $wb.Sheets.Item($nm); $valid += $nm } catch {}",
       "        }",
       "        if ($valid.Count -eq 1) {",
-      "          $wb.Sheets.Item($valid[0]).ExportAsFixedFormat(0, $job.pdf)",
+      "          $wb.Sheets.Item($valid[0]).ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
       "        } elseif ($valid.Count -gt 1) {",
       "          $wb.Sheets.Item($valid).Select()",
-      "          $wb.ActiveSheet.ExportAsFixedFormat(0, $job.pdf)",
+      "          $wb.ActiveSheet.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
       "        } else {",
-      "          $wb.ExportAsFixedFormat(0, $job.pdf)",
+      "          $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
       "        }",
       "      } else {",
-      "        $wb.ExportAsFixedFormat(0, $job.pdf)",
+      "        $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
       "      }",
       "      $okCount++",
       "    } finally {",
@@ -683,3 +683,190 @@ ipcMain.handle("sheetbridge:export-batch-pdfs-native-excel", async (_event, payl
     }
   }
 });
+
+function sanitizePacketSegment(raw, maxLen = 72) {
+  const cleaned = String(raw || "")
+    .replace(/\.\.+/g, "_")
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/g, "");
+  return cleaned.slice(0, maxLen).replace(/[. ]+$/g, "") || "Packet";
+}
+
+function resolveInsideDir(baseDir, fileName) {
+  const safeName = sanitizePacketSegment(fileName, 120);
+  const fullPath = path.resolve(baseDir, safeName);
+  const baseWithSep = path.resolve(baseDir) + path.sep;
+  if (!fullPath.startsWith(baseWithSep)) {
+    throw new Error("Invalid output file path.");
+  }
+  return fullPath;
+}
+
+ipcMain.handle("sheetbridge:export-full-packet-folder", async (_event, payload) => {
+  try {
+    const folderName = sanitizePacketSegment(payload?.folderName || "Customer_Packet", 76);
+    const dirRes = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: `Choose Folder to Save Packet "${folderName}"`,
+      defaultPath: getPortableDirs().exportsDir,
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (dirRes.canceled || !dirRes.filePaths || dirRes.filePaths.length === 0) {
+      return { saved: false, canceled: true };
+    }
+
+    const parentDir = path.resolve(dirRes.filePaths[0]);
+    const packetDir = resolveInsideDir(parentDir, folderName);
+    ensureDir(packetDir);
+
+    const writtenFiles = [];
+    const excelJobs = Array.isArray(payload?.jobs) ? payload.jobs : [];
+    const htmlJobs = Array.isArray(payload?.htmlJobs) ? payload.htmlJobs : [];
+    const useNativeExcel = Boolean(payload?.useNativeExcel) && process.platform === "win32";
+
+    // Write every filled .xlsx inside the named subfolder first
+    const nativeComJobs = [];
+    for (let i = 0; i < excelJobs.length; i++) {
+      const job = excelJobs[i] || {};
+      const rawXlsxName = String(job.xlsxFileName || `Packet_${i + 1}.xlsx`);
+      const xlsxName = rawXlsxName.toLowerCase().endsWith(".xlsx") ? rawXlsxName : `${rawXlsxName}.xlsx`;
+      const xlsxPath = resolveInsideDir(packetDir, xlsxName);
+      await fs.promises.writeFile(xlsxPath, Buffer.from(job.data || []));
+      writtenFiles.push(xlsxPath);
+
+      if (useNativeExcel && job.pdfFileName) {
+        const rawPdfName = String(job.pdfFileName);
+        const pdfName = rawPdfName.toLowerCase().endsWith(".pdf") ? rawPdfName : `${rawPdfName}.pdf`;
+        const pdfPath = resolveInsideDir(packetDir, pdfName);
+        const sheetNames = Array.isArray(job.sheetNames)
+          ? job.sheetNames.map((s) => String(s)).filter(Boolean)
+          : [];
+        nativeComJobs.push({ xlsx: xlsxPath, pdf: pdfPath, sheets: sheetNames });
+      }
+    }
+
+    let pdfEngine = "none";
+
+    // Generate native Excel PDFs inside the exact same subfolder (1 shared Excel COM session)
+    if (nativeComJobs.length > 0) {
+      const psScript = [
+        "$ErrorActionPreference = 'Stop'",
+        "$jobs = @(ConvertFrom-Json -InputObject $env:SB_JOBS_JSON)",
+        "$excel = $null",
+        "$okCount = 0",
+        "try {",
+        "  $excel = New-Object -ComObject Excel.Application",
+        "  $excel.Visible = $false",
+        "  $excel.DisplayAlerts = $false",
+        "  $excel.ScreenUpdating = $false",
+        "  foreach ($job in $jobs) {",
+        "    $wb = $null",
+        "    try {",
+        "      $wb = $excel.Workbooks.Open($job.xlsx, $false, $true)",
+        "      $excel.CalculateFullRebuild()",
+        "      $wanted = @()",
+        "      if ($job.sheets) { $wanted = @($job.sheets) }",
+        "      if ($wanted.Count -gt 0) {",
+        "        $valid = @()",
+        "        foreach ($nm in $wanted) {",
+        "          try { $null = $wb.Sheets.Item($nm); $valid += $nm } catch {}",
+        "        }",
+        "        if ($valid.Count -eq 1) {",
+        "          $wb.Sheets.Item($valid[0]).ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
+        "        } elseif ($valid.Count -gt 1) {",
+        "          $wb.Sheets.Item($valid).Select()",
+        "          $wb.ActiveSheet.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
+        "        } else {",
+        "          $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
+        "        }",
+        "      } else {",
+        "        $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
+        "      }",
+        "      $okCount++",
+        "    } finally {",
+        "      if ($wb -ne $null) { try { $wb.Close($false) } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) }",
+        "    }",
+        "  }",
+        "  Write-Output (\"OK:\" + $okCount)",
+        "} finally {",
+        "  if ($excel -ne $null) { try { $excel.Quit() } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) }",
+        "  [GC]::Collect()",
+        "  [GC]::WaitForPendingFinalizers()",
+        "}",
+      ].join("; ");
+
+      const res = await runPowerShell(
+        psScript,
+        { SB_JOBS_JSON: JSON.stringify(nativeComJobs) },
+        180000
+      );
+
+      if (!res.ok || !res.stdout.includes("OK:")) {
+        return {
+          saved: false,
+          error: res.stderr || res.error || "Microsoft Excel could not export packet PDFs.",
+        };
+      }
+      for (const j of nativeComJobs) {
+        if (fs.existsSync(j.pdf)) writtenFiles.push(j.pdf);
+      }
+      pdfEngine = "excel";
+    } else if (htmlJobs.length > 0) {
+      // Vector HTML printToPDF fallback when Excel is not installed or on non-Windows desktop
+      for (let i = 0; i < htmlJobs.length; i++) {
+        const hj = htmlJobs[i] || {};
+        const rawPdfName = String(hj.pdfFileName || `Packet_${i + 1}.pdf`);
+        const pdfName = rawPdfName.toLowerCase().endsWith(".pdf") ? rawPdfName : `${rawPdfName}.pdf`;
+        const pdfPath = resolveInsideDir(packetDir, pdfName);
+        let printWin = null;
+        try {
+          printWin = new BrowserWindow({
+            show: false,
+            width: 1120,
+            height: 1580,
+            webPreferences: {
+              contextIsolation: true,
+              nodeIntegration: false,
+              sandbox: true,
+            },
+          });
+          const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(String(hj.html || ""))}`;
+          await printWin.loadURL(dataUrl);
+          const marginMap = { narrow: 0.3, normal: 0.5, wide: 0.78 };
+          const m = marginMap[hj.margins] ?? 0.5;
+          const useCssPageSize = hj.preferCSSPageSize !== false;
+          const pdfBuf = await printWin.webContents.printToPDF({
+            printBackground: true,
+            preferCSSPageSize: useCssPageSize,
+            landscape: Boolean(hj.landscape),
+            pageSize: hj.paperSize || "A4",
+            margins: useCssPageSize ? { top: 0, bottom: 0, left: 0, right: 0 } : { top: m, bottom: m, left: m, right: m },
+          });
+          await fs.promises.writeFile(pdfPath, pdfBuf);
+          writtenFiles.push(pdfPath);
+        } finally {
+          if (printWin && !printWin.isDestroyed()) {
+            printWin.close();
+          }
+        }
+      }
+      pdfEngine = "vector";
+    }
+
+    if (payload?.openFolderAfterExport !== false) {
+      await shell.openPath(packetDir).catch(() => {});
+    }
+
+    return {
+      saved: true,
+      folderPath: packetDir,
+      fileCount: writtenFiles.length,
+      files: writtenFiles,
+      engine: pdfEngine,
+    };
+  } catch (err) {
+    return { saved: false, error: err && err.message ? err.message : "Full packet export failed." };
+  }
+});
+

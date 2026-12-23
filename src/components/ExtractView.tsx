@@ -1846,7 +1846,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 <button
                   type="button"
                   onClick={onNormalizeFields}
-                  title="Format CNIC dashes, uppercase IBAN, normalize +92 mobile to 03..., and clean extra spaces"
+                  title="Format CNIC dashes, uppercase IBAN & Latin names/addresses, standardize DD-MM-YYYY dates, normalize +92 mobile to 03..., and clean Urdu OCR spacing/punctuation"
                   className="inline-flex items-center gap-1 text-[#0F172A] font-medium hover:text-[#106C43]"
                 >
                   <Wand2 className="w-3 h-3" aria-hidden="true" />

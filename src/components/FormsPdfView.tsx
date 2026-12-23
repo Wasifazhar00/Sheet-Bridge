@@ -8,18 +8,23 @@ import {
   Download,
   FileSpreadsheet,
   FileText,
+  FolderDown,
   Lock,
+  MessageSquare,
+  Pencil,
   Printer,
   RotateCcw,
   SlidersHorizontal,
   Upload,
   Users,
+  Wand2,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import type {
   ApplicantRole,
   BatchQueueItem,
+  CustomSynonymEntry,
   ExtractionResult,
   FormPrintConfig,
   JointAccountMode,
@@ -55,10 +60,18 @@ import {
   classifyApplicantIncomeStatus,
   resolveIndividualCustomerName,
 } from "../utils/jointExtractor";
-import { validateExtractedFields } from "../utils/validation";
+import {
+  buildPacketFolderName,
+  downloadPacketZip,
+  sanitizePathSegment,
+  type PacketZipFileEntry,
+} from "../utils/packetFolderExport";
+import { normalizeBankingFieldValue, validateExtractedFields } from "../utils/validation";
 import { loadWorkbookBuffer } from "../utils/workbookStorage";
 import { fillWorkbookSurgically, getOutputWorkbookFileName } from "../utils/workbookSurgicalFill";
+import { verifyWorkbookFill, type WorkbookVerificationReport } from "../utils/workbookVerifier";
 import { extractWorkbookVisuals } from "../utils/xlsxStyleReader";
+import { OfflineVerifierChat } from "./OfflineVerifierChat";
 
 interface FormsPdfViewProps {
   profiles: WorkbookProfile[];
@@ -76,6 +89,9 @@ interface FormsPdfViewProps {
   onRecordExportActivity: (summary: string, target: string) => void;
   packetOverrides?: PacketOverridesByType;
   onChangePacketOverrides?: (next: PacketOverridesByType) => void;
+  focusRecordRequest?: { id: string; nonce: number } | null;
+  onUpdateRecordField?: (recordId: string, fieldKey: string, value: string) => void;
+  customSynonyms?: CustomSynonymEntry[];
 }
 
 interface ElectronDesktopApi {
@@ -99,6 +115,20 @@ interface ElectronDesktopApi {
     jobs: { data: Uint8Array; fileName: string; xlsxFileName: string; sheetNames: string[] }[];
     saveXlsxCopies?: boolean;
   }) => Promise<{ saved: boolean; count?: number; folderPath?: string; canceled?: boolean; error?: string }>;
+  exportFullPacketFolder?: (payload: {
+    folderName: string;
+    useNativeExcel: boolean;
+    openFolderAfterExport?: boolean;
+    jobs: { data: Uint8Array; xlsxFileName: string; pdfFileName: string; sheetNames: string[] }[];
+    htmlJobs?: {
+      html: string;
+      pdfFileName: string;
+      paperSize: "A4" | "Letter" | "Legal";
+      landscape: boolean;
+      margins: "narrow" | "normal" | "wide";
+      preferCSSPageSize?: boolean;
+    }[];
+  }) => Promise<{ saved: boolean; folderPath?: string; fileCount?: number; engine?: string; canceled?: boolean; error?: string }>;
   openInExcel?: (payload: {
     data: Uint8Array;
     fileName: string;
@@ -135,6 +165,9 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   onRecordExportActivity,
   packetOverrides = {},
   onChangePacketOverrides,
+  focusRecordRequest = null,
+  onUpdateRecordField,
+  customSynonyms = [],
 }) => {
   const uploadRef = useRef<HTMLInputElement>(null);
   const [workbookBuffer, setWorkbookBuffer] = useState<ArrayBuffer | null>(null);
@@ -169,6 +202,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   });
   const [showPacketChecklist, setShowPacketChecklist] = useState(false);
   const [showPacketEditor, setShowPacketEditor] = useState(false);
+  const [showQuickEdit, setShowQuickEdit] = useState(false);
+  const [showVerifierChat, setShowVerifierChat] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [verificationReport, setVerificationReport] = useState<WorkbookVerificationReport | null>(
+    null
+  );
 
   const desktopApi: ElectronDesktopApi | undefined =
     typeof window !== "undefined"
@@ -299,6 +338,16 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     });
   }, [availableRecords]);
 
+  // Honor "Re-open & Print" requests coming from Batch & Log
+  useEffect(() => {
+    if (!focusRecordRequest) return;
+    const match = availableRecords.find((r) => r.id === focusRecordRequest.id);
+    if (match) {
+      setSelectedRecordIds(new Set([match.id]));
+      setStatusNotice(`Loaded "${match.customerName || match.label}" for review & re-printing.`);
+    }
+  }, [focusRecordRequest?.nonce]);
+
   const rawSelectedRecords = useMemo(
     () => availableRecords.filter((r) => selectedRecordIds.has(r.id)),
     [availableRecords, selectedRecordIds]
@@ -349,7 +398,17 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         value: (rec.values[f.key] ?? "").trim(),
         source: "manual" as const,
       }));
-      const issues = validateExtractedFields(pseudoFields, activeTemplate, true);
+      const isMinorRec =
+        (packetType === "joint-minor-eos" || jointPacketMode === "joint-minor-eos") &&
+        Boolean(rec.incomeStatus?.isDependent);
+      const issues = validateExtractedFields(pseudoFields, activeTemplate, true, {
+        isMinorMode: isMinorRec,
+        referenceTitle:
+          jointPacketMode !== "single" && sharedAccountTitle.trim()
+            ? sharedAccountTitle.trim()
+            : undefined,
+        applicantRole: rec.role,
+      });
       for (const iss of issues) {
         collected.push({
           recordLabel: rec.customerName || rec.label,
@@ -360,7 +419,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       }
     }
     return collected;
-  }, [activeTemplate, activeRecords]);
+  }, [activeTemplate, activeRecords, packetType, jointPacketMode, sharedAccountTitle]);
 
   const handleSwapJointRoles = () => {
     if (rawSelectedRecords.length < 2) return;
@@ -723,8 +782,50 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       mode: parsedTargetRowOverride ? "update" : "auto",
       targetRowOverride: parsedTargetRowOverride,
       allowFormSheetWrites: false,
+      template: activeTemplate,
+      customSynonyms,
+      enableLabelValueCells: true,
     });
     return { buffer: filled.buffer, sheetNames };
+  };
+
+  const handleRunVerifyFill = async () => {
+    if (!activeProfile || !workbookBuffer) return;
+    const targetRec = activeRecords[0];
+    if (!targetRec) {
+      setLoadError("Select at least one applicant/record to verify Excel fill.");
+      return;
+    }
+    setIsVerifying(true);
+    setLoadError(null);
+    setShowVerifierChat(true);
+    try {
+      const filled = await fillWorkbookSurgically({
+        profile: { ...activeProfile, formSheetsReadOnly: true, updateFormDirectSlots: false },
+        sourceBuffer: workbookBuffer,
+        extractedValues: targetRec.values,
+        mode: parsedTargetRowOverride ? "update" : "auto",
+        targetRowOverride: parsedTargetRowOverride,
+        allowFormSheetWrites: false,
+        template: activeTemplate,
+        customSynonyms,
+        enableLabelValueCells: true,
+      });
+      const report = await verifyWorkbookFill({
+        profile: activeProfile,
+        sourceBuffer: workbookBuffer,
+        fillResult: filled,
+        extractedValues: targetRec.values,
+        template: activeTemplate,
+        customSynonyms,
+      });
+      setVerificationReport(report);
+      setStatusNotice(report.headline);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Could not verify workbook fill.");
+    } finally {
+      setIsVerifying(false);
+    }
   };
 
   const handleExportPdfViaExcel = async () => {
@@ -812,6 +913,138 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       );
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : "Batch native Excel PDF export failed.");
+      setStatusNotice(null);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportFullPacketFolder = async () => {
+    if (!activeProfile || !workbookBuffer || pagesToExport.length === 0) return;
+    setIsExporting(true);
+    setLoadError(null);
+    setStatusNotice("Building organized Full Packet folder...");
+    try {
+      const primary = activeRecords[0];
+      const accountNo =
+        primary?.values?.account_number ||
+        activeRecords.find((r) => r.values?.account_number?.trim())?.values.account_number ||
+        "";
+      const displayName =
+        jointPacketMode !== "single" && sharedAccountTitle.trim()
+          ? sharedAccountTitle.trim()
+          : primary?.customerName || primary?.values?.title_of_account || primary?.label || "";
+      const folderName = buildPacketFolderName(accountNo, displayName, activeProfile.fileName);
+      const defaultSheetNames = Array.from(new Set(pagesToExport.map((p) => p.sheetName)));
+      const targets = activeRecords.length > 0 ? activeRecords : [];
+
+      const excelJobs: {
+        data: Uint8Array;
+        xlsxFileName: string;
+        pdfFileName: string;
+        sheetNames: string[];
+      }[] = [];
+
+      if (targets.length === 0) {
+        const base = sanitizePathSegment(activeProfile.fileName.replace(/\.xlsx$/i, ""), 48);
+        excelJobs.push({
+          data: new Uint8Array(workbookBuffer),
+          xlsxFileName: `${base}_Filled.xlsx`,
+          pdfFileName: `${base}_Forms.pdf`,
+          sheetNames: defaultSheetNames,
+        });
+      } else {
+        for (let i = 0; i < targets.length; i++) {
+          const rec = targets[i];
+          const { buffer } = await buildFilledCopyForNativeExcel(rec);
+          const recSheetNames = sheetNamesByRecordId?.[rec.id]?.length
+            ? sheetNamesByRecordId[rec.id]
+            : defaultSheetNames;
+          const personTag = sanitizePathSegment(rec.customerName || rec.label || `Applicant_${i + 1}`, 38);
+          const roleTag =
+            targets.length > 1
+              ? rec.incomeStatus?.isDependent
+                ? "_Dependent"
+                : jointPacketMode !== "single"
+                ? "_Provider"
+                : `_Holder${i + 1}`
+              : "";
+          const baseName = `${personTag}${roleTag}`;
+          excelJobs.push({
+            data: new Uint8Array(buffer),
+            xlsxFileName: `${baseName}.xlsx`,
+            pdfFileName: `${baseName}_Forms.pdf`,
+            sheetNames: recSheetNames,
+          });
+        }
+      }
+
+      // Desktop Electron: save named subfolder with filled .xlsx + native Excel PDF (or vector PDF fallback)
+      if (desktopApi?.isElectron && typeof desktopApi.exportFullPacketFolder === "function") {
+        const htmlJobs = !hasNativeExcel
+          ? excelJobs.map((job, idx) => {
+              const rec = targets[idx];
+              const recPages = rec
+                ? pagesToExport.filter((p) => p.recordLabel === rec.label || !rec || targets.length === 1)
+                : pagesToExport;
+              const usePages = recPages.length > 0 ? recPages : pagesToExport;
+              return {
+                html: buildPrintableDocumentHtml(usePages, config, activeProfile.fileName),
+                pdfFileName: job.pdfFileName,
+                paperSize: config.paperSize,
+                landscape: config.orientation === "landscape",
+                margins: config.margins,
+                preferCSSPageSize: config.useExcelPrintSetup !== false,
+              };
+            })
+          : undefined;
+
+        const res = await desktopApi.exportFullPacketFolder({
+          folderName,
+          useNativeExcel: hasNativeExcel,
+          openFolderAfterExport: true,
+          jobs: excelJobs,
+          htmlJobs,
+        });
+        if (res.canceled) {
+          setStatusNotice(null);
+          return;
+        }
+        if (!res.saved) {
+          throw new Error(res.error || "Full packet folder export failed.");
+        }
+        setStatusNotice(
+          `Saved Full Packet (${res.fileCount || excelJobs.length} files${
+            res.engine === "excel" ? ", native Excel PDFs" : res.engine === "vector" ? ", vector PDFs" : ""
+          }) in: ${res.folderPath || folderName}`
+        );
+        onRecordExportActivity(
+          `Exported Full Packet folder "${folderName}" (${res.fileCount || excelJobs.length} files)`,
+          res.folderPath || folderName
+        );
+        return;
+      }
+
+      // Web / PWA fallback: download organized .zip containing <folderName>/ with filled .xlsx + print HTML
+      const zipEntries: PacketZipFileEntry[] = [];
+      for (const job of excelJobs) {
+        zipEntries.push({ fileName: job.xlsxFileName, data: job.data });
+      }
+      const printHtml = buildPrintableDocumentHtml(pagesToExport, config, activeProfile.fileName);
+      zipEntries.push({
+        fileName: `${folderName}_Print_Forms.html`,
+        data: printHtml,
+      });
+      const zipRes = await downloadPacketZip(folderName, zipEntries);
+      setStatusNotice(
+        `Downloaded organized packet "${zipRes.fileName}" (${zipRes.count} files in folder "${folderName}/").`
+      );
+      onRecordExportActivity(
+        `Exported Full Packet ZIP "${zipRes.fileName}" (${zipRes.count} files)`,
+        zipRes.fileName
+      );
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Full packet export failed.");
       setStatusNotice(null);
     } finally {
       setIsExporting(false);
@@ -963,6 +1196,35 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => {
+              setShowVerifierChat((v) => !v);
+              if (!verificationReport && activeProfile && workbookBuffer && activeRecords[0]) {
+                handleRunVerifyFill();
+              }
+            }}
+            disabled={!activeProfile || !workbookBuffer}
+            title="Open offline PDF & Excel verifier chatbot to check filled cells, Label:Value rows, wrong-field risks, and print area preservation"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border disabled:opacity-45 whitespace-nowrap ${
+              showVerifierChat
+                ? "text-[#14532D] bg-[#DCFCE7] border-[#86EFAC]"
+                : "text-[#0F172A] bg-white border-[#D4DAE3] hover:bg-[#F8FAFC]"
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+            Verify &amp; Chat
+          </button>
+          <button
+            type="button"
+            onClick={handleExportFullPacketFolder}
+            disabled={pagesToExport.length === 0 || isExporting || !workbookBuffer}
+            title="Export organized subfolder (AccountNo - Name) with filled .xlsx and PDFs together (downloads .zip in browser)"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] disabled:opacity-45 whitespace-nowrap"
+          >
+            <FolderDown className="w-3.5 h-3.5" aria-hidden="true" />
+            Full Packet
+          </button>
+          <button
+            type="button"
             onClick={handleExportPdf}
             disabled={pagesToExport.length === 0 || isExporting}
             className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md disabled:opacity-45 whitespace-nowrap ${
@@ -989,6 +1251,17 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
           <span>{statusNotice}</span>
         </div>
       )}
+
+      <OfflineVerifierChat
+        open={showVerifierChat}
+        onClose={() => setShowVerifierChat(false)}
+        profile={activeProfile}
+        report={verificationReport}
+        isVerifying={isVerifying}
+        extractedValues={activeRecords[0]?.values || currentExtraction?.rowValues || {}}
+        recordLabel={activeRecords[0]?.customerName || activeRecords[0]?.label || ""}
+        onRunVerify={handleRunVerifyFill}
+      />
 
       {!activeProfile ? (
         <div className="bg-white border border-[#E2E6EC] rounded-lg px-8 py-14 text-center">
@@ -1626,6 +1899,75 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                             Combine selected joint holders into 1 shared form packet (maps Joint/2nd Applicant labels automatically)
                           </span>
                         </label>
+                      )}
+                    </div>
+                  )}
+                  {onUpdateRecordField && activeTemplate && rawSelectedRecords[0] && (
+                    <div className="border-t border-[#ECEFF4] bg-[#FAFBFD]">
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickEdit((v) => !v)}
+                        className="w-full px-4 py-2 flex items-center justify-between text-[11px] font-medium text-[#334155] hover:text-[#106C43]"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Pencil className="w-3 h-3" aria-hidden="true" />
+                          Quick edit: {rawSelectedRecords[0].customerName || rawSelectedRecords[0].label}
+                        </span>
+                        {showQuickEdit ? (
+                          <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                      {showQuickEdit && (
+                        <div className="px-4 pb-3 space-y-2 border-t border-[#ECEFF4]">
+                          <div className="pt-2 flex items-center justify-between text-[10px] text-[#64748B]">
+                            <span>Changes apply live to preview, .xlsx &amp; PDF</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const rec = rawSelectedRecords[0];
+                                let changed = 0;
+                                for (const f of activeTemplate.fields) {
+                                  const raw = rec.values[f.key] ?? "";
+                                  if (!raw.trim()) continue;
+                                  const norm = normalizeBankingFieldValue(f.key, raw, f.type);
+                                  if (norm !== raw) {
+                                    onUpdateRecordField(rec.id, f.key, norm);
+                                    changed += 1;
+                                  }
+                                }
+                                setStatusNotice(
+                                  changed > 0
+                                    ? `Cleaned & formatted ${changed} ${changed === 1 ? "field" : "fields"}.`
+                                    : "Selected record is already cleanly formatted."
+                                );
+                              }}
+                              className="inline-flex items-center gap-1 text-[#106C43] font-semibold hover:underline"
+                            >
+                              <Wand2 className="w-3 h-3" aria-hidden="true" />
+                              Clean format
+                            </button>
+                          </div>
+                          <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                            {activeTemplate.fields.map((f) => {
+                              const rec = rawSelectedRecords[0];
+                              const val = rec.values[f.key] ?? "";
+                              return (
+                                <label key={f.id} className="block space-y-0.5 text-[10px]">
+                                  <span className="text-[#64748B] truncate block">{f.label}</span>
+                                  <input
+                                    type="text"
+                                    dir="auto"
+                                    value={val}
+                                    onChange={(e) => onUpdateRecordField(rec.id, f.key, e.target.value)}
+                                    className="w-full px-2 py-1 text-[11px] text-[#0F172A] bg-white border border-[#D4DAE3] rounded focus:outline-none focus:ring-1 focus:ring-[#106C43]"
+                                  />
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
                       )}
                     </div>
                   )}
