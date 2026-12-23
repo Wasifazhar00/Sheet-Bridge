@@ -32,10 +32,59 @@ jobs:
         shell: pwsh
         run: |
           if (Test-Path package-lock.json) {
-            npm ci --no-audit --no-fund --legacy-peer-deps
+            npm ci --no-audit --no-fund --legacy-peer-deps --include=optional
           } else {
-            npm install --no-audit --no-fund --legacy-peer-deps
+            npm install --no-audit --no-fund --legacy-peer-deps --include=optional
           }
+
+      - name: Ensure Windows x64 native build binaries
+        shell: pwsh
+        run: |
+          $script = @'
+          const fs = require("fs");
+          const path = require("path");
+          const root = "node_modules";
+          const needed = [];
+          for (const entry of fs.readdirSync(root)) {
+            if (entry === ".bin") continue;
+            const full = path.join(root, entry);
+            if (!fs.statSync(full).isDirectory()) continue;
+            const rels = entry.startsWith("@")
+              ? fs.readdirSync(full).map((sub) => path.join(entry, sub))
+              : [entry];
+            for (const rel of rels) {
+              const pkgPath = path.join(root, rel, "package.json");
+              if (!fs.existsSync(pkgPath)) continue;
+              let pkg;
+              try { pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")); } catch { continue; }
+              const opt = pkg.optionalDependencies || {};
+              for (const [dep, ver] of Object.entries(opt)) {
+                if (
+                  dep.includes("win32") &&
+                  dep.includes("x64") &&
+                  !dep.includes("gnu") &&
+                  !dep.includes("ia32") &&
+                  !dep.includes("arm") &&
+                  !dep.startsWith("@napi-rs/canvas") &&
+                  !fs.existsSync(path.join(root, dep)) &&
+                  !fs.existsSync(path.join(root, rel, "node_modules", dep))
+                ) {
+                  needed.push(`${dep}@${ver}`);
+                }
+              }
+            }
+          }
+          console.log([...new Set(needed)].join(" "));
+          '@
+          $missing = (($script | node --input-type=commonjs -) -join " ").Trim()
+          if ($missing) {
+            Write-Host "Installing missing Windows x64 native binaries: $missing"
+            $pkgs = $missing -split "\s+"
+            npm install --no-save --no-audit --no-fund --legacy-peer-deps --package-lock=false @pkgs
+          } else {
+            Write-Host "All Windows x64 native build binaries are already installed."
+          }
+          node --input-type=commonjs -e "require('lightningcss'); require('@tailwindcss/oxide'); console.log('Native CSS/Tailwind binaries verified.');"
 
       - name: Type-check TypeScript and validate Electron scripts
         shell: pwsh
