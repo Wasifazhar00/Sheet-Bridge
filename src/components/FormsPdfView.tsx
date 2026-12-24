@@ -10,7 +10,6 @@ import {
   FileText,
   FolderDown,
   Lock,
-  MessageSquare,
   Pencil,
   Printer,
   RotateCcw,
@@ -76,9 +75,7 @@ import {
   fillWorkbookSurgically,
   getOutputWorkbookFileName,
 } from "../utils/workbookSurgicalFill";
-import { verifyWorkbookFill, type WorkbookVerificationReport } from "../utils/workbookVerifier";
 import { extractWorkbookVisuals } from "../utils/xlsxStyleReader";
-import { OfflineVerifierChat } from "./OfflineVerifierChat";
 
 interface FormsPdfViewProps {
   profiles: WorkbookProfile[];
@@ -112,6 +109,8 @@ interface FormsPdfViewProps {
   onDeleteMasterRow?: (rowId: string) => void;
   onClearCurrentPdf?: () => void;
   onClearAllApplicants?: () => void;
+  selectedFieldKeys?: Set<string>;
+  activeFormSheetNames?: Set<string> | null;
 }
 
 interface ElectronDesktopApi {
@@ -153,6 +152,10 @@ interface ElectronDesktopApi {
     data: Uint8Array;
     fileName: string;
   }) => Promise<{ opened: boolean; filePath?: string; error?: string }>;
+  printHtml?: (payload: {
+    html: string;
+    landscape?: boolean;
+  }) => Promise<{ printed: boolean; canceled?: boolean; error?: string }>;
 }
 
 const DEFAULT_CONFIG: FormPrintConfig = {
@@ -163,7 +166,7 @@ const DEFAULT_CONFIG: FormPrintConfig = {
   showGridlines: true,
   showHeaderFooter: false,
   headerTitle: "",
-  autoFillFormSlots: true,
+  autoFillFormSlots: false,
   includeEmptyRows: true,
   pageRange: "",
   useExcelPrintSetup: true,
@@ -281,6 +284,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   onDeleteMasterRow,
   onClearCurrentPdf,
   onClearAllApplicants,
+  selectedFieldKeys,
+  activeFormSheetNames,
 }) => {
   const uploadRef = useRef<HTMLInputElement>(null);
   const [workbookBuffer, setWorkbookBuffer] = useState<ArrayBuffer | null>(null);
@@ -311,8 +316,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const [pdfEngine, setPdfEngine] = useState<"builtin" | "excel">("builtin");
   const [config, setConfig] = useState<FormPrintConfig>(DEFAULT_CONFIG);
 
-  // Smart Account-Type Form Packet rules state
-  const [usePacketRules, setUsePacketRules] = useState(false);
+  // Smart Account-Type Form Packet rules state (enabled by default so Account Type auto-selects matching forms!)
+  const [usePacketRules, setUsePacketRules] = useState(true);
   const [localPacketType, setLocalPacketType] = useState<AccountPacketType>("asaan");
   const packetType = controlledPacketType ?? localPacketType;
   const setPacketType = (t: AccountPacketType) => {
@@ -338,11 +343,6 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const [showPacketChecklist, setShowPacketChecklist] = useState(false);
   const [showPacketEditor, setShowPacketEditor] = useState(false);
   const [showQuickEdit, setShowQuickEdit] = useState(false);
-  const [showVerifierChat, setShowVerifierChat] = useState(false);
-  const [isVerifying, setIsVerifying] = useState(false);
-  const [verificationReport, setVerificationReport] = useState<WorkbookVerificationReport | null>(
-    null
-  );
 
   const desktopApi: ElectronDesktopApi | undefined =
     typeof window !== "undefined"
@@ -426,10 +426,9 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     setVisualsBySheet({});
     setLoadError(null);
     setStatusNotice(null);
-    setVerificationReport(null);
     if (!activeProfile) return;
 
-    // Default to Form sheets if any exist, otherwise all sheets
+    // Default to Form sheets if any exist; packet sync effect narrows this automatically when Account Packet rules are active
     const formSheets = activeProfile.sheets.filter((s) => s.role === "form").map((s) => s.name);
     const defaultSet = formSheets.length > 0 ? formSheets : activeProfile.sheets.map((s) => s.name);
     setSelectedSheets(new Set(defaultSet));
@@ -534,11 +533,6 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
 
   const effectiveTargetRow = parsedTargetRowOverride ?? detectedSourceRow ?? undefined;
 
-  const primaryRecordId = activeRecords[0]?.id ?? "";
-  useEffect(() => {
-    setVerificationReport(null);
-  }, [primaryRecordId]);
-
   const sanityIssues = useMemo(() => {
     if (!activeTemplate || activeRecords.length === 0) return [];
     const collected: { recordLabel: string; fieldLabel: string; message: string; severity: "error" | "warning" }[] = [];
@@ -601,6 +595,19 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     currentExtraction,
     packetOverrides,
   ]);
+
+  const resolvedPacketSig = useMemo(
+    () => (resolvedPacket ? Array.from(resolvedPacket.allSelectedSheets).sort().join("|") : ""),
+    [resolvedPacket]
+  );
+
+  // Auto-sync selected form sheets whenever active workbook, Account Type, Category, Sign Differ/N/A, or overrides update
+  useEffect(() => {
+    if (!activeProfile || !usePacketRules || !resolvedPacket) return;
+    if (resolvedPacket.allSelectedSheets.size > 0) {
+      setSelectedSheets(new Set(resolvedPacket.allSelectedSheets));
+    }
+  }, [activeProfile?.id, usePacketRules, resolvedPacketSig, resolvedPacket]);
 
   const applyPacketSelection = (
     nextType: AccountPacketType,
@@ -817,6 +824,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   );
 
   const toggleSheet = (name: string) => {
+    setUsePacketRules(false);
     setSelectedSheets((prev) => {
       const next = new Set(prev);
       if (next.has(name)) next.delete(name);
@@ -846,14 +854,29 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const handlePrintSelected = async () => {
     if (!activeProfile || pagesToExport.length === 0) return;
     setIsExporting(true);
+    setLoadError(null);
     setStatusNotice(null);
     try {
       const html = buildPrintableDocumentHtml(pagesToExport, config, activeProfile.fileName);
-      await printHtmlViaHiddenFrame(html);
+      const firstPs =
+        config.useExcelPrintSetup !== false ? pagesToExport[0]?.printSetup : undefined;
+      const isLandscape = (firstPs?.orientation || config.orientation) === "landscape";
+
+      if (desktopApi?.isElectron && typeof desktopApi.printHtml === "function") {
+        const res = await desktopApi.printHtml({ html, landscape: isLandscape });
+        if (res.canceled) return;
+        if (!res.printed && res.error) {
+          throw new Error(res.error);
+        }
+      } else {
+        await printHtmlViaHiddenFrame(html);
+      }
       onRecordExportActivity(
         `Opened print preview for ${pagesToExport.length} form ${pagesToExport.length === 1 ? "page" : "pages"}`,
         activeProfile.fileName
       );
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Could not open print preview.");
     } finally {
       setIsExporting(false);
     }
@@ -953,57 +976,24 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     if (!targetRec) {
       return { buffer: workbookBuffer, sheetNames };
     }
+    const packetSheets =
+      activeFormSheetNames ??
+      (resolvedPacket?.allSelectedSheets?.size ? resolvedPacket.allSelectedSheets : selectedSheets);
     const filled = await fillWorkbookSurgically({
       profile: { ...activeProfile, formSheetsReadOnly: true, updateFormDirectSlots: false },
       sourceBuffer: workbookBuffer,
       extractedValues: targetRec.values,
+      selectedFieldKeys,
       mode: effectiveTargetRow ? "update" : "auto",
       targetRowOverride: effectiveTargetRow,
       allowFormSheetWrites: false,
       template: activeTemplate,
       customSynonyms,
       enableLabelValueCells: true,
+      packetType,
+      activeFormSheetNames: packetSheets,
     });
     return { buffer: filled.buffer, sheetNames };
-  };
-
-  const handleRunVerifyFill = async () => {
-    if (!activeProfile || !workbookBuffer) return;
-    const targetRec = activeRecords[0];
-    if (!targetRec) {
-      setLoadError("Select at least one applicant/record to verify Excel fill.");
-      return;
-    }
-    setIsVerifying(true);
-    setLoadError(null);
-    setShowVerifierChat(true);
-    try {
-      const filled = await fillWorkbookSurgically({
-        profile: { ...activeProfile, formSheetsReadOnly: true, updateFormDirectSlots: false },
-        sourceBuffer: workbookBuffer,
-        extractedValues: targetRec.values,
-        mode: effectiveTargetRow ? "update" : "auto",
-        targetRowOverride: effectiveTargetRow,
-        allowFormSheetWrites: false,
-        template: activeTemplate,
-        customSynonyms,
-        enableLabelValueCells: true,
-      });
-      const report = await verifyWorkbookFill({
-        profile: activeProfile,
-        sourceBuffer: workbookBuffer,
-        fillResult: filled,
-        extractedValues: targetRec.values,
-        template: activeTemplate,
-        customSynonyms,
-      });
-      setVerificationReport(report);
-      setStatusNotice(report.headline);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Could not verify workbook fill.");
-    } finally {
-      setIsVerifying(false);
-    }
   };
 
   const handleExportPdfViaExcel = async () => {
@@ -1159,7 +1149,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
 
       // Desktop Electron: save named subfolder with filled .xlsx + native Excel PDF (or vector PDF fallback)
       if (desktopApi?.isElectron && typeof desktopApi.exportFullPacketFolder === "function") {
-        const useNativeForPacket = pdfEngine === "excel" && hasNativeExcel;
+        const useNativeForPacket = pdfEngine === "excel";
         const htmlJobs = !useNativeForPacket
           ? excelJobs.map((job, idx) => {
               const rec = targets[idx];
@@ -1345,25 +1335,6 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
           <span className="h-5 w-px bg-[#E2E6EC] hidden sm:inline-block" aria-hidden="true" />
           <button
             type="button"
-            onClick={() => {
-              setShowVerifierChat((v) => !v);
-              if (!verificationReport && activeProfile && workbookBuffer && activeRecords[0]) {
-                handleRunVerifyFill();
-              }
-            }}
-            disabled={!activeProfile || !workbookBuffer}
-            title="Open offline PDF & Excel verifier chatbot to check filled cells, Label:Value rows, wrong-field risks, and print area preservation"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border disabled:opacity-45 whitespace-nowrap ${
-              showVerifierChat
-                ? "text-[#14532D] bg-[#DCFCE7] border-[#86EFAC]"
-                : "text-[#0F172A] bg-white border-[#D4DAE3] hover:bg-[#F8FAFC]"
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
-            Verify &amp; Chat
-          </button>
-          <button
-            type="button"
             onClick={handlePrintSelected}
             disabled={pagesToExport.length === 0 || isExporting}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
@@ -1372,7 +1343,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             Print ({pagesToExport.length})
           </button>
           <span className="h-5 w-px bg-[#E2E6EC] hidden sm:inline-block" aria-hidden="true" />
-          {desktopApi?.isElectron && hasNativeExcel && (
+          {desktopApi?.isElectron && (
             <>
               <button
                 type="button"
@@ -1411,13 +1382,13 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
           <button
             type="button"
             onClick={
-              pdfEngine === "excel" && desktopApi?.isElectron && hasNativeExcel
+              pdfEngine === "excel" && desktopApi?.isElectron
                 ? handleExportPdfViaExcel
                 : handleExportPdf
             }
             disabled={pagesToExport.length === 0 || isExporting}
             title={
-              pdfEngine === "excel" && desktopApi?.isElectron && hasNativeExcel
+              pdfEngine === "excel" && desktopApi?.isElectron
                 ? "Runs Microsoft Excel silently in the background to export exact native Print Area PDFs"
                 : "Exports the exact same layout shown in Live Preview and Print"
             }
@@ -1426,7 +1397,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             {isExporting
               ? "Preparing..."
-              : pdfEngine === "excel" && desktopApi?.isElectron && hasNativeExcel
+              : pdfEngine === "excel" && desktopApi?.isElectron
               ? `Export PDF via Excel (${pagesToExport.length})`
               : `Export PDF (${pagesToExport.length})`}
           </button>
@@ -1464,17 +1435,6 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         </div>
       )}
 
-      <OfflineVerifierChat
-        open={showVerifierChat}
-        onClose={() => setShowVerifierChat(false)}
-        profile={activeProfile}
-        report={verificationReport}
-        isVerifying={isVerifying}
-        extractedValues={activeRecords[0]?.values || currentExtraction?.rowValues || {}}
-        recordLabel={activeRecords[0]?.customerName || activeRecords[0]?.label || ""}
-        onRunVerify={handleRunVerifyFill}
-      />
-
       {!activeProfile ? (
         <div className="bg-white border border-[#E2E6EC] rounded-lg px-8 py-14 text-center">
           <div className="w-12 h-12 mx-auto rounded-md bg-[#F1F5F9] text-[#475569] flex items-center justify-center">
@@ -1510,27 +1470,32 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 <div className="flex items-center gap-2 text-[11px]">
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      setUsePacketRules(false);
                       setSelectedSheets(
                         new Set(activeProfile.sheets.filter((s) => s.role === "form").map((s) => s.name))
-                      )
-                    }
+                      );
+                    }}
                     className="text-[#106C43] font-medium hover:underline"
                   >
                     Forms
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      setSelectedSheets(new Set(activeProfile.sheets.map((s) => s.name)))
-                    }
+                    onClick={() => {
+                      setUsePacketRules(false);
+                      setSelectedSheets(new Set(activeProfile.sheets.map((s) => s.name)));
+                    }}
                     className="text-[#334155] hover:underline"
                   >
                     All
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSelectedSheets(new Set())}
+                    onClick={() => {
+                      setUsePacketRules(false);
+                      setSelectedSheets(new Set());
+                    }}
                     className="text-[#64748B] hover:underline"
                   >
                     None
@@ -1558,6 +1523,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                     ["asaan", "Asaan Account"],
                     ["business", "Business / Self-Emp"],
                     ["salaried", "Salaried / Govt"],
+                    ["remittance", "Home Remittance"],
                     ["joint-minor-eos", "Joint Minor (E/S)"],
                   ] as const).map(([key, label]) => {
                     const active = usePacketRules && packetType === key;
@@ -2262,7 +2228,11 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-[#0F172A]">PDF Engine (Optional)</span>
                   <span className="text-[10px] text-[#64748B]">
-                    {desktopApi?.isElectron && hasNativeExcel ? "Excel ready" : "Desktop optional"}
+                    {desktopApi?.isElectron
+                      ? hasNativeExcel
+                        ? "Excel ready"
+                        : "Windows Excel"
+                      : "Desktop optional"}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -2291,7 +2261,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 </div>
                 <p className="text-[10px] text-[#64748B] leading-snug">
                   {pdfEngine === "excel"
-                    ? desktopApi?.isElectron && hasNativeExcel
+                    ? desktopApi?.isElectron
                       ? "Microsoft Excel runs silently in the background to export exact Print Areas, page breaks, fonts & logos."
                       : "Available in the Windows Desktop app when Microsoft Excel is installed. Using Built-in PDF/Print in browser."
                     : "Built-in PDF matches Live Preview and direct Print identically."}

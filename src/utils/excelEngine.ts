@@ -175,68 +175,189 @@ export interface ImportedSheetResult {
   sheetName: string;
 }
 
+function findBestMasterSheetName(wb: XLSX.WorkBook): string {
+  const names = wb.SheetNames || [];
+  if (names.length === 0) return "";
+  const exactData = names.find((n) => /^(data|master|master[\s_-]*data|records|database)$/i.test(n.trim()));
+  if (exactData) return exactData;
+  const fuzzyData = names.find((n) => /(master|data|customer|applicant|records)/i.test(n));
+  return fuzzyData || names[0];
+}
+
+function detectHorizontalHeaderRowIdx(aoa: unknown[][]): number {
+  const limit = Math.min(aoa.length, 20);
+  let bestIdx = -1;
+  let bestScore = -1;
+  for (let r = 0; r < limit; r++) {
+    const row = aoa[r] || [];
+    const nonEmpty = row.map((v) => String(v ?? "").trim()).filter(Boolean);
+    if (nonEmpty.length < 2) continue;
+    const shortLabels = nonEmpty.filter((v) => v.length >= 2 && v.length <= 42);
+    const unique = new Set(shortLabels.map((v) => v.toLowerCase()));
+    const score = unique.size * 3 + shortLabels.length - (r * 0.25);
+    if (unique.size >= 2 && score > bestScore) {
+      bestScore = score;
+      bestIdx = r;
+    }
+  }
+  return bestIdx;
+}
+
+function detectVerticalKvPairs(
+  aoa: unknown[][]
+): { labelCol: number; valueCol: number; pairs: { rowIdx: number; label: string; value: string }[] } | null {
+  const colPairVotes = new Map<string, number>();
+  const rowLimit = Math.min(aoa.length, 250);
+  for (let r = 0; r < rowLimit; r++) {
+    const row = aoa[r] || [];
+    for (let c = 0; c < Math.min(row.length - 1, 16); c++) {
+      const lbl = String(row[c] ?? "").trim();
+      const val = String(row[c + 1] ?? "").trim();
+      if (!lbl || lbl.length < 2 || lbl.length > 52) continue;
+      if (/^\d+$/.test(lbl)) continue;
+      const lblWords = lbl.split(/\s+/).length;
+      if (lblWords > 8) continue;
+      const key = `${c}:${c + 1}`;
+      colPairVotes.set(key, (colPairVotes.get(key) || 0) + (val ? 2 : 1));
+    }
+  }
+
+  let bestPairKey = "";
+  let bestVotes = 0;
+  for (const [k, v] of colPairVotes.entries()) {
+    if (v > bestVotes) {
+      bestVotes = v;
+      bestPairKey = k;
+    }
+  }
+  if (!bestPairKey || bestVotes < 6) return null;
+
+  const [lcStr, vcStr] = bestPairKey.split(":");
+  const labelCol = Number(lcStr);
+  const valueCol = Number(vcStr);
+  const pairs: { rowIdx: number; label: string; value: string }[] = [];
+  for (let r = 0; r < rowLimit; r++) {
+    const row = aoa[r] || [];
+    const rawLbl = String(row[labelCol] ?? "").replace(/[:：]+$/, "").trim();
+    const rawVal = String(row[valueCol] ?? "").trim();
+    if (!rawLbl || rawLbl.length < 2 || rawLbl.length > 60) continue;
+    // Skip section banner rows (ALL CAPS banners with empty value and no field tokens)
+    if (!rawVal && rawLbl === rawLbl.toUpperCase() && rawLbl.length > 14 && /DETAILS|INFORMATION|SECTION/i.test(rawLbl)) {
+      continue;
+    }
+    pairs.push({ rowIdx: r, label: rawLbl, value: rawVal });
+  }
+  return pairs.length >= 5 ? { labelCol, valueCol, pairs } : null;
+}
+
+function inferFieldType(label: string): FieldRule["type"] {
+  const lower = label.toLowerCase();
+  if (/total|amount|price|cost|tax|vat|gst|subtotal|salary|income|rate|balance|fee|shipping/.test(lower)) return "currency";
+  if (/date|dob|birth|day|issued|due|expiry/.test(lower)) return "date";
+  if (/email|e-mail/.test(lower)) return "email";
+  if (/phone|tel|mobile|cell|contact/.test(lower)) return "phone";
+  if (/qty|quantity|count|packages|units|weight/.test(lower)) return "number";
+  return "text";
+}
+
 /**
  * Reads an existing Excel (.xlsx / .xls) or CSV master sheet so the user can
- * import its exact column headers and existing rows, then auto-fill new PDF rows into it.
+ * import its exact column headers and existing rows, handling both horizontal tables
+ * (even with offset headers) and vertical Key-Value ("Label | Value") Master Data sheets.
  */
 export async function importExistingMasterSheet(file: File): Promise<ImportedSheetResult> {
   const buffer = await file.arrayBuffer();
   const wb = XLSX.read(buffer, { type: "array" });
-  const firstSheetName = wb.SheetNames[0];
-  if (!firstSheetName) {
+  const targetSheetName = findBestMasterSheetName(wb);
+  if (!targetSheetName) {
     throw new Error("The selected spreadsheet has no sheets.");
   }
 
-  const ws = wb.Sheets[firstSheetName];
+  const ws = wb.Sheets[targetSheetName];
   const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: "" });
   if (aoa.length === 0) {
-    throw new Error("The first sheet is empty.");
+    throw new Error(`Sheet "${targetSheetName}" is empty.`);
   }
 
-  const rawHeaders = (aoa[0] as unknown[]).map((h) => String(h ?? "").trim());
+  const baseName = file.name.replace(/\.(xlsx|xls|csv)$/i, "");
+  const templateId = `tpl-imp-${Date.now()}`;
+
+  // Try vertical Key-Value Master sheet first when few columns span many labeled rows
+  const verticalKv = detectVerticalKvPairs(aoa);
+  const headerRowIdx = detectHorizontalHeaderRowIdx(aoa);
+  const horizColCount =
+    headerRowIdx >= 0
+      ? (aoa[headerRowIdx] || []).filter((c) => String(c ?? "").trim().length > 0).length
+      : 0;
+
+  if (verticalKv && (horizColCount <= 3 || verticalKv.pairs.length >= horizColCount * 2)) {
+    const fields: FieldRule[] = verticalKv.pairs.map((p, i) => ({
+      id: `imp-${Date.now()}-${i}`,
+      key: toSlugKey(p.label, i),
+      label: p.label,
+      type: inferFieldType(p.label),
+      required: i < 2,
+      anchors: [p.label.toLowerCase()],
+      regex: "",
+    }));
+
+    const template: SheetTemplate = {
+      id: templateId,
+      name: baseName,
+      sheetName: targetSheetName.slice(0, 31),
+      description: `Imported vertical Master sheet from ${file.name}.`,
+      detectKeywords: fields.slice(0, 6).map((f) => f.label.toLowerCase()),
+      fields,
+      isCustom: true,
+    };
+
+    const rowValues: Record<string, string> = {};
+    let hasValue = false;
+    verticalKv.pairs.forEach((p, i) => {
+      rowValues[fields[i].key] = p.value;
+      if (p.value) hasValue = true;
+    });
+
+    const rows: MasterRow[] = hasValue
+      ? [
+          {
+            id: `row-imp-${Date.now()}-0`,
+            templateId,
+            sourceFile: file.name,
+            addedAt: new Date().toISOString(),
+            pageCount: 0,
+            values: rowValues,
+          },
+        ]
+      : [];
+
+    return { template, rows, sheetName: targetSheetName };
+  }
+
+  const effectiveHeaderIdx = headerRowIdx >= 0 ? headerRowIdx : 0;
+  const rawHeaders = ((aoa[effectiveHeaderIdx] || []) as unknown[]).map((h) => String(h ?? "").trim());
   const validHeaders = rawHeaders
     .map((label, idx) => ({ label, idx }))
     .filter((h) => h.label.length > 0 && h.label !== "Source PDF" && h.label !== "Added Date");
 
   if (validHeaders.length === 0) {
-    throw new Error("No column headers found in row 1 of the spreadsheet.");
+    throw new Error(`No column headers found in "${targetSheetName}".`);
   }
 
-  const fields: FieldRule[] = validHeaders.map((h, i) => {
-    const lower = h.label.toLowerCase();
-    const isCurrency = /total|amount|price|cost|tax|vat|gst|subtotal|salary|rate|balance|fee|shipping/.test(lower);
-    const isDate = /date|day|issued|due/.test(lower);
-    const isEmail = /email|e-mail/.test(lower);
-    const isPhone = /phone|tel|mobile/.test(lower);
-    const isNumber = /qty|quantity|count|packages|units|weight/.test(lower);
+  const fields: FieldRule[] = validHeaders.map((h, i) => ({
+    id: `imp-${Date.now()}-${i}`,
+    key: toSlugKey(h.label, i),
+    label: h.label,
+    type: inferFieldType(h.label),
+    required: i < 2,
+    anchors: [h.label.toLowerCase()],
+    regex: "",
+  }));
 
-    return {
-      id: `imp-${Date.now()}-${i}`,
-      key: toSlugKey(h.label, i),
-      label: h.label,
-      type: isCurrency
-        ? "currency"
-        : isDate
-        ? "date"
-        : isEmail
-        ? "email"
-        : isPhone
-        ? "phone"
-        : isNumber
-        ? "number"
-        : "text",
-      required: i < 2,
-      anchors: [h.label.toLowerCase()],
-      regex: "",
-    };
-  });
-
-  const baseName = file.name.replace(/\.(xlsx|xls|csv)$/i, "");
-  const templateId = `tpl-imp-${Date.now()}`;
   const template: SheetTemplate = {
     id: templateId,
     name: baseName,
-    sheetName: firstSheetName.slice(0, 31),
+    sheetName: targetSheetName.slice(0, 31),
     description: `Imported columns from ${file.name}.`,
     detectKeywords: fields.slice(0, 5).map((f) => f.label.toLowerCase()),
     fields,
@@ -244,7 +365,7 @@ export async function importExistingMasterSheet(file: File): Promise<ImportedShe
   };
 
   const rows: MasterRow[] = [];
-  for (let r = 1; r < aoa.length; r++) {
+  for (let r = effectiveHeaderIdx + 1; r < aoa.length; r++) {
     const rawRow = aoa[r] as unknown[];
     const hasAny = rawRow.some((cell) => String(cell ?? "").trim() !== "");
     if (!hasAny) continue;
@@ -268,5 +389,5 @@ export async function importExistingMasterSheet(file: File): Promise<ImportedShe
     });
   }
 
-  return { template, rows, sheetName: firstSheetName };
+  return { template, rows, sheetName: targetSheetName };
 }

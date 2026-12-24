@@ -420,6 +420,48 @@ async function renderHtmlToPdfFile(html, outPdfPath, options = {}) {
   }
 }
 
+ipcMain.handle("sheetbridge:print-html", async (_event, payload) => {
+  let printWin = null;
+  let tempHtml = null;
+  try {
+    tempHtml = path.join(os.tmpdir(), `sheetbridge_printview_${process.pid}_${Date.now()}.html`);
+    await fs.promises.writeFile(tempHtml, String(payload?.html || ""), "utf8");
+    printWin = new BrowserWindow({
+      show: false,
+      width: 1120,
+      height: 1580,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    await printWin.loadFile(tempHtml);
+    const printed = await new Promise((resolve) => {
+      printWin.webContents.print(
+        { silent: false, printBackground: true, landscape: Boolean(payload?.landscape) },
+        (success, failureReason) => {
+          resolve({ printed: Boolean(success), error: success ? undefined : failureReason || "Print canceled" });
+        }
+      );
+    });
+    return printed;
+  } catch (err) {
+    return { printed: false, error: err && err.message ? err.message : "Print failed" };
+  } finally {
+    if (printWin && !printWin.isDestroyed()) {
+      printWin.close();
+    }
+    if (tempHtml && fs.existsSync(tempHtml)) {
+      try {
+        await fs.promises.unlink(tempHtml);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+  }
+});
+
 ipcMain.handle("sheetbridge:export-pdf", async (_event, payload) => {
   try {
     const defaultName = String(payload?.fileName || "SheetBridge_Forms.pdf").replace(/[\\/:*?"<>|]/g, "_");
@@ -452,27 +494,51 @@ ipcMain.handle("sheetbridge:export-pdf", async (_event, payload) => {
 
 // ---------- Native Microsoft Excel Print-to-PDF (Windows only, optional) ----------
 
-function runPowerShell(script, extraEnv = {}, timeoutMs = 60000) {
-  return new Promise((resolve) => {
-    execFile(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-      {
-        env: { ...process.env, ...extraEnv },
-        timeout: timeoutMs,
-        windowsHide: true,
-        maxBuffer: 4 * 1024 * 1024,
-      },
-      (err, stdout, stderr) => {
-        resolve({
-          ok: !err,
-          stdout: String(stdout || "").trim(),
-          stderr: String(stderr || "").trim(),
-          error: err ? err.message : undefined,
-        });
-      }
+async function runPowerShell(script, extraEnv = {}, timeoutMs = 60000) {
+  let tempPs1 = null;
+  try {
+    tempPs1 = path.join(
+      os.tmpdir(),
+      `sheetbridge_ps_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.ps1`
     );
-  });
+    await fs.promises.writeFile(tempPs1, "\uFEFF" + String(script || ""), "utf8");
+    return await new Promise((resolve) => {
+      execFile(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", tempPs1],
+        {
+          env: { ...process.env, ...extraEnv },
+          timeout: timeoutMs,
+          windowsHide: true,
+          maxBuffer: 4 * 1024 * 1024,
+        },
+        (err, stdout, stderr) => {
+          const cleanOut = String(stdout || "").trim();
+          const cleanErr = String(stderr || "").trim();
+          const errLine = cleanErr
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .slice(0, 3)
+            .join(" ");
+          resolve({
+            ok: !err,
+            stdout: cleanOut,
+            stderr: errLine || cleanErr,
+            error: err ? (errLine || cleanOut || "Microsoft Excel automation could not complete.") : undefined,
+          });
+        }
+      );
+    });
+  } finally {
+    if (tempPs1 && fs.existsSync(tempPs1)) {
+      try {
+        await fs.promises.unlink(tempPs1);
+      } catch {
+        // Ignore temp cleanup
+      }
+    }
+  }
 }
 
 ipcMain.handle("sheetbridge:check-excel-available", async () => {
@@ -480,7 +546,13 @@ ipcMain.handle("sheetbridge:check-excel-available", async () => {
     return { available: false, reason: "Windows only" };
   }
   const probe = await runPowerShell(
-    "if (Test-Path 'Registry::HKEY_CLASSES_ROOT\\Excel.Application') { 'YES' } else { 'NO' }",
+    [
+      "if ([Type]::GetTypeFromProgID('Excel.Application') -ne $null -or (Test-Path 'Registry::HKEY_CLASSES_ROOT\\Excel.Application') -or (Test-Path 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\Excel.Application')) {",
+      "  Write-Output 'YES'",
+      "} else {",
+      "  Write-Output 'NO'",
+      "}",
+    ].join("\r\n"),
     {},
     8000
   );
@@ -508,17 +580,17 @@ function runExcelPdfExportJobs(jobs, timeoutMs = 180000) {
     "$okCount = 0",
     "try {",
     "  $excel = New-Object -ComObject Excel.Application",
-    "  $excel.Visible = $false",
-    "  $excel.DisplayAlerts = $false",
-    "  $excel.ScreenUpdating = $false",
-    "  $excel.EnableEvents = $false",
-    "  $excel.AskToUpdateLinks = $false",
-    "  $excel.Interactive = $false",
+    "  try { $excel.Visible = $false } catch {}",
+    "  try { $excel.DisplayAlerts = $false } catch {}",
+    "  try { $excel.ScreenUpdating = $false } catch {}",
+    "  try { $excel.EnableEvents = $false } catch {}",
+    "  try { $excel.AskToUpdateLinks = $false } catch {}",
     "  foreach ($job in $jobs) {",
     "    $wb = $null",
     "    try {",
     "      $wb = $excel.Workbooks.Open($job.xlsx, 0, $true)",
-    "      $excel.CalculateFullRebuild()",
+    "      try { $wb.ForceFullCalculation = $true } catch {}",
+    "      try { $excel.CalculateFullRebuild() } catch { try { $excel.Calculate() } catch {} }",
     "      $wanted = @()",
     "      if ($job.sheets) { $wanted = @($job.sheets) }",
     "      if ($wanted.Count -gt 0) {",
@@ -536,7 +608,9 @@ function runExcelPdfExportJobs(jobs, timeoutMs = 180000) {
     "        if ($valid.Count -eq 1) {",
     "          $wb.Worksheets.Item($valid[0]).ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
     "        } elseif ($valid.Count -gt 1) {",
-    "          $wb.Worksheets.Item([string[]]$valid).Select($true)",
+    "          for ($sIdx = 0; $sIdx -lt $valid.Count; $sIdx++) {",
+    "            $wb.Worksheets.Item($valid[$sIdx]).Select($sIdx -eq 0)",
+    "          }",
     "          $wb.ActiveSheet.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
     "        } else {",
     "          $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
@@ -546,16 +620,26 @@ function runExcelPdfExportJobs(jobs, timeoutMs = 180000) {
     "      }",
     "      $okCount++",
     "    } finally {",
-    "      if ($wb -ne $null) { try { $wb.Close($false) } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) }",
+    "      if ($wb -ne $null) {",
+    "        try { $wb.Close($false) } catch {}",
+    "        try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) } catch {}",
+    "      }",
     "    }",
     "  }",
-    "  Write-Output (\"OK:\" + $okCount)",
+    "  Write-Output ('OK:' + $okCount)",
+    "} catch {",
+    "  $msg = $_.Exception.Message",
+    "  [Console]::Error.WriteLine(('Excel COM error: ' + $msg))",
+    "  exit 1",
     "} finally {",
-    "  if ($excel -ne $null) { try { $excel.Quit() } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) }",
+    "  if ($excel -ne $null) {",
+    "    try { $excel.Quit() } catch {}",
+    "    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) } catch {}",
+    "  }",
     "  [GC]::Collect()",
     "  [GC]::WaitForPendingFinalizers()",
     "}",
-  ].join("; ");
+  ].join("\r\n");
 
   return runPowerShell(psScript, { SB_JOBS_JSON: JSON.stringify(jobs) }, timeoutMs);
 }

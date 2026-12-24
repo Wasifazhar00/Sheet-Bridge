@@ -326,6 +326,8 @@ export interface WorkbookColumnInfo {
   confidence: number;
   /** Human labels discovered on linked Form sheets via formulas pointing to this column */
   tracedFormLabels?: string[];
+  /** Form sheet names whose formulas point directly to this Master Data cell/column */
+  referencedByForms?: string[];
   /** Present when master sheet is a vertical Label | Value sheet (e.g. Col D label, Col E value) */
   labelCellAddress?: string;
   valueCellAddress?: string;

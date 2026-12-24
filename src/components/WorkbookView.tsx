@@ -94,7 +94,10 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
     }).length;
   }, [masterSheet, currentExtraction, selectedFieldKeys]);
 
-  const handleUpdateColumnMapping = (colIndex: number, nextFieldKey: string) => {
+  const getColumnRowUid = (col: { valueCellAddress?: string; letter: string; index: number; header: string }) =>
+    col.valueCellAddress || `${col.letter}-${col.index}-${col.header}`;
+
+  const handleUpdateColumnMapping = (colUid: string, nextFieldKey: string) => {
     if (!activeProfile || !masterSheet) return;
     onUpdateProfile({
       ...activeProfile,
@@ -104,49 +107,9 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
           : {
               ...s,
               columns: s.columns.map((c) =>
-                c.index === colIndex
+                getColumnRowUid(c) === colUid
                   ? { ...c, mappedFieldKey: nextFieldKey, confidence: nextFieldKey ? 100 : 0 }
                   : c
-              ),
-            }
-      ),
-    });
-  };
-
-  const handleToggleFormSlot = (sheetName: string, cellAddress: string, enabled: boolean) => {
-    if (!activeProfile) return;
-    onUpdateProfile({
-      ...activeProfile,
-      sheets: activeProfile.sheets.map((s) =>
-        s.name !== sheetName
-          ? s
-          : {
-              ...s,
-              formSlots: s.formSlots.map((sl) =>
-                sl.cellAddress === cellAddress ? { ...sl, enabled } : sl
-              ),
-            }
-      ),
-    });
-  };
-
-  const handleUpdateFormSlotField = (
-    sheetName: string,
-    cellAddress: string,
-    suggestedFieldKey: string
-  ) => {
-    if (!activeProfile) return;
-    onUpdateProfile({
-      ...activeProfile,
-      sheets: activeProfile.sheets.map((s) =>
-        s.name !== sheetName
-          ? s
-          : {
-              ...s,
-              formSlots: s.formSlots.map((sl) =>
-                sl.cellAddress === cellAddress
-                  ? { ...sl, suggestedFieldKey, enabled: Boolean(suggestedFieldKey) && !sl.hasFormula }
-                  : sl
               ),
             }
       ),
@@ -397,8 +360,8 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                       {masterSheet.columns
                         .filter((c) => !c.isFormulaColumn)
                         .map((c) => (
-                          <option key={c.letter} value={c.header}>
-                            {c.letter}: {c.header}
+                          <option key={getColumnRowUid(c)} value={c.header}>
+                            {c.valueCellAddress || c.letter}: {c.header}
                           </option>
                         ))}
                     </select>
@@ -440,6 +403,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                   </thead>
                   <tbody className="divide-y divide-[#F1F5F9]">
                     {masterSheet.columns.map((col) => {
+                      const rowUid = getColumnRowUid(col);
                       const liveVal =
                         col.mappedFieldKey && currentExtraction
                           ? currentExtraction.rowValues[col.mappedFieldKey] || ""
@@ -449,8 +413,10 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                         : false;
 
                       return (
-                        <tr key={`${col.letter}-${col.index}`} className="hover:bg-[#FAFBFD]">
-                          <td className="py-2 px-3 font-mono text-[#64748B]">{col.letter}</td>
+                        <tr key={rowUid} className="hover:bg-[#FAFBFD]">
+                          <td className="py-2 px-3 font-mono text-[#64748B] whitespace-nowrap">
+                            {col.valueCellAddress || col.letter}
+                          </td>
                           <td className="py-2 px-3 font-medium text-[#0F172A]">
                             <div className="flex items-center gap-1.5">
                               <span dir="auto">{col.header}</span>
@@ -479,7 +445,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                               <select
                                 value={col.mappedFieldKey}
                                 onChange={(e) =>
-                                  handleUpdateColumnMapping(col.index, e.target.value)
+                                  handleUpdateColumnMapping(rowUid, e.target.value)
                                 }
                                 className={`w-full max-w-[230px] px-2 py-1 text-xs border rounded-md ${
                                   col.mappedFieldKey
@@ -600,50 +566,21 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                           )}
 
                           {isExpanded && (
-                            <div className="mt-2 pt-2 border-t border-[#F1F5F9] space-y-2 max-h-[240px] overflow-auto">
+                            <div className="mt-2 pt-2 border-t border-[#F1F5F9] space-y-1.5 max-h-[240px] overflow-auto">
                               {editableSlots.map((slot) => (
                                 <div
                                   key={slot.cellAddress}
-                                  className="flex items-center gap-2 text-[11px]"
+                                  className="flex items-center justify-between gap-2 text-[11px] py-0.5"
                                 >
-                                  <input
-                                    type="checkbox"
-                                    checked={slot.enabled}
-                                    disabled={!activeProfile.updateFormDirectSlots}
-                                    onChange={(e) =>
-                                      handleToggleFormSlot(
-                                        sheet.name,
-                                        slot.cellAddress,
-                                        e.target.checked
-                                      )
-                                    }
-                                    className="w-3.5 h-3.5 accent-[#106C43]"
-                                  />
                                   <span className="font-mono text-[#64748B] w-9 shrink-0">
                                     {slot.cellAddress}
                                   </span>
                                   <span className="truncate flex-1 text-[#334155]">
                                     {slot.labelText}
                                   </span>
-                                  <select
-                                    value={slot.suggestedFieldKey}
-                                    disabled={!activeProfile.updateFormDirectSlots}
-                                    onChange={(e) =>
-                                      handleUpdateFormSlotField(
-                                        sheet.name,
-                                        slot.cellAddress,
-                                        e.target.value
-                                      )
-                                    }
-                                    className="max-w-[115px] px-1.5 py-0.5 border border-[#D4DAE3] rounded text-[11px]"
-                                  >
-                                    <option value="">Skip</option>
-                                    {template.fields.map((f) => (
-                                      <option key={f.key} value={f.key}>
-                                        {f.label}
-                                      </option>
-                                    ))}
-                                  </select>
+                                  <span className="text-[10px] text-[#64748B] shrink-0">
+                                    {template.fields.find((f) => f.key === slot.suggestedFieldKey)?.label || "Read-only"}
+                                  </span>
                                 </div>
                               ))}
                             </div>

@@ -63,6 +63,7 @@ import {
   computeAutoSelectedFieldKeys,
   getActiveExcelMappedKeys,
 } from "./utils/excelRequirementSync";
+import { resolveAccountPacketSheets } from "./utils/accountPacketRules";
 import {
   enrichPreviewSuggestions,
   offlineAuditRecord,
@@ -432,6 +433,49 @@ export default function App() {
   const effectiveWorkbook = excelSync.syncedWorkbook || activeWorkbook;
   const excelSyncedColCount = excelSync.dynamicFieldCount;
 
+  const activePacketFormSheetNames = useMemo<Set<string> | null>(() => {
+    if (!effectiveWorkbook) return null;
+    const resolved = resolveAccountPacketSheets(
+      effectiveWorkbook.sheets,
+      effectiveWorkbook.masterSheetName,
+      {
+        packetType,
+        category: accountCategory,
+        flags: packetFlags,
+        primaryValues: currentExtraction?.rowValues,
+        customOverride: packetOverrides[packetType],
+      }
+    );
+    return resolved.allSelectedSheets.size > 0 ? resolved.allSelectedSheets : null;
+  }, [
+    effectiveWorkbook,
+    packetType,
+    accountCategory,
+    packetFlags,
+    packetOverrides,
+    currentExtraction?.rowValues,
+  ]);
+
+  const activePacketSheetSig = useMemo(
+    () => (activePacketFormSheetNames ? Array.from(activePacketFormSheetNames).sort().join("|") : ""),
+    [activePacketFormSheetNames]
+  );
+
+  // Automatically re-compute selected fields when Account Type, Form Overrides, Workbook, or Auto-select mode changes
+  useEffect(() => {
+    if (!currentExtraction) return;
+    setSelectedFieldKeys(
+      computeAutoSelectedFieldKeys(
+        currentExtraction.fields,
+        effectiveWorkbook,
+        autoSelectExcelOnly,
+        activePacketFormSheetNames
+      )
+    );
+    // Intentionally exclude currentExtraction edits so user's manual checkbox ticks on the current PDF stay intact during typing
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoSelectExcelOnly, effectiveWorkbook?.id, effectiveWorkbook?.lastUpdatedAt, activePacketSheetSig]);
+
   const activeTemplateRows = useMemo(
     () => rows.filter((r) => r.templateId === activeTemplate.id),
     [rows, activeTemplate.id]
@@ -462,11 +506,16 @@ export default function App() {
         );
         setCurrentExtraction(nextExt);
         setSelectedFieldKeys(
-          computeAutoSelectedFieldKeys(nextExt.fields, effectiveWorkbook, autoSelectExcelOnly)
+          computeAutoSelectedFieldKeys(
+            nextExt.fields,
+            effectiveWorkbook,
+            autoSelectExcelOnly,
+            activePacketFormSheetNames
+          )
         );
       }
     },
-    [templates, currentPdf, learnedRules, activeWorkbook, effectiveWorkbook, autoSelectExcelOnly, customSynonyms, aiConfig]
+    [templates, currentPdf, learnedRules, activeWorkbook, effectiveWorkbook, autoSelectExcelOnly, activePacketFormSheetNames, customSynonyms, aiConfig]
   );
 
   const processPdfFiles = useCallback(
@@ -656,7 +705,12 @@ export default function App() {
           setCurrentExtraction(lastResult);
           setAiAuditResult(null);
           setSelectedFieldKeys(
-            computeAutoSelectedFieldKeys(lastResult.fields, effectiveWorkbook, autoSelectExcelOnly)
+            computeAutoSelectedFieldKeys(
+              lastResult.fields,
+              effectiveWorkbook,
+              autoSelectExcelOnly,
+              activePacketFormSheetNames
+            )
           );
           setActiveTemplateId(lastTplId);
         }
@@ -1554,6 +1608,8 @@ export default function App() {
           template: effectiveTemplate,
           customSynonyms,
           enableLabelValueCells: true,
+          packetType,
+          activeFormSheetNames: activePacketFormSheetNames,
         },
         (p) => {
           setTaskProgress({
@@ -1770,7 +1826,12 @@ export default function App() {
       );
       setCurrentExtraction(nextExt);
       setSelectedFieldKeys(
-        computeAutoSelectedFieldKeys(nextExt.fields, effectiveWorkbook, autoSelectExcelOnly)
+        computeAutoSelectedFieldKeys(
+          nextExt.fields,
+          effectiveWorkbook,
+          autoSelectExcelOnly,
+          activePacketFormSheetNames
+        )
       );
     }
   };
@@ -1825,7 +1886,12 @@ export default function App() {
       setApplicantRole(item.applicantRole);
       setCurrentBatchItemId(item.id);
       setSelectedFieldKeys(
-        computeAutoSelectedFieldKeys(item.extraction.fields, effectiveWorkbook, autoSelectExcelOnly)
+        computeAutoSelectedFieldKeys(
+          item.extraction.fields,
+          effectiveWorkbook,
+          autoSelectExcelOnly,
+          activePacketFormSheetNames
+        )
       );
       setView("extract");
     }
@@ -2059,6 +2125,8 @@ export default function App() {
             template: effectiveTemplate,
             customSynonyms,
             enableLabelValueCells: true,
+            packetType,
+            activeFormSheetNames: activePacketFormSheetNames,
           },
           (p) => {
             const overall = Math.round(((i + p.percent / 100) / approved.length) * 98);
@@ -2310,46 +2378,53 @@ export default function App() {
           {NAV_ITEMS.map((item, navIdx) => {
             const Icon = item.icon;
             const active = view === item.id;
+            const showDivider = item.id === "lookup";
             return (
-              <button
-                key={item.id}
-                type="button"
-                title={`${item.label} (Ctrl+${navIdx + 1})`}
-                onClick={() => {
-                  setView(item.id);
-                  setSidebarOpen(false);
-                }}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-sm rounded-md transition-colors whitespace-nowrap ${
-                  active
-                    ? "bg-[#ECFDF3] text-[#106C43] font-semibold"
-                    : "text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] font-medium"
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {item.id === "batch" && batchItems.length > 0 && (
-                  <span className="text-xs font-mono tabular-nums text-[#106C43]">
-                    {batchItems.length}
-                  </span>
+              <div key={item.id}>
+                {showDivider && (
+                  <div className="my-2.5 pt-2.5 border-t border-[#ECEFF4] px-3 text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+                    Tools
+                  </div>
                 )}
-                {item.id === "workbook" && workbookProfiles.length > 0 && (
-                  <span className="text-xs font-mono tabular-nums text-[#106C43]">
-                    {workbookProfiles.length}
+                <button
+                  type="button"
+                  title={`${item.label} (Ctrl+${navIdx + 1})`}
+                  onClick={() => {
+                    setView(item.id);
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-sm rounded-md transition-colors whitespace-nowrap ${
+                    active
+                      ? "bg-[#ECFDF3] text-[#106C43] font-semibold"
+                      : "text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] font-medium"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{item.label}</span>
                   </span>
-                )}
-                {item.id === "sheet" && rows.length > 0 && (
-                  <span className="text-xs font-mono tabular-nums text-[#64748B]">
-                    {rows.length}
-                  </span>
-                )}
-                {item.id === "rules" && learnedRules.length > 0 && (
-                  <span className="text-xs font-mono tabular-nums text-[#106C43]">
-                    {learnedRules.length}
-                  </span>
-                )}
-              </button>
+                  {item.id === "batch" && batchItems.length > 0 && (
+                    <span className="text-xs font-mono tabular-nums text-[#106C43]">
+                      {batchItems.length}
+                    </span>
+                  )}
+                  {item.id === "workbook" && workbookProfiles.length > 0 && (
+                    <span className="text-xs font-mono tabular-nums text-[#106C43]">
+                      {workbookProfiles.length}
+                    </span>
+                  )}
+                  {item.id === "sheet" && rows.length > 0 && (
+                    <span className="text-xs font-mono tabular-nums text-[#64748B]">
+                      {rows.length}
+                    </span>
+                  )}
+                  {item.id === "rules" && learnedRules.length > 0 && (
+                    <span className="text-xs font-mono tabular-nums text-[#106C43]">
+                      {learnedRules.length}
+                    </span>
+                  )}
+                </button>
+              </div>
             );
           })}
         </nav>
@@ -2501,7 +2576,7 @@ export default function App() {
               onUndoLastLearn={handleUndoLastLearn}
               canUndoLearn={Boolean(lastLearnedUndo)}
               excelSyncedColCount={excelSyncedColCount}
-              excelMappedKeys={getActiveExcelMappedKeys(effectiveWorkbook)}
+              excelMappedKeys={getActiveExcelMappedKeys(effectiveWorkbook, activePacketFormSheetNames)}
               autoSelectExcelOnly={autoSelectExcelOnly}
               onToggleAutoSelectExcelOnly={setAutoSelectExcelOnly}
               boxLayoutProfiles={boxLayoutProfiles}
@@ -2600,6 +2675,8 @@ export default function App() {
               onDeleteMasterRow={handleDeleteRow}
               onClearCurrentPdf={handleClearCurrentPdf}
               onClearAllApplicants={handleClearAllApplicants}
+              selectedFieldKeys={selectedFieldKeys}
+              activeFormSheetNames={activePacketFormSheetNames}
             />
           )}
 

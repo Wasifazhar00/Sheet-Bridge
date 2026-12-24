@@ -204,6 +204,10 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   if (/(operating\s+instructions|mode\s+of\s+operation|mandate|account\s+type|marital\s+status)/.test(low) && fk === "designation") {
     score -= 90;
   }
+  // Remittance / e-Remittance must NOT hijack email_address, purpose_of_account, occupation, or customer names
+  if (/(e[\s-]*remit|remittance|remitter)/i.test(low) && !/(remit|remittance|remitter)/.test(fk)) {
+    score -= 95;
+  }
   // Account Title vs Customer Name
   if (/(account\s*title|title\s*of|^title$)/.test(low) && fk === "name_as_per_cnic") score -= 60;
 
@@ -499,6 +503,21 @@ function extractMasterColRefsFromFormula(formula: string, masterSheetName: strin
   }
 
   return Array.from(cols);
+}
+
+/**
+ * Extracts exact Master Sheet cell references (e.g. "E3", "E8") referenced by a formula.
+ */
+function extractMasterCellRefsFromFormula(formula: string, masterSheetName: string): string[] {
+  if (!formula || !masterSheetName) return [];
+  const escaped = escapeRegExp(masterSheetName);
+  const refs = new Set<string>();
+  const cellRefRe = new RegExp(`(?:'${escaped}'|${escaped})!\\$?([A-Z]+)\\$?(\\d+)`, "gi");
+  let m: RegExpExecArray | null;
+  while ((m = cellRefRe.exec(formula)) !== null) {
+    refs.add(`${m[1].toUpperCase()}${m[2]}`);
+  }
+  return Array.from(refs);
 }
 
 /**
@@ -876,8 +895,21 @@ export async function analyzeExcelWorkbook(
     });
   }
 
-  // Trace formula links on every Form sheet back to Master Data sheet column headers
+  // Trace formula links on every Form sheet back to Master Data sheet cells (vertical KV) AND columns (horizontal tables)
   const tracedLabelsByMasterCol = new Map<number, Set<string>>();
+  const formsByMasterCol = new Map<number, Set<string>>();
+  const tracedLabelsByMasterCell = new Map<string, Set<string>>();
+  const formsByMasterCell = new Map<string, Set<string>>();
+
+  const addToMapSet = <K,>(map: Map<K, Set<string>>, key: K, val: string) => {
+    let set = map.get(key);
+    if (!set) {
+      set = new Set<string>();
+      map.set(key, set);
+    }
+    set.add(val);
+  };
+
   for (const sp of sheetPaths) {
     if (sp.name === bestMasterName) continue;
     const ws = wb.Sheets[sp.name];
@@ -885,19 +917,23 @@ export async function analyzeExcelWorkbook(
     const fMap = formulasBySheet.get(sp.name);
     const processFormulaCell = (addr: string, formula: string) => {
       const refCols = extractMasterColRefsFromFormula(formula, bestMasterName);
-      // Only trace when the formula unambiguously references ONE Master Data column
-      if (refCols.length !== 1) return;
+      const refCells = extractMasterCellRefsFromFormula(formula, bestMasterName);
+      for (const colIdx of refCols) {
+        addToMapSet(formsByMasterCol, colIdx, sp.name);
+      }
+      for (const cellRef of refCells) {
+        addToMapSet(formsByMasterCell, cellRef, sp.name);
+      }
+      // Only trace human form label when the formula unambiguously references ONE cell or ONE Master column
       try {
         const decoded = XLSX.utils.decode_cell(addr);
         const nearbyLabel = findNearbyFormLabel(ws, decoded.r, decoded.c);
         if (!nearbyLabel) return;
-        for (const colIdx of refCols) {
-          let set = tracedLabelsByMasterCol.get(colIdx);
-          if (!set) {
-            set = new Set<string>();
-            tracedLabelsByMasterCol.set(colIdx, set);
-          }
-          set.add(nearbyLabel);
+        if (refCells.length === 1) {
+          addToMapSet(tracedLabelsByMasterCell, refCells[0], nearbyLabel);
+        }
+        if (refCols.length === 1) {
+          addToMapSet(tracedLabelsByMasterCol, refCols[0], nearbyLabel);
         }
       } catch {
         // Ignore malformed cell address
@@ -916,15 +952,19 @@ export async function analyzeExcelWorkbook(
   }
 
   const masterSheet = sheets.find((s) => s.name === bestMasterName) || sheets[0];
-  if (masterSheet && tracedLabelsByMasterCol.size > 0) {
+  if (masterSheet) {
+    const isVert = masterSheet.layoutKind === "vertical-kv";
     masterSheet.columns = masterSheet.columns.map((col) => {
-      const traced = tracedLabelsByMasterCol.get(col.index);
-      if (!traced || traced.size === 0) return col;
-      const labels = Array.from(traced).slice(0, 8);
-      // If column header was cryptic (unmapped), re-match using traced form labels!
+      const cellKey = col.valueCellAddress ? col.valueCellAddress.toUpperCase() : "";
+      const traced = isVert && cellKey ? tracedLabelsByMasterCell.get(cellKey) : tracedLabelsByMasterCol.get(col.index);
+      const formsSet = isVert && cellKey ? formsByMasterCell.get(cellKey) : formsByMasterCol.get(col.index);
+      const labels = traced && traced.size > 0 ? Array.from(traced).slice(0, 8) : col.tracedFormLabels;
+      const referencedByForms = formsSet && formsSet.size > 0 ? Array.from(formsSet) : undefined;
+
+      // If header was cryptic (unmapped), re-match using traced form labels!
       let mappedFieldKey = col.mappedFieldKey;
       let confidence = col.confidence;
-      if (!mappedFieldKey && !col.isFormulaColumn) {
+      if (!mappedFieldKey && !col.isFormulaColumn && labels && labels.length > 0) {
         for (const lbl of labels) {
           const hit = suggestFieldKeyForLabel(lbl, template, customSynonyms);
           if (hit.fieldKey && hit.confidence > confidence) {
@@ -938,6 +978,7 @@ export async function analyzeExcelWorkbook(
         mappedFieldKey,
         confidence,
         tracedFormLabels: labels,
+        referencedByForms,
       };
     });
   }

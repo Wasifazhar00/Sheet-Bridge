@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld("sheetBridgeDesktop", {
   readWorkingCopy: (id) => ipcRenderer.invoke("sheetbridge:read-working-copy", id),
   deleteWorkingCopy: (id) => ipcRenderer.invoke("sheetbridge:delete-working-copy", id),
   saveOutputXlsx: (payload) => ipcRenderer.invoke("sheetbridge:save-output-xlsx", payload),
+  printHtml: (payload) => ipcRenderer.invoke("sheetbridge:print-html", payload),
   exportPdf: (payload) => ipcRenderer.invoke("sheetbridge:export-pdf", payload),
   checkExcelAvailable: () => ipcRenderer.invoke("sheetbridge:check-excel-available"),
   exportPdfNativeExcel: (payload) => ipcRenderer.invoke("sheetbridge:export-pdf-native-excel", payload),

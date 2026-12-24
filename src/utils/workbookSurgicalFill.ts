@@ -7,6 +7,7 @@ import type {
   WorkbookProfile,
 } from "../types";
 import { columnIndexToLetter } from "./excelEngine";
+import type { AccountPacketType } from "./accountPacketRules";
 import { explainFieldToLabel } from "./semanticBrain";
 import { applyAntiSwapPenalty } from "./workbookAnalyzer";
 
@@ -443,6 +444,10 @@ export interface SurgicalFillOptions {
   customSynonyms?: CustomSynonymEntry[];
   /** When true (default), detects and updates inline "Label: Value" cells and multi-pair "Label | Value" rows inside the Data sheet. */
   enableLabelValueCells?: boolean;
+  /** Active account packet type (used to keep remittance/irrelevant cells blank outside Home Remittance). */
+  packetType?: AccountPacketType;
+  /** Active form sheet names selected for the current packet; columns linked exclusively to inactive forms are skipped. */
+  activeFormSheetNames?: Set<string> | null;
 }
 
 export interface SurgicalFillResult {
@@ -545,7 +550,29 @@ export async function fillWorkbookSurgically(
     template,
     customSynonyms = [],
     enableLabelValueCells = true,
+    packetType,
+    activeFormSheetNames = null,
   } = opts;
+
+  const isRemittanceLabel = (lbl: string, fk?: string) =>
+    /(e[\s-]*remit|remittance|remitter|home[\s-]*remit)/i.test(lbl) ||
+    Boolean(fk && /(remit|remittance|remitter)/i.test(fk));
+
+  const isColumnAllowedForActivePacket = (col: AnalyzedSheetInfo["columns"][number]): boolean => {
+    if (packetType && packetType !== "remittance" && isRemittanceLabel(col.header, col.mappedFieldKey)) {
+      return false;
+    }
+    if (
+      activeFormSheetNames &&
+      activeFormSheetNames.size > 0 &&
+      col.referencedByForms &&
+      col.referencedByForms.length > 0
+    ) {
+      const hasActiveForm = col.referencedByForms.some((f) => activeFormSheetNames.has(f));
+      if (!hasActiveForm) return false;
+    }
+    return true;
+  };
 
   onProgress?.({ percent: 8, detail: `Opening ${profile.fileName}...` });
   await yieldUi();
@@ -570,6 +597,7 @@ export async function fillWorkbookSurgically(
 
   const mappedCols = masterSheet.columns.filter((c) => {
     if (!c.mappedFieldKey || c.isFormulaColumn) return false;
+    if (!isColumnAllowedForActivePacket(c)) return false;
     if (selectedFieldKeys && !selectedFieldKeys.has(c.mappedFieldKey)) return false;
     return true;
   });
@@ -647,6 +675,7 @@ export async function fillWorkbookSurgically(
       }
 
       if (!col.mappedFieldKey || col.isFormulaColumn || !col.valueCellAddress) continue;
+      if (!isColumnAllowedForActivePacket(col)) continue;
       if (selectedFieldKeys && !selectedFieldKeys.has(col.mappedFieldKey)) continue;
 
       const incomingVal = resolveIncomingValueForHeader(
@@ -855,6 +884,7 @@ export async function fillWorkbookSurgically(
 
         const hit = matchLabelToFieldSafe(inline.label, template, customSynonyms);
         if (!hit) continue;
+        if (packetType && packetType !== "remittance" && isRemittanceLabel(inline.label, hit.fieldKey)) continue;
         if (selectedFieldKeys && !selectedFieldKeys.has(hit.fieldKey)) continue;
 
         const incomingVal = (extractedValues[hit.fieldKey] ?? "").trim();
@@ -886,8 +916,8 @@ export async function fillWorkbookSurgically(
     }
 
     // 2b) Multiple horizontal "Label | Value" pairs on the same row (e.g. A2=Name | B2=Val | C2=CNIC | D2=Val)
-    // Only scan rows that are NOT the table's primary header row when a table is already being appended below.
-    for (const [rNum, cells] of rowCellsMap.entries()) {
+    // Skip entirely for Vertical KV sheets (all label/value addresses are already mapped cleanly in Step 1).
+    if (!isVerticalKv) for (const [rNum, cells] of rowCellsMap.entries()) {
       if (mappedCols.length >= 3 && rNum === profile.headerRow) continue;
       // Avoid overwriting historical rows in a multi-row table unless explicitly targeted or row has <= 1 table hit
       if (mappedCols.length >= 4 && rNum > profile.headerRow && rNum !== targetRow && resolvedMode === "append") {

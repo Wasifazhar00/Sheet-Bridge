@@ -38,17 +38,52 @@ function inferFieldTypeFromExcel(header: string, samples: string[]): FieldType {
 
 /**
  * Returns the set of field keys required by the active Excel Master Data sheet
- * (all non-formula columns that have been mapped to a template or dynamic field key).
+ * (all non-formula columns/rows mapped to a field, scoped to the selected Account Type's
+ * forms when formula links or form slots identify form-specific requirements).
  */
-export function getActiveExcelMappedKeys(workbook: WorkbookProfile | null): Set<string> {
+export function getActiveExcelMappedKeys(
+  workbook: WorkbookProfile | null,
+  activeFormSheetNames?: Set<string> | null
+): Set<string> {
   const keys = new Set<string>();
   if (!workbook) return keys;
   const masterSheet =
     workbook.sheets.find((s) => s.name === workbook.masterSheetName) || workbook.sheets[0];
   if (!masterSheet) return keys;
+
+  const hasFormLinks = masterSheet.columns.some((c) => (c.referencedByForms?.length ?? 0) > 0);
+  const useScopedForms = Boolean(activeFormSheetNames && activeFormSheetNames.size > 0);
+
+  if (useScopedForms && hasFormLinks && activeFormSheetNames) {
+    // 1) Master rows/columns directly referenced by formulas in the selected Account Type's forms
+    for (const col of masterSheet.columns) {
+      if (col.isFormulaColumn || !col.mappedFieldKey) continue;
+      if (col.referencedByForms?.some((formName) => activeFormSheetNames.has(formName))) {
+        keys.add(col.mappedFieldKey);
+      }
+    }
+    // 2) Form slots (direct labels) on the selected Account Type's forms
+    for (const sheet of workbook.sheets) {
+      if (!activeFormSheetNames.has(sheet.name)) continue;
+      for (const slot of sheet.formSlots) {
+        if (slot.suggestedFieldKey) keys.add(slot.suggestedFieldKey);
+      }
+    }
+    // If scoped lookup found requirements, return them (fallback to all Master columns if none matched)
+    if (keys.size > 0) return keys;
+  }
+
   for (const col of masterSheet.columns) {
     if (!col.isFormulaColumn && col.mappedFieldKey) {
       keys.add(col.mappedFieldKey);
+    }
+  }
+  if (useScopedForms && activeFormSheetNames) {
+    for (const sheet of workbook.sheets) {
+      if (!activeFormSheetNames.has(sheet.name)) continue;
+      for (const slot of sheet.formSlots) {
+        if (slot.suggestedFieldKey) keys.add(slot.suggestedFieldKey);
+      }
     }
   }
   return keys;
@@ -57,16 +92,17 @@ export function getActiveExcelMappedKeys(workbook: WorkbookProfile | null): Set<
 /**
  * Computes the default selected field keys after PDF extraction:
  * - When an Excel workbook is active AND `excelOnly` is enabled: selects ONLY fields
- *   that are mapped to a non-formula Excel Data sheet column AND have a non-empty value.
- *   All other extracted fields remain populated in the UI but unchecked for opt-in.
+ *   required by the active Excel Master Data sheet (and active Account Type forms when selected)
+ *   that have a non-empty value in the PDF. Other extracted fields stay unchecked for manual opt-in.
  * - Otherwise selects all non-empty extracted fields.
  */
 export function computeAutoSelectedFieldKeys(
   fields: ExtractedFieldValue[],
   workbook: WorkbookProfile | null,
-  excelOnly = true
+  excelOnly = true,
+  activeFormSheetNames?: Set<string> | null
 ): Set<string> {
-  const excelKeys = excelOnly ? getActiveExcelMappedKeys(workbook) : new Set<string>();
+  const excelKeys = excelOnly ? getActiveExcelMappedKeys(workbook, activeFormSheetNames) : new Set<string>();
   if (excelOnly && excelKeys.size > 0) {
     return new Set(
       fields

@@ -31,14 +31,22 @@ function isUnderscoreLine(text: string): boolean {
  * Checks whether a token starts with a known inline "Label: Value" pattern
  * such as "Issue Date: 09-12-2026" or "Branch: 1001 - SAMPLE MAIN ROAD".
  */
+const URDU_KNOWN_LABEL_RE =
+  /(نام|ولدیت|والد|زوجہ|شوہر|ماں|والدہ|پتہ|موجودہ|مستقل|شہر|شناختی|فون|موبائل|رابطہ|تاریخ|پیدائش|جنس|مذہب|قومیت|پیشہ|آمدن|ذریعہ|عہدہ|محکمہ|اکاؤنٹ|برانچ|شاخ|دستخط|کیفیت|نوعیت|نمبر|رقم|ای\s*میل|کاروبار)/;
+
 function parseInlineColon(text: string): { label: string; value: string } | null {
-  const m = text.match(/^([A-Za-z][A-Za-z0-9\s/&().\-]{1,42}):\s*(.+)$/);
+  const m = text.match(/^([A-Za-z\u0600-\u06FF][A-Za-z0-9\u0600-\u06FF\s/&().\-]{1,46}):\s*(.+)$/);
   if (!m) return null;
   const label = m[1].trim();
   const value = m[2].trim();
   if (!label || !value) return null;
   // Avoid false splits on URLs or timestamps
   if (/^https?$/i.test(label) || /^\d{1,2}$/.test(label)) return null;
+  // Bilingual form headers like "Name : نام" or "Signature : دستخط" have an English label + short Urdu label translation
+  const labelIsLatinOnly = /^[A-Za-z0-9\s/&().\-]+$/.test(label);
+  const valueIsUrduLabel =
+    /^[\u0600-\u06FF\s:：()/\-]+$/.test(value) && value.length <= 36 && URDU_KNOWN_LABEL_RE.test(value);
+  if (labelIsLatinOnly && valueIsUrduLabel) return null;
   return { label, value };
 }
 
@@ -430,19 +438,55 @@ export function extractStructuredFormPairs(
         lastLeftPairIdx = newLeftIdx;
         lastRightPairIdx = newRightIdx;
       } else {
-        // 2-column table fallback (e.g. Page 4 Signature Card or simple forms)
+        // 2-column / Urdu-English table fallback: split at the largest visual gap (handles multi-word labels & RTL Urdu!)
         if (filteredTokens.length >= 2) {
-          const labelTok = filteredTokens[0];
-          const valToks = filteredTokens.slice(1);
-          const gap = valToks[0].x - (labelTok.x + labelTok.width);
-          if (gap >= 10) {
+          let maxGap = -1;
+          let splitIdx = 0;
+          for (let i = 0; i < filteredTokens.length - 1; i++) {
+            const curEnd = filteredTokens[i].x + (filteredTokens[i].width || 0);
+            const g = filteredTokens[i + 1].x - curEnd;
+            if (g > maxGap) {
+              maxGap = g;
+              splitIdx = i;
+            }
+          }
+          if (maxGap >= 10) {
+            const leftCluster = filteredTokens.slice(0, splitIdx + 1);
+            const rightCluster = filteredTokens.slice(splitIdx + 1);
+            let leftText = joinCluster(leftCluster);
+            let rightText = joinCluster(rightCluster);
+            let labelX = leftCluster[0].x;
+            let valX = rightCluster[0].x;
+
+            // Detect Urdu RTL "Value | Label" layout (right side is Urdu label/keyword or ends with ':', left side is value/digits)
+            const rightHasUrdu = /[\u0600-\u06FF]/.test(rightText);
+            const leftHasUrdu = /[\u0600-\u06FF]/.test(leftText);
+            const leftEndsColon = /[:：]$/.test(leftText);
+            const rightEndsColon = /[:：]$/.test(rightText);
+            const rightIsRtlLabel =
+              rightHasUrdu &&
+              rightText.length <= 42 &&
+              !leftEndsColon &&
+              (!leftHasUrdu ||
+                /^\d[\d\-\/\s]+$/.test(leftText) ||
+                rightEndsColon ||
+                URDU_KNOWN_LABEL_RE.test(rightText) ||
+                (rightCluster[0].x >= pageWidth * 0.45 && rightText.length <= leftText.length + 4));
+            if (rightIsRtlLabel) {
+              const tmp = leftText;
+              leftText = rightText;
+              rightText = tmp;
+              labelX = rightCluster[0].x;
+              valX = leftCluster[0].x;
+            }
+
             pushPair(
               page,
               currentSection,
-              labelTok.text,
-              joinCluster(valToks),
-              labelTok.x,
-              valToks[0].x,
+              leftText,
+              rightText,
+              labelX,
+              valX,
               row.y,
               pageWidth,
               pageHeight

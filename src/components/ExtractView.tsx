@@ -1043,7 +1043,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#065F46] mr-1">
                 Account Type:
               </span>
-              {(["asaan", "business", "salaried", "joint-minor-eos"] as AccountPacketType[]).map(
+              {(["asaan", "business", "salaried", "remittance", "joint-minor-eos"] as AccountPacketType[]).map(
                 (typeKey) => (
                   <button
                     key={typeKey}
@@ -1884,16 +1884,6 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => setShowAiDrawer(true)}
-                    title="Open AI Mini Tools settings, interactive synonym tester, and custom synonym glossary"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8FAFC] transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
-                    AI Tools
-                  </button>
-
-                  <button
-                    type="button"
                     onClick={handleStartGuidedTeach}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
                       guidedTeachStep !== "idle"
@@ -1903,6 +1893,16 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   >
                     <MousePointerClick className="w-3.5 h-3.5" aria-hidden="true" />
                     {guidedTeachStep !== "idle" ? "Cancel Teach" : "Teach Label → Value"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onNormalizeFields}
+                    title="Format CNIC dashes, uppercase IBAN & Latin names/addresses, standardize DD-MM-YYYY dates, normalize +92 mobile to 03..., and clean Urdu OCR spacing/punctuation"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8FAFC] transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Wand2 className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                    Clean
                   </button>
 
                   <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md shrink-0">
@@ -1934,142 +1934,108 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 </div>
               </div>
 
-              {/* Easy quick-select links & instant formatting helpers for Excel filling */}
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#64748B]">
-                <span>Select:</span>
-                {excelMappedKeys && excelMappedKeys.size > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => handleQuickSelect("excel")}
-                      title="Select only fields required by the active Excel Data sheet that have a value in this PDF"
-                      className="text-[#106C43] font-semibold hover:underline"
-                    >
-                      Excel matched
-                    </button>
-                    <span aria-hidden="true">·</span>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect("core")}
-                  className="text-[#106C43] font-medium hover:underline"
-                >
-                  Core
-                </button>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect("identity")}
-                  className="text-[#334155] font-medium hover:underline"
-                >
-                  Identity
-                </button>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect("account")}
-                  className="text-[#334155] font-medium hover:underline"
-                >
-                  Account
-                </button>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect("filled")}
-                  className="text-[#334155] font-medium hover:underline"
-                >
-                  Filled
-                </button>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect("all")}
-                  className="text-[#334155] font-medium hover:underline"
-                >
-                  All
-                </button>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect("none")}
-                  className="text-[#64748B] hover:text-[#0F172A] hover:underline"
-                >
-                  None
-                </button>
-                {onToggleAutoSelectExcelOnly && excelMappedKeys && excelMappedKeys.size > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <label
-                      className="inline-flex items-center gap-1 text-[#0F172A] cursor-pointer select-none"
-                      title="Automatically check only fields matching your active Excel Data sheet columns found in the PDF. Other extracted fields stay unchecked."
-                    >
-                      <input
-                        type="checkbox"
-                        checked={autoSelectExcelOnly}
-                        onChange={(e) => onToggleAutoSelectExcelOnly(e.target.checked)}
-                        className="w-3 h-3 accent-[#106C43]"
-                      />
-                      <span>Auto-select Excel matches only</span>
-                    </label>
-                  </>
-                )}
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={onNormalizeFields}
-                  title="Format CNIC dashes, uppercase IBAN & Latin names/addresses, standardize DD-MM-YYYY dates, normalize +92 mobile to 03..., and clean Urdu OCR spacing/punctuation"
-                  className="inline-flex items-center gap-1 text-[#0F172A] font-medium hover:text-[#106C43]"
-                >
-                  <Wand2 className="w-3 h-3" aria-hidden="true" />
-                  Clean format
-                </button>
-                <span aria-hidden="true">·</span>
-                <label className="inline-flex items-center gap-1 cursor-pointer select-none text-[#0F172A] font-medium">
-                  <input
-                    type="checkbox"
-                    checked={aiConfig.autoLearnSingleEdit}
-                    onChange={(e) =>
-                      onChangeAiConfig({ ...aiConfig, autoLearnSingleEdit: e.target.checked })
-                    }
-                    className="w-3 h-3 accent-[#106C43]"
-                  />
-                  <span>Auto-learn edits</span>
-                </label>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={handleCopySummary}
-                  disabled={selectedFieldKeys.size === 0}
-                  title="Copy selected fields as a clean text summary"
-                  className="inline-flex items-center gap-1 text-[#0F172A] font-medium hover:text-[#106C43] disabled:opacity-40"
-                >
-                  {copiedSummary ? (
+              {/* Clean Selection & Role Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                  <span>Select:</span>
+                  {excelMappedKeys && excelMappedKeys.size > 0 && (
                     <>
-                      <Check className="w-3 h-3 text-[#106C43]" aria-hidden="true" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" aria-hidden="true" />
-                      Copy summary
+                      <button
+                        type="button"
+                        onClick={() => handleQuickSelect("excel")}
+                        title="Select only fields required by the active Excel Data sheet for this account type"
+                        className="text-[#106C43] font-semibold hover:underline"
+                      >
+                        Excel matched
+                      </button>
+                      <span aria-hidden="true">·</span>
                     </>
                   )}
-                </button>
-                <span className="ml-auto inline-flex items-center gap-1.5">
-                  <span>Role:</span>
-                  <select
-                    value={applicantRole}
-                    onChange={(e) => onChangeApplicantRole(e.target.value as ApplicantRole)}
-                    aria-label="Applicant Role"
-                    className="px-1.5 py-0.5 text-[11px] font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded"
+                  <button
+                    type="button"
+                    onClick={() => handleQuickSelect("core")}
+                    className="text-[#106C43] font-medium hover:underline"
                   >
-                    <option value="Primary Applicant">Primary Applicant</option>
-                    <option value="Joint Applicant 2">Joint Applicant 2</option>
-                    <option value="Joint Applicant 3">Joint Applicant 3</option>
-                    <option value="Authorized Signatory">Authorized Signatory</option>
-                  </select>
-                </span>
+                    Core
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickSelect("filled")}
+                    className="text-[#334155] font-medium hover:underline"
+                  >
+                    Filled
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickSelect("all")}
+                    className="text-[#334155] font-medium hover:underline"
+                  >
+                    All
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickSelect("none")}
+                    className="text-[#64748B] hover:text-[#0F172A] hover:underline"
+                  >
+                    None
+                  </button>
+                  {onToggleAutoSelectExcelOnly && excelMappedKeys && excelMappedKeys.size > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <label
+                        className="inline-flex items-center gap-1 text-[#0F172A] cursor-pointer select-none"
+                        title="Automatically check only fields matching your active Excel Data sheet and account type"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={autoSelectExcelOnly}
+                          onChange={(e) => onToggleAutoSelectExcelOnly(e.target.checked)}
+                          className="w-3 h-3 accent-[#106C43]"
+                        />
+                        <span>Auto-select Excel matches</span>
+                      </label>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleCopySummary}
+                    disabled={selectedFieldKeys.size === 0}
+                    title="Copy selected fields as a clean text summary"
+                    className="inline-flex items-center gap-1 text-[#0F172A] font-medium hover:text-[#106C43] disabled:opacity-40"
+                  >
+                    {copiedSummary ? (
+                      <>
+                        <Check className="w-3 h-3 text-[#106C43]" aria-hidden="true" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" aria-hidden="true" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>Role:</span>
+                    <select
+                      value={applicantRole}
+                      onChange={(e) => onChangeApplicantRole(e.target.value as ApplicantRole)}
+                      aria-label="Applicant Role"
+                      className="px-1.5 py-0.5 text-[11px] font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded"
+                    >
+                      <option value="Primary Applicant">Primary Applicant</option>
+                      <option value="Joint Applicant 2">Joint Applicant 2</option>
+                      <option value="Joint Applicant 3">Joint Applicant 3</option>
+                      <option value="Authorized Signatory">Authorized Signatory</option>
+                    </select>
+                  </span>
+                </div>
               </div>
             </div>
 

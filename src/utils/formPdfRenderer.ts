@@ -205,15 +205,23 @@ function resolveValueForLabelOrKey(
 function buildInjectedMasterValues(
   masterSheetInfo: AnalyzedSheetInfo | undefined,
   record: PrintableApplicantRecord | null
-): Map<number, string> {
-  const map = new Map<number, string>();
-  if (!masterSheetInfo || !record) return map;
+): { cols: Map<number, string>; cells: Map<string, string>; isVerticalKv: boolean } {
+  const cols = new Map<number, string>();
+  const cells = new Map<string, string>();
+  const isVerticalKv = masterSheetInfo?.layoutKind === "vertical-kv";
+  if (!masterSheetInfo || !record) return { cols, cells, isVerticalKv };
+
   for (const col of masterSheetInfo.columns) {
     if (!col.mappedFieldKey || col.isFormulaColumn) continue;
     const val = resolveValueForLabelOrKey(record, col.header, col.mappedFieldKey);
-    if (val) map.set(col.index, val);
+    if (!val) continue;
+    if (isVerticalKv && col.rowNumber && typeof col.valueColIndex === "number") {
+      cells.set(`${col.rowNumber - 1}:${col.valueColIndex}`, val);
+    } else {
+      cols.set(col.index, val);
+    }
   }
-  return map;
+  return { cols, cells, isVerticalKv };
 }
 
 function detectSlotApplicantRole(labelText: string, defaultRole: ApplicantRole): ApplicantRole {
@@ -270,7 +278,7 @@ function createFormulaEvaluator(
   masterSheetName: string,
   headerRowCount: number,
   injectedRowIndex: number | null,
-  injectedCols: Map<number, string>,
+  injected: { cols: Map<number, string>; cells: Map<string, string>; isVerticalKv: boolean },
   isolateToSingleRecord: boolean
 ) {
   const sheetCache = new Map<string, XLSX.WorkSheet>();
@@ -293,11 +301,22 @@ function createFormulaEvaluator(
     if (depth > 8) return "";
 
     const isMaster = sheetName.toLowerCase() === masterSheetName.toLowerCase();
-    // When previewing a selected record, isolate ALL Master Sheet data rows to that single record
-    // so formulas referencing row 2 (=Data!B2) and formulas referencing the last row never mix two customers!
-    if (isMaster && injectedRowIndex !== null && row >= headerRowCount) {
+    // Vertical KV Data sheet: resolve exact row:col value cell cleanly without leaking across rows
+    if (isMaster && injected.isVerticalKv && injectedRowIndex !== null) {
+      const exactKey = `${row}:${col}`;
+      if (injected.cells.has(exactKey)) {
+        return injected.cells.get(exactKey) ?? "";
+      }
+      // If this cell is a mapped value column whose field is blank for the current applicant, return ""
+      if (isolateToSingleRecord && col > 0) {
+        const leftKey = `${row}:${col - 1}`;
+        // Still allow reading static labels or untouched cells below
+        void leftKey;
+      }
+    } else if (isMaster && injectedRowIndex !== null && row >= headerRowCount) {
+      // Horizontal table Master sheet: isolate ALL Master Sheet data rows to the single selected record
       if (isolateToSingleRecord || row === injectedRowIndex) {
-        return injectedCols.get(col) ?? "";
+        return injected.cols.get(col) ?? "";
       }
     }
 
@@ -883,14 +902,14 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
         ? overrideIdx
         : Math.max(profile.headerRow, baseMasterLastRow)
       : null;
-    const injectedCols = buildInjectedMasterValues(masterInfo, primaryRec);
+    const injected = buildInjectedMasterValues(masterInfo, primaryRec);
     // Isolate previewed form formulas to the single selected record so old workbook rows never mix with new extracted data!
     const evaluator = createFormulaEvaluator(
       wb,
       profile.masterSheetName,
       profile.headerRow,
       injectedRowIdx,
-      injectedCols,
+      injected,
       Boolean(primaryRec && !combineJointRecords) || Boolean(primaryRec && records.length === 1)
     );
 
@@ -1031,10 +1050,13 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
           } else if (
             isMaster &&
             injectedRowIdx !== null &&
-            r === injectedRowIdx &&
-            injectedCols.has(c)
+            (injected.isVerticalKv
+              ? injected.cells.has(`${r}:${c}`)
+              : r === injectedRowIdx && injected.cols.has(c))
           ) {
-            text = injectedCols.get(c) ?? "";
+            text = injected.isVerticalKv
+              ? injected.cells.get(`${r}:${c}`) ?? ""
+              : injected.cols.get(c) ?? "";
             isFormulaResult = true;
           } else if (slotMap.has(addr.toUpperCase()) && config.autoFillFormSlots && primaryRec) {
             const slot = slotMap.get(addr.toUpperCase())!;
@@ -1580,7 +1602,7 @@ export function buildPrintableDocumentHtml(
       padding: 0px 2px;
       vertical-align: middle;
       word-break: normal;
-      overflow-wrap: break-word;
+      overflow-wrap: anywhere;
     }
     .cell-title {
       background: #ecfdf3;
@@ -1626,12 +1648,13 @@ export function printHtmlViaHiddenFrame(html: string): Promise<void> {
     const iframe = document.createElement("iframe");
     iframe.setAttribute("aria-hidden", "true");
     iframe.style.position = "fixed";
-    iframe.style.right = "0";
-    iframe.style.bottom = "0";
-    iframe.style.width = "0";
-    iframe.style.height = "0";
+    iframe.style.left = "-10000px";
+    iframe.style.top = "0";
+    iframe.style.width = "794px";
+    iframe.style.height = "1123px";
+    iframe.style.opacity = "0";
+    iframe.style.pointerEvents = "none";
     iframe.style.border = "0";
-    document.body.appendChild(iframe);
 
     let cleaned = false;
     let fallbackTimer = 0;
@@ -1650,9 +1673,20 @@ export function printHtmlViaHiddenFrame(html: string): Promise<void> {
         const win = iframe.contentWindow;
         if (win) {
           win.addEventListener("afterprint", () => cleanup(250), { once: true });
-          win.focus();
-          win.print();
-          // Keep iframe alive for slow print dialogs if afterprint does not fire
+          const triggerPrint = () => {
+            try {
+              win.focus();
+              win.print();
+            } catch {
+              cleanup(300);
+            }
+          };
+          const fontsReady = (win.document as Document & { fonts?: { ready: Promise<unknown> } }).fonts?.ready;
+          if (fontsReady) {
+            fontsReady.then(() => win.requestAnimationFrame(triggerPrint)).catch(() => win.requestAnimationFrame(triggerPrint));
+          } else {
+            win.requestAnimationFrame(triggerPrint);
+          }
           fallbackTimer = window.setTimeout(() => cleanup(0), 60000);
           return;
         }
@@ -1662,14 +1696,8 @@ export function printHtmlViaHiddenFrame(html: string): Promise<void> {
       cleanup(300);
     };
 
-    const doc = iframe.contentWindow?.document;
-    if (doc) {
-      doc.open();
-      doc.write(html);
-      doc.close();
-    } else {
-      cleanup(0);
-    }
+    document.body.appendChild(iframe);
+    iframe.srcdoc = html;
   });
 }
 

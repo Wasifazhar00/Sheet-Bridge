@@ -1,6 +1,6 @@
 import type { AnalyzedSheetInfo } from "../types";
 
-export type AccountPacketType = "asaan" | "business" | "salaried" | "joint-minor-eos";
+export type AccountPacketType = "asaan" | "business" | "salaried" | "joint-minor-eos" | "remittance";
 export type AccountCategory = "auto" | "current" | "saving";
 export type ResolvedAccountCategory = "current" | "saving";
 
@@ -64,6 +64,7 @@ export const ACCOUNT_PACKET_LABELS: Record<AccountPacketType, string> = {
   business: "Business / Self-Employed",
   salaried: "Salaried / Govt Employee",
   "joint-minor-eos": "Joint Minor / Dependent (E/S)",
+  remittance: "Home Remittance",
 };
 
 function normSheet(name: string): string {
@@ -239,6 +240,7 @@ export function detectAccountPacketType(
     .join(" ")
     .toLowerCase();
 
+  if (/\b(home\s*remit|remittance|e[\s-]*remit)\b/.test(combined)) return "remittance";
   if (/\b(asaan|assan|asan)\b/.test(combined)) return "asaan";
   if (/\b(minor|either\s*or\s*survivor|joint\s*minor)\b/.test(combined)) return "joint-minor-eos";
   if (detectProviderIsBusiness(values)) return "business";
@@ -448,6 +450,52 @@ export function resolveAccountPacketSheets(
       },
       {
         id: "sal_terms",
+        label: "Terms & Conditions",
+        roleScope: "all",
+        resolve: (sheets) => matchSheetsByPredicate(sheets, isTermsSheet),
+      },
+    ];
+  } else if (options.packetType === "remittance") {
+    // Home Remittance / e-Remittance packet: Remittance sheets + KFS + Terms + FATCA/CRS/PEP
+    rules = [
+      {
+        id: "remit_app",
+        label: "Home Remittance / e-Remittance Form",
+        roleScope: "all",
+        resolve: (sheets) => matchSheetsByPredicate(sheets, isRemittanceSheet),
+      },
+      {
+        id: "remit_pep",
+        label: "PEP",
+        roleScope: "all",
+        resolve: (sheets) => matchSheetsByPredicate(sheets, isPepSheet),
+      },
+      {
+        id: "remit_fatca",
+        label: "FATCA",
+        roleScope: "all",
+        resolve: (sheets) => matchSheetsByPredicate(sheets, isFatcaSheet),
+      },
+      {
+        id: "remit_crs",
+        label: "CRS",
+        roleScope: "all",
+        resolve: (sheets) => matchSheetsByPredicate(sheets, isCrsSheet),
+      },
+      {
+        id: "remit_kfs",
+        label: kfsLabel,
+        roleScope: "all",
+        resolve: matchKfsSheets,
+      },
+      {
+        id: "remit_kfs_ack",
+        label: "KFS Acknowledgement",
+        roleScope: "all",
+        resolve: (sheets) => matchSheetsByPredicate(sheets, isKfsAcknowledgement),
+      },
+      {
+        id: "remit_terms",
         label: "Terms & Conditions",
         roleScope: "all",
         resolve: (sheets) => matchSheetsByPredicate(sheets, isTermsSheet),
