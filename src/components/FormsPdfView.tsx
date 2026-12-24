@@ -15,9 +15,11 @@ import {
   Printer,
   RotateCcw,
   SlidersHorizontal,
+  Trash2,
   Upload,
   Users,
   Wand2,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -34,15 +36,15 @@ import type {
   WorkbookSheetVisuals,
 } from "../types";
 import {
-  borderEdgeToCss,
   buildPrintableDocumentHtml,
-  computeImageOffsetRect,
   exportSelectedPagesAsXlsx,
+  getPaperDimensionsPx,
   getSuggestedPdfFilename,
   parsePageRange,
   printHtmlViaHiddenFrame,
   renderWorkbookFormsPreview,
   type PrintableApplicantRecord,
+  type RenderedFormPage,
 } from "../utils/formPdfRenderer";
 import {
   ACCOUNT_PACKET_LABELS,
@@ -68,7 +70,12 @@ import {
 } from "../utils/packetFolderExport";
 import { normalizeBankingFieldValue, validateExtractedFields } from "../utils/validation";
 import { loadWorkbookBuffer } from "../utils/workbookStorage";
-import { fillWorkbookSurgically, getOutputWorkbookFileName } from "../utils/workbookSurgicalFill";
+import {
+  detectPrimaryFormulaSourceRow,
+  downloadExcelBuffer,
+  fillWorkbookSurgically,
+  getOutputWorkbookFileName,
+} from "../utils/workbookSurgicalFill";
 import { verifyWorkbookFill, type WorkbookVerificationReport } from "../utils/workbookVerifier";
 import { extractWorkbookVisuals } from "../utils/xlsxStyleReader";
 import { OfflineVerifierChat } from "./OfflineVerifierChat";
@@ -85,13 +92,26 @@ interface FormsPdfViewProps {
   activeTemplate?: SheetTemplate;
   onSelectProfile: (id: string) => void;
   onUploadWorkbook: (file: File) => void;
-  onLoadSampleWorkbook: () => void;
+  onDeleteProfile?: (id: string) => void;
+  onUpdateProfile?: (next: WorkbookProfile) => void;
   onRecordExportActivity: (summary: string, target: string) => void;
   packetOverrides?: PacketOverridesByType;
   onChangePacketOverrides?: (next: PacketOverridesByType) => void;
   focusRecordRequest?: { id: string; nonce: number } | null;
   onUpdateRecordField?: (recordId: string, fieldKey: string, value: string) => void;
   customSynonyms?: CustomSynonymEntry[];
+  jointPacketMode?: JointAccountMode;
+  onChangeJointPacketMode?: (mode: JointAccountMode) => void;
+  packetType?: AccountPacketType;
+  onChangePacketType?: (next: AccountPacketType) => void;
+  accountCategory?: AccountCategory;
+  onChangeAccountCategory?: (next: AccountCategory) => void;
+  packetFlags?: PacketOptionalFlags;
+  onChangePacketFlags?: (next: PacketOptionalFlags) => void;
+  onDeleteBatchItem?: (batchId: string) => void;
+  onDeleteMasterRow?: (rowId: string) => void;
+  onClearCurrentPdf?: () => void;
+  onClearAllApplicants?: () => void;
 }
 
 interface ElectronDesktopApi {
@@ -144,9 +164,89 @@ const DEFAULT_CONFIG: FormPrintConfig = {
   showHeaderFooter: false,
   headerTitle: "",
   autoFillFormSlots: true,
-  includeEmptyRows: false,
+  includeEmptyRows: true,
   pageRange: "",
   useExcelPrintSetup: true,
+};
+
+interface PreviewPageFrameProps {
+  page: RenderedFormPage;
+  config: FormPrintConfig;
+  workbookName: string;
+  zoom: number;
+}
+
+const PreviewPageFrame: React.FC<PreviewPageFrameProps> = ({
+  page,
+  config,
+  workbookName,
+  zoom,
+}) => {
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const ps = config.useExcelPrintSetup !== false ? page.printSetup : undefined;
+  const effectivePaper = ps?.paperSize || config.paperSize;
+  const effectiveOrientation = ps?.orientation || config.orientation;
+  const paperDims = useMemo(
+    () => getPaperDimensionsPx(effectivePaper, effectiveOrientation),
+    [effectivePaper, effectiveOrientation]
+  );
+  const [contentHeightPx, setContentHeightPx] = useState<number>(
+    paperDims.minHeightPx + 32
+  );
+
+  const previewHtml = useMemo(
+    () =>
+      buildPrintableDocumentHtml([page], config, workbookName, {
+        previewMode: true,
+      }),
+    [page, config, workbookName]
+  );
+
+  const measureHeight = () => {
+    try {
+      const doc = iframeRef.current?.contentDocument;
+      if (!doc) return;
+      const bodyH = doc.body?.scrollHeight || 0;
+      const docH = doc.documentElement?.scrollHeight || 0;
+      const measured = Math.max(paperDims.minHeightPx + 24, bodyH, docH);
+      setContentHeightPx(measured);
+    } catch {
+      setContentHeightPx(paperDims.minHeightPx + 32);
+    }
+  };
+
+  useEffect(() => {
+    setContentHeightPx(paperDims.minHeightPx + 32);
+  }, [paperDims.minHeightPx]);
+
+  const scale = zoom / 100;
+  const naturalFrameW = paperDims.widthPx + 32;
+
+  return (
+    <div
+      className="mx-auto relative"
+      style={{
+        width: `${Math.round(naturalFrameW * scale)}px`,
+        height: `${Math.round(contentHeightPx * scale)}px`,
+      }}
+    >
+      <iframe
+        ref={iframeRef}
+        title={`Preview page ${page.pageNumber} — ${page.sheetName}`}
+        srcDoc={previewHtml}
+        sandbox="allow-same-origin"
+        onLoad={measureHeight}
+        scrolling="no"
+        className="border-0 bg-transparent block origin-top-left"
+        style={{
+          width: `${naturalFrameW}px`,
+          height: `${contentHeightPx}px`,
+          transform: scale === 1 ? undefined : `scale(${scale})`,
+          transformOrigin: "top left",
+        }}
+      />
+    </div>
+  );
 };
 
 export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
@@ -161,13 +261,26 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   activeTemplate,
   onSelectProfile,
   onUploadWorkbook,
-  onLoadSampleWorkbook,
+  onDeleteProfile,
+  onUpdateProfile,
   onRecordExportActivity,
   packetOverrides = {},
   onChangePacketOverrides,
   focusRecordRequest = null,
   onUpdateRecordField,
   customSynonyms = [],
+  jointPacketMode: controlledJointMode,
+  onChangeJointPacketMode,
+  packetType: controlledPacketType,
+  onChangePacketType,
+  accountCategory: controlledAccountCategory,
+  onChangeAccountCategory,
+  packetFlags: controlledPacketFlags,
+  onChangePacketFlags,
+  onDeleteBatchItem,
+  onDeleteMasterRow,
+  onClearCurrentPdf,
+  onClearAllApplicants,
 }) => {
   const uploadRef = useRef<HTMLInputElement>(null);
   const [workbookBuffer, setWorkbookBuffer] = useState<ArrayBuffer | null>(null);
@@ -179,27 +292,49 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const [selectedSheets, setSelectedSheets] = useState<Set<string>>(new Set());
   const [selectedRecordIds, setSelectedRecordIds] = useState<Set<string>>(new Set());
   const [combineJointRecords, setCombineJointRecords] = useState(false);
-  const [jointPacketMode, setJointPacketMode] = useState<JointAccountMode>("single");
+  const [localJointPacketMode, setLocalJointPacketMode] = useState<JointAccountMode>("single");
+  const jointPacketMode = controlledJointMode ?? localJointPacketMode;
+  const setJointPacketMode = (m: JointAccountMode) => {
+    setLocalJointPacketMode(m);
+    onChangeJointPacketMode?.(m);
+  };
   const [sharedAccountTitle, setSharedAccountTitle] = useState("");
   const [providerRecordId, setProviderRecordId] = useState<string>("");
   const [targetRowInput, setTargetRowInput] = useState<string>("");
+  const [detectedSourceRow, setDetectedSourceRow] = useState<number | null>(null);
   const [excludedPageIds, setExcludedPageIds] = useState<Set<string>>(new Set());
   const [excludedFieldsBySheet, setExcludedFieldsBySheet] = useState<Record<string, Set<string>>>({});
   const [expandedFieldSheet, setExpandedFieldSheet] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number>(100);
   const [isDraggingXlsx, setIsDraggingXlsx] = useState(false);
   const [hasNativeExcel, setHasNativeExcel] = useState(false);
+  const [pdfEngine, setPdfEngine] = useState<"builtin" | "excel">("builtin");
   const [config, setConfig] = useState<FormPrintConfig>(DEFAULT_CONFIG);
 
   // Smart Account-Type Form Packet rules state
   const [usePacketRules, setUsePacketRules] = useState(false);
-  const [packetType, setPacketType] = useState<AccountPacketType>("asaan");
-  const [accountCategory, setAccountCategory] = useState<AccountCategory>("auto");
-  const [packetFlags, setPacketFlags] = useState<PacketOptionalFlags>({
+  const [localPacketType, setLocalPacketType] = useState<AccountPacketType>("asaan");
+  const packetType = controlledPacketType ?? localPacketType;
+  const setPacketType = (t: AccountPacketType) => {
+    setLocalPacketType(t);
+    onChangePacketType?.(t);
+  };
+  const [localAccountCategory, setLocalAccountCategory] = useState<AccountCategory>("auto");
+  const accountCategory = controlledAccountCategory ?? localAccountCategory;
+  const setAccountCategory = (c: AccountCategory) => {
+    setLocalAccountCategory(c);
+    onChangeAccountCategory?.(c);
+  };
+  const [localPacketFlags, setLocalPacketFlags] = useState<PacketOptionalFlags>({
     signDiffer: false,
     naSignDeclaration: false,
     providerIsBusiness: "auto",
   });
+  const packetFlags = controlledPacketFlags ?? localPacketFlags;
+  const setPacketFlags = (f: PacketOptionalFlags) => {
+    setLocalPacketFlags(f);
+    onChangePacketFlags?.(f);
+  };
   const [showPacketChecklist, setShowPacketChecklist] = useState(false);
   const [showPacketEditor, setShowPacketEditor] = useState(false);
   const [showQuickEdit, setShowQuickEdit] = useState(false);
@@ -218,7 +353,11 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     if (!desktopApi?.isElectron || typeof desktopApi.checkExcelAvailable !== "function") return;
     desktopApi
       .checkExcelAvailable()
-      .then((res) => setHasNativeExcel(Boolean(res?.available)))
+      .then((res) => {
+        const available = Boolean(res?.available);
+        setHasNativeExcel(available);
+        if (available) setPdfEngine("excel");
+      })
       .catch(() => setHasNativeExcel(false));
   }, [desktopApi?.isElectron]);
 
@@ -261,7 +400,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         incomeStatus: item.incomeStatus || classifyApplicantIncomeStatus(item.extractedValues),
       });
     }
-    for (const row of masterRows.filter((r) => r.templateId === activeTemplateId).slice(0, 40)) {
+    for (const row of masterRows.filter((r) => r.templateId === activeTemplateId).slice(0, 250)) {
       const custName = resolveIndividualCustomerName(row.values, row.sourceFile);
       list.push({
         id: `row-${row.id}`,
@@ -287,6 +426,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     setVisualsBySheet({});
     setLoadError(null);
     setStatusNotice(null);
+    setVerificationReport(null);
     if (!activeProfile) return;
 
     // Default to Form sheets if any exist, otherwise all sheets
@@ -305,6 +445,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
           return;
         }
         setWorkbookBuffer(buf);
+        try {
+          const detected = await detectPrimaryFormulaSourceRow(buf, activeProfile);
+          if (alive) setDetectedSourceRow(detected);
+        } catch {
+          if (alive) setDetectedSourceRow(null);
+        }
         try {
           const sheetTargets = activeProfile.sheets
             .filter((s) => Boolean(s.xmlPath))
@@ -385,6 +531,13 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     if (!Number.isFinite(n) || !activeProfile) return undefined;
     return n > activeProfile.headerRow ? n : undefined;
   }, [targetRowInput, activeProfile]);
+
+  const effectiveTargetRow = parsedTargetRowOverride ?? detectedSourceRow ?? undefined;
+
+  const primaryRecordId = activeRecords[0]?.id ?? "";
+  useEffect(() => {
+    setVerificationReport(null);
+  }, [primaryRecordId]);
 
   const sanityIssues = useMemo(() => {
     if (!activeTemplate || activeRecords.length === 0) return [];
@@ -572,11 +725,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         combineJointRecords,
         config,
         visualsBySheet,
+        targetRowOverride: effectiveTargetRow,
       });
     } catch {
       return [];
     }
-  }, [activeProfile, workbookBuffer, selectedSheets, sheetNamesByRecordId, activeRecords, combineJointRecords, config, visualsBySheet]);
+  }, [activeProfile, workbookBuffer, selectedSheets, sheetNamesByRecordId, activeRecords, combineJointRecords, config, visualsBySheet, effectiveTargetRow]);
 
   // Extract unique inspectable fields per sheet from the first rendered page of that sheet
   const sheetFieldsMap = useMemo(() => {
@@ -621,11 +775,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         config,
         excludedFieldsBySheet,
         visualsBySheet,
+        targetRowOverride: effectiveTargetRow,
       });
     } catch {
       return rawPreviewPages;
     }
-  }, [rawPreviewPages, excludedFieldsBySheet, activeProfile, workbookBuffer, selectedSheets, sheetNamesByRecordId, activeRecords, combineJointRecords, config, visualsBySheet]);
+  }, [rawPreviewPages, excludedFieldsBySheet, activeProfile, workbookBuffer, selectedSheets, sheetNamesByRecordId, activeRecords, combineJointRecords, config, visualsBySheet, effectiveTargetRow]);
 
   const toggleSheetField = (sheetName: string, fieldId: string) => {
     setExcludedFieldsBySheet((prev) => {
@@ -720,11 +875,13 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
 
       // Native Electron desktop silent vector PDF save (preserves Urdu RTL cleanly!)
       if (desktopApi?.isElectron && typeof desktopApi.exportPdf === "function") {
+        const firstPs =
+          config.useExcelPrintSetup !== false ? pagesToExport[0]?.printSetup : undefined;
         const res = await desktopApi.exportPdf({
           html,
           fileName: suggestedName,
-          paperSize: config.paperSize,
-          landscape: config.orientation === "landscape",
+          paperSize: firstPs?.paperSize || config.paperSize,
+          landscape: (firstPs?.orientation || config.orientation) === "landscape",
           margins: config.margins,
           preferCSSPageSize: config.useExcelPrintSetup !== false,
         });
@@ -756,13 +913,34 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     }
   };
 
-  const handleExportSelectedXlsx = () => {
-    if (!activeProfile || pagesToExport.length === 0) return;
-    const base = activeProfile.fileName.replace(/\.xlsx$/i, "");
-    const outName = `${base}_Selected_Forms_${new Date().toISOString().slice(0, 10)}.xlsx`;
-    exportSelectedPagesAsXlsx(pagesToExport, outName);
-    setStatusNotice(`Exported ${pagesToExport.length} selected form ${pagesToExport.length === 1 ? "sheet" : "sheets"} to "${outName}".`);
-    onRecordExportActivity(`Exported ${pagesToExport.length} selected sheets to Excel`, outName);
+  const handleExportSelectedXlsx = async () => {
+    if (!activeProfile || !workbookBuffer) return;
+    setIsExporting(true);
+    setLoadError(null);
+    setStatusNotice(null);
+    try {
+      const targetRec = activeRecords[0];
+      const outName = getOutputWorkbookFileName(activeProfile.fileName);
+      if (targetRec) {
+        const filled = await buildFilledCopyForNativeExcel(targetRec);
+        downloadExcelBuffer(filled.buffer, outName);
+        setStatusNotice(
+          `Exported exact native workbook "${outName}" — all form sheets, Print_Areas, page breaks, columns, rows, fonts & logos preserved untouched.`
+        );
+        onRecordExportActivity(
+          `Exported exact native .xlsx copy "${outName}"`,
+          outName
+        );
+      } else {
+        exportSelectedPagesAsXlsx(pagesToExport, outName);
+        setStatusNotice(`Exported "${outName}".`);
+        onRecordExportActivity(`Exported "${outName}"`, outName);
+      }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Could not export Excel workbook.");
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   const buildFilledCopyForNativeExcel = async (
@@ -779,8 +957,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       profile: { ...activeProfile, formSheetsReadOnly: true, updateFormDirectSlots: false },
       sourceBuffer: workbookBuffer,
       extractedValues: targetRec.values,
-      mode: parsedTargetRowOverride ? "update" : "auto",
-      targetRowOverride: parsedTargetRowOverride,
+      mode: effectiveTargetRow ? "update" : "auto",
+      targetRowOverride: effectiveTargetRow,
       allowFormSheetWrites: false,
       template: activeTemplate,
       customSynonyms,
@@ -804,8 +982,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         profile: { ...activeProfile, formSheetsReadOnly: true, updateFormDirectSlots: false },
         sourceBuffer: workbookBuffer,
         extractedValues: targetRec.values,
-        mode: parsedTargetRowOverride ? "update" : "auto",
-        targetRowOverride: parsedTargetRowOverride,
+        mode: effectiveTargetRow ? "update" : "auto",
+        targetRowOverride: effectiveTargetRow,
         allowFormSheetWrites: false,
         template: activeTemplate,
         customSynonyms,
@@ -981,11 +1159,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
 
       // Desktop Electron: save named subfolder with filled .xlsx + native Excel PDF (or vector PDF fallback)
       if (desktopApi?.isElectron && typeof desktopApi.exportFullPacketFolder === "function") {
-        const htmlJobs = !hasNativeExcel
+        const useNativeForPacket = pdfEngine === "excel" && hasNativeExcel;
+        const htmlJobs = !useNativeForPacket
           ? excelJobs.map((job, idx) => {
               const rec = targets[idx];
               const recPages = rec
-                ? pagesToExport.filter((p) => p.recordLabel === rec.label || !rec || targets.length === 1)
+                ? pagesToExport.filter((p) => p.recordId === rec.id || targets.length === 1)
                 : pagesToExport;
               const usePages = recPages.length > 0 ? recPages : pagesToExport;
               return {
@@ -1001,7 +1180,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
 
         const res = await desktopApi.exportFullPacketFolder({
           folderName,
-          useNativeExcel: hasNativeExcel,
+          useNativeExcel: useNativeForPacket,
           openFolderAfterExport: true,
           jobs: excelJobs,
           htmlJobs,
@@ -1127,28 +1306,72 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             }}
           />
           {profiles.length > 0 && (
-            <select
-              value={activeProfile?.id || ""}
-              onChange={(e) => onSelectProfile(e.target.value)}
-              aria-label="Select workbook"
-              className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md max-w-[200px]"
-            >
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.fileName}
-                </option>
-              ))}
-            </select>
+            <div className="inline-flex items-center gap-1.5">
+              <select
+                value={activeProfile?.id || ""}
+                onChange={(e) => onSelectProfile(e.target.value)}
+                aria-label="Select workbook"
+                className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md max-w-[200px]"
+              >
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.fileName}
+                  </option>
+                ))}
+              </select>
+              {activeProfile && onDeleteProfile && (
+                <button
+                  type="button"
+                  onClick={() => onDeleteProfile(activeProfile.id)}
+                  title={`Delete saved workbook "${activeProfile.fileName}"`}
+                  aria-label="Delete saved workbook"
+                  className="p-1.5 text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] border border-[#D4DAE3] hover:border-[#FECACA] rounded-md transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           )}
           <button
             type="button"
             onClick={handleExportSelectedXlsx}
-            disabled={pagesToExport.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
+            disabled={!workbookBuffer || isExporting}
+            title="Downloads a surgically filled copy of the ORIGINAL .xlsx — zero changes to any form sheet, column, row, Print_Area, page break, font, border, or logo"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
             Export .xlsx
           </button>
+          <span className="h-5 w-px bg-[#E2E6EC] hidden sm:inline-block" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => {
+              setShowVerifierChat((v) => !v);
+              if (!verificationReport && activeProfile && workbookBuffer && activeRecords[0]) {
+                handleRunVerifyFill();
+              }
+            }}
+            disabled={!activeProfile || !workbookBuffer}
+            title="Open offline PDF & Excel verifier chatbot to check filled cells, Label:Value rows, wrong-field risks, and print area preservation"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border disabled:opacity-45 whitespace-nowrap ${
+              showVerifierChat
+                ? "text-[#14532D] bg-[#DCFCE7] border-[#86EFAC]"
+                : "text-[#0F172A] bg-white border-[#D4DAE3] hover:bg-[#F8FAFC]"
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+            Verify &amp; Chat
+          </button>
+          <button
+            type="button"
+            onClick={handlePrintSelected}
+            disabled={pagesToExport.length === 0 || isExporting}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
+          >
+            <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+            Print ({pagesToExport.length})
+          </button>
+          <span className="h-5 w-px bg-[#E2E6EC] hidden sm:inline-block" aria-hidden="true" />
           {desktopApi?.isElectron && hasNativeExcel && (
             <>
               <button
@@ -1156,7 +1379,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 onClick={handleOpenInExcel}
                 disabled={!workbookBuffer || isExporting}
                 title="Open a filled copy in Microsoft Excel (keeps master file untouched)"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
                 Open in Excel
@@ -1177,78 +1400,77 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                   onClick={handleBatchExportPdfViaExcel}
                   disabled={pagesToExport.length === 0 || isExporting}
                   title="Export each selected holder/packet as its own separate .xlsx + native Excel PDF"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] disabled:opacity-45 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] disabled:opacity-45 whitespace-nowrap"
                 >
                   <Users className="w-3.5 h-3.5" aria-hidden="true" />
-                  Batch Excel PDFs ({activeRecords.length})
+                  Batch ({activeRecords.length})
                 </button>
               )}
             </>
           )}
           <button
             type="button"
-            onClick={handlePrintSelected}
-            disabled={pagesToExport.length === 0 || isExporting}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
-          >
-            <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-            Print ({pagesToExport.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShowVerifierChat((v) => !v);
-              if (!verificationReport && activeProfile && workbookBuffer && activeRecords[0]) {
-                handleRunVerifyFill();
-              }
-            }}
-            disabled={!activeProfile || !workbookBuffer}
-            title="Open offline PDF & Excel verifier chatbot to check filled cells, Label:Value rows, wrong-field risks, and print area preservation"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border disabled:opacity-45 whitespace-nowrap ${
-              showVerifierChat
-                ? "text-[#14532D] bg-[#DCFCE7] border-[#86EFAC]"
-                : "text-[#0F172A] bg-white border-[#D4DAE3] hover:bg-[#F8FAFC]"
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
-            Verify &amp; Chat
-          </button>
-          <button
-            type="button"
             onClick={handleExportFullPacketFolder}
             disabled={pagesToExport.length === 0 || isExporting || !workbookBuffer}
             title="Export organized subfolder (AccountNo - Name) with filled .xlsx and PDFs together (downloads .zip in browser)"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] disabled:opacity-45 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] disabled:opacity-45 whitespace-nowrap"
           >
             <FolderDown className="w-3.5 h-3.5" aria-hidden="true" />
             Full Packet
           </button>
           <button
             type="button"
-            onClick={handleExportPdf}
+            onClick={
+              pdfEngine === "excel" && desktopApi?.isElectron && hasNativeExcel
+                ? handleExportPdfViaExcel
+                : handleExportPdf
+            }
             disabled={pagesToExport.length === 0 || isExporting}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md disabled:opacity-45 whitespace-nowrap ${
-              desktopApi?.isElectron && hasNativeExcel
-                ? "text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] hover:bg-[#DCFCE7]"
-                : "text-white bg-[#106C43] hover:bg-[#0D5A37]"
-            }`}
+            title={
+              pdfEngine === "excel" && desktopApi?.isElectron && hasNativeExcel
+                ? "Runs Microsoft Excel silently in the background to export exact native Print Area PDFs"
+                : "Exports the exact same layout shown in Live Preview and Print"
+            }
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md text-white bg-[#106C43] hover:bg-[#0D5A37] disabled:opacity-45 whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            {isExporting ? "Preparing..." : `Export PDF (${pagesToExport.length})`}
+            {isExporting
+              ? "Preparing..."
+              : pdfEngine === "excel" && desktopApi?.isElectron && hasNativeExcel
+              ? `Export PDF via Excel (${pagesToExport.length})`
+              : `Export PDF (${pagesToExport.length})`}
           </button>
         </div>
       </div>
 
       {loadError && (
-        <div className="px-4 py-2.5 text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-md">
-          {loadError}
+        <div className="px-4 py-2.5 text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-md flex items-center justify-between gap-2">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => setLoadError(null)}
+            aria-label="Dismiss error"
+            className="p-0.5 text-[#991B1B] hover:bg-[#FEE2E2] rounded shrink-0"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
         </div>
       )}
 
       {statusNotice && (
-        <div className="px-4 py-2.5 text-xs text-[#14532D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md flex items-center gap-2">
-          <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>{statusNotice}</span>
+        <div className="px-4 py-2.5 text-xs text-[#14532D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="truncate" title={statusNotice}>{statusNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusNotice(null)}
+            aria-label="Dismiss notice"
+            className="p-0.5 text-[#14532D] hover:bg-[#DCFCE7] rounded shrink-0"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
         </div>
       )}
 
@@ -1282,13 +1504,6 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             >
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               Upload .xlsx workbook
-            </button>
-            <button
-              type="button"
-              onClick={onLoadSampleWorkbook}
-              className="px-4 py-2 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC]"
-            >
-              Load sample workbook
             </button>
           </div>
         </div>
@@ -1636,7 +1851,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                             {sheet.name}
                           </span>
                         </label>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           {sheet.name !== activeProfile.masterSheetName && (
                             <span
                               title="Read-only form sheet — never modified in Excel"
@@ -1658,6 +1873,27 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                               ) : (
                                 <ChevronDown className="w-3 h-3" aria-hidden="true" />
                               )}
+                            </button>
+                          )}
+                          {sheet.name !== activeProfile.masterSheetName && onUpdateProfile && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedSheets((prev) => {
+                                  const next = new Set(prev);
+                                  next.delete(sheet.name);
+                                  return next;
+                                });
+                                onUpdateProfile({
+                                  ...activeProfile,
+                                  sheets: activeProfile.sheets.filter((s) => s.name !== sheet.name),
+                                });
+                              }}
+                              title={`Remove "${sheet.name}" from app list (original .xlsx untouched — Re-study restores all)`}
+                              aria-label={`Remove sheet ${sheet.name}`}
+                              className="p-0.5 text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded transition-colors"
+                            >
+                              <X className="w-3 h-3" aria-hidden="true" />
                             </button>
                           )}
                         </div>
@@ -1741,21 +1977,37 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                   <Users className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
                   2. Applicants / Files ({selectedRecordIds.size})
                 </h3>
-                {availableRecords.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedRecordIds(
-                        selectedRecordIds.size === availableRecords.length
-                          ? new Set([availableRecords[0].id])
-                          : new Set(availableRecords.map((r) => r.id))
-                      )
-                    }
-                    className="text-[11px] text-[#106C43] font-medium hover:underline"
-                  >
-                    {selectedRecordIds.size === availableRecords.length ? "Only first" : "Select all"}
-                  </button>
-                )}
+                <div className="flex items-center gap-2.5">
+                  {availableRecords.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedRecordIds(
+                          selectedRecordIds.size === availableRecords.length
+                            ? new Set([availableRecords[0].id])
+                            : new Set(availableRecords.map((r) => r.id))
+                        )
+                      }
+                      className="text-[11px] text-[#106C43] font-medium hover:underline"
+                    >
+                      {selectedRecordIds.size === availableRecords.length ? "Only first" : "Select all"}
+                    </button>
+                  )}
+                  {availableRecords.length > 0 && onClearAllApplicants && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearAllApplicants();
+                        setSelectedRecordIds(new Set());
+                        setStatusNotice("Cleared all applicant records.");
+                      }}
+                      className="text-[11px] text-[#DC2626] font-medium hover:underline"
+                      title="Delete all loaded customer records so data never mixes"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                </div>
               </div>
 
               {availableRecords.length === 0 ? (
@@ -1767,71 +2019,102 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                   <div className="divide-y divide-[#F1F5F9] max-h-48 overflow-y-auto">
                     {availableRecords.map((rec) => {
                       const checked = selectedRecordIds.has(rec.id);
+                      const canDelete =
+                        (rec.id === "current-pdf" && Boolean(onClearCurrentPdf)) ||
+                        (rec.id.startsWith("batch-") && Boolean(onDeleteBatchItem)) ||
+                        (rec.id.startsWith("row-") && Boolean(onDeleteMasterRow));
                       return (
-                        <label
+                        <div
                           key={rec.id}
-                          className="px-4 py-2 flex items-start gap-2.5 text-xs cursor-pointer hover:bg-[#FAFBFD]"
+                          className="px-4 py-2 flex items-start gap-2.5 text-xs hover:bg-[#FAFBFD]"
                         >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleRecord(rec.id)}
-                            className="w-3.5 h-3.5 accent-[#106C43] mt-0.5 shrink-0"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p dir="auto" className="font-medium text-[#0F172A] truncate">
-                              {rec.label}
-                            </p>
-                            <p className="text-[11px] text-[#64748B] truncate">
-                              {rec.role} · {rec.sourceFile}
-                            </p>
-                          </div>
-                        </label>
+                          <label className="flex items-start gap-2.5 flex-1 min-w-0 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleRecord(rec.id)}
+                              className="w-3.5 h-3.5 accent-[#106C43] mt-0.5 shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p dir="auto" className="font-medium text-[#0F172A] truncate">
+                                {rec.label}
+                              </p>
+                              <p className="text-[11px] text-[#64748B] truncate">
+                                {rec.role} · {rec.sourceFile}
+                              </p>
+                            </div>
+                          </label>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (rec.id === "current-pdf") onClearCurrentPdf?.();
+                                else if (rec.id.startsWith("batch-"))
+                                  onDeleteBatchItem?.(rec.id.slice("batch-".length));
+                                else if (rec.id.startsWith("row-"))
+                                  onDeleteMasterRow?.(rec.id.slice("row-".length));
+                                setSelectedRecordIds((prev) => {
+                                  const next = new Set(prev);
+                                  next.delete(rec.id);
+                                  return next;
+                                });
+                              }}
+                              title={`Delete "${rec.label}"`}
+                              aria-label={`Delete ${rec.label}`}
+                              className="p-1 text-[#94A3B8] hover:text-[#DC2626] rounded hover:bg-[#FEF2F2] shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
-                  {rawSelectedRecords.length > 1 && (
-                    <div className="px-4 py-3 border-t border-[#ECEFF4] bg-[#FAFBFD] space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-[#0F172A]">
-                          Joint / Dependent Packet Mode
-                        </span>
-                        {jointPacketMode !== "single" && (
-                          <button
-                            type="button"
-                            onClick={handleSwapJointRoles}
-                            className="inline-flex items-center gap-1 text-[10px] font-medium text-[#106C43] hover:underline"
-                          >
-                            <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
-                            Swap Roles
-                          </button>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#E2E8F0]/60 rounded text-[10px] font-medium">
-                        {([
-                          ["single", "Individual"],
-                          ["joint-dependent", "Joint / Dependent"],
-                          ["joint-minor-eos", "Minor (E/S)"],
-                        ] as const).map(([mode, label]) => (
-                          <button
-                            key={mode}
-                            type="button"
-                            onClick={() => {
-                              setJointPacketMode(mode);
-                              if (mode !== "single") setCombineJointRecords(false);
-                            }}
-                            className={`px-1.5 py-1 rounded transition-colors ${
-                              jointPacketMode === mode
-                                ? "bg-white text-[#106C43] shadow-sm"
-                                : "text-[#475569] hover:text-[#0F172A]"
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
+                  <div className="px-4 py-3 border-t border-[#D1FAE5] bg-[#F2FBF6] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[#065F46]">
+                        Batch / Joint Packet Mode
+                      </span>
+                      {jointPacketMode !== "single" && rawSelectedRecords.length >= 2 && (
+                        <button
+                          type="button"
+                          onClick={handleSwapJointRoles}
+                          className="inline-flex items-center gap-1 text-[10px] font-medium text-[#106C43] hover:underline"
+                        >
+                          <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
+                          Swap Roles
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 text-[10px] font-semibold">
+                      {([
+                        ["single", "Single"],
+                        ["joint-dependent", "Joint / Dependent"],
+                        ["joint-minor-eos", "Minor (E/S)"],
+                      ] as const).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            setJointPacketMode(mode);
+                            if (mode === "joint-minor-eos") {
+                              setPacketType("joint-minor-eos");
+                              setUsePacketRules(true);
+                            }
+                            if (mode !== "single") setCombineJointRecords(false);
+                          }}
+                          className={`px-2 py-1.5 rounded border transition-colors ${
+                            jointPacketMode === mode
+                              ? "bg-[#106C43] text-white border-[#106C43] shadow-sm"
+                              : "bg-white text-[#334155] border-[#CBD5E1] hover:border-[#106C43]"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
 
-                      {jointPacketMode !== "single" ? (
+                    {jointPacketMode !== "single" ? (
                         <div className="space-y-2 text-[11px]">
                           <label className="block space-y-1">
                             <span className="text-[10px] text-[#64748B] block">
@@ -1900,8 +2183,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                           </span>
                         </label>
                       )}
-                    </div>
-                  )}
+                  </div>
                   {onUpdateRecordField && activeTemplate && rawSelectedRecords[0] && (
                     <div className="border-t border-[#ECEFF4] bg-[#FAFBFD]">
                       <button
@@ -1986,6 +2268,46 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 </span>
               </div>
 
+              <div className="space-y-1.5 rounded-md border border-[#E2E6EC] bg-[#FAFBFD] p-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#0F172A]">PDF Engine (Optional)</span>
+                  <span className="text-[10px] text-[#64748B]">
+                    {desktopApi?.isElectron && hasNativeExcel ? "Excel ready" : "Desktop optional"}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPdfEngine("builtin")}
+                    className={`px-2 py-1.5 rounded text-[11px] font-medium border text-center transition-colors ${
+                      pdfEngine === "builtin"
+                        ? "bg-[#106C43] text-white border-[#106C43]"
+                        : "bg-white text-[#334155] border-[#D4DAE3] hover:bg-[#F8FAFC]"
+                    }`}
+                  >
+                    Built-in PDF / Print
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPdfEngine("excel")}
+                    className={`px-2 py-1.5 rounded text-[11px] font-medium border text-center transition-colors ${
+                      pdfEngine === "excel"
+                        ? "bg-[#106C43] text-white border-[#106C43]"
+                        : "bg-white text-[#334155] border-[#D4DAE3] hover:bg-[#F8FAFC]"
+                    }`}
+                  >
+                    Excel (Background)
+                  </button>
+                </div>
+                <p className="text-[10px] text-[#64748B] leading-snug">
+                  {pdfEngine === "excel"
+                    ? desktopApi?.isElectron && hasNativeExcel
+                      ? "Microsoft Excel runs silently in the background to export exact Print Areas, page breaks, fonts & logos."
+                      : "Available in the Windows Desktop app when Microsoft Excel is installed. Using Built-in PDF/Print in browser."
+                    : "Built-in PDF matches Live Preview and direct Print identically."}
+                </p>
+              </div>
+
               <label className="flex items-start gap-2 cursor-pointer text-xs text-[#0F172A] bg-[#F2FBF6] border border-[#BBF7D0] rounded px-2.5 py-2">
                 <input
                   type="checkbox"
@@ -2057,14 +2379,14 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 </label>
                 <label className="block space-y-1" title="When Excel forms point to a fixed row like =Data!B2, enter 2 to overwrite that exact row in the exported copy">
                   <span className="text-[11px] text-[#64748B] block">
-                    Target Data row
+                    Target Data row{detectedSourceRow ? ` (links to #${detectedSourceRow})` : ""}
                   </span>
                   <input
                     type="number"
                     min={activeProfile ? activeProfile.headerRow + 1 : 2}
                     value={targetRowInput}
                     onChange={(e) => setTargetRowInput(e.target.value)}
-                    placeholder="Auto"
+                    placeholder={detectedSourceRow ? `Auto (row ${detectedSourceRow})` : "Auto"}
                     className="w-full px-2.5 py-1.5 font-mono text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
                   />
                 </label>
@@ -2134,8 +2456,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
               <div className="flex items-center gap-1.5 text-xs">
                 <button
                   type="button"
-                  onClick={() => setZoom((z) => Math.max(75, z - 25))}
-                  disabled={zoom <= 75}
+                  onClick={() => setZoom((z) => Math.max(50, z - 25))}
+                  disabled={zoom <= 50}
                   aria-label="Zoom out"
                   className="p-1 text-[#475569] border border-[#E2E6EC] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
                 >
@@ -2221,177 +2543,14 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                         </span>
                       </div>
 
-                      {/* Simulated Paper Sheet */}
-                      <div className="p-4 sm:p-6 bg-[#F1F5F9]/70 overflow-x-auto">
-                        {(() => {
-                          const ps = config.useExcelPrintSetup !== false ? page.printSetup : undefined;
-                          const effectiveOrientation = ps?.orientation || config.orientation;
-                          const totalW = Math.max(
-                            200,
-                            page.colWidths.reduce((a, b) => a + b, 0)
-                          );
-                          const naturalPaperW = Math.max(
-                            effectiveOrientation === "landscape" ? 900 : 700,
-                            config.fitToWidth ? 0 : totalW + 48
-                          );
-                          const padCss = ps?.marginsIn
-                            ? `${Math.max(8, Math.round(ps.marginsIn.top * 42))}px ${Math.max(8, Math.round(ps.marginsIn.right * 42))}px ${Math.max(8, Math.round(ps.marginsIn.bottom * 42))}px ${Math.max(8, Math.round(ps.marginsIn.left * 42))}px`
-                            : config.margins === "narrow"
-                            ? "16px"
-                            : config.margins === "wide"
-                            ? "36px"
-                            : "24px";
-                          return (
-                        <div
-                          className="mx-auto bg-white shadow-sm border border-[#CBD5E1] transition-all"
-                          style={{
-                            width: `${Math.round(naturalPaperW * (zoom / 100))}px`,
-                            minWidth: config.fitToWidth ? undefined : `${Math.round((totalW + 48) * (zoom / 100))}px`,
-                            padding: padCss,
-                          }}
-                        >
-                          {config.showHeaderFooter && (
-                            <div className="flex items-baseline justify-between gap-2 border-b-2 border-[#106C43] pb-1.5 mb-3">
-                              <span className="text-xs font-bold text-[#0F172A]">
-                                {config.headerTitle || page.sheetName.replace(/_/g, " ")}
-                              </span>
-                              <span className="text-[10px] text-[#64748B]">
-                                {page.applicantRole} · {page.recordLabel}
-                              </span>
-                            </div>
-                          )}
-
-                          <div className="relative w-full">
-                            {(page.images || []).map((img) => {
-                              const rect = computeImageOffsetRect(img, page);
-                              return (
-                                <img
-                                  key={img.id}
-                                  src={img.dataUrl}
-                                  alt=""
-                                  className="pointer-events-none object-contain absolute z-[2]"
-                                  style={{
-                                    left: `${rect.leftPct.toFixed(2)}%`,
-                                    top: `${rect.topPx}px`,
-                                    width: `${rect.widthPx}px`,
-                                    height: `${rect.heightPx}px`,
-                                  }}
-                                />
-                              );
-                            })}
-
-                            <table
-                              className="border-collapse text-[10px] leading-snug table-fixed"
-                              style={{
-                                width: config.fitToWidth ? "100%" : `${totalW}px`,
-                              }}
-                            >
-                              <colgroup>
-                                {page.colWidths.map((w, idx) => (
-                                  <col
-                                    key={`${page.id}-col-${idx}`}
-                                    style={{
-                                      width: config.fitToWidth
-                                        ? `${((w / totalW) * 100).toFixed(2)}%`
-                                        : `${w}px`,
-                                    }}
-                                  />
-                                ))}
-                              </colgroup>
-                              <tbody>
-                                {page.rows.map((row, rIdx) => {
-                                  const excelRowIdx = row[0]?.row;
-                                  const rowPt =
-                                    typeof excelRowIdx === "number"
-                                      ? page.rowHeightsPt?.[excelRowIdx]
-                                      : undefined;
-                                  return (
-                                    <tr
-                                      key={`${page.id}-r-${rIdx}`}
-                                      style={rowPt ? { height: `${rowPt}pt` } : undefined}
-                                    >
-                                      {row.map((cell, cIdx) => {
-                                        const st = cell.style;
-                                        const effectiveGrid =
-                                          typeof ps?.showGridlines === "boolean"
-                                            ? ps.showGridlines
-                                            : config.showGridlines;
-                                        const fallbackBorder = effectiveGrid
-                                          ? "1px solid #cbd5e1"
-                                          : "1px solid transparent";
-                                        const hasCustomBorders = Boolean(
-                                          st?.borderTop ||
-                                            st?.borderRight ||
-                                            st?.borderBottom ||
-                                            st?.borderLeft
-                                        );
-
-                                        return (
-                                          <td
-                                            key={`${page.id}-c-${rIdx}-${cIdx}`}
-                                            colSpan={cell.colSpan}
-                                            rowSpan={cell.rowSpan}
-                                            dir={cell.isRtl ? "rtl" : "ltr"}
-                                            className={`px-1 py-0.5 align-middle ${
-                                              cell.isTitleRow
-                                                ? "bg-[#ECFDF3] text-[#14532D] font-bold text-[11px] py-1.5"
-                                                : cell.isHeader
-                                                ? "bg-[#F1F5F9] text-[#0F172A] font-bold"
-                                                : cell.isLabel
-                                                ? "bg-[#F8FAFC] text-[#334155] font-semibold"
-                                                : cell.isFormulaResult
-                                                ? "text-[#0F172A] font-medium"
-                                                : "text-[#334155]"
-                                            }`}
-                                            style={{
-                                              textAlign: cell.align,
-                                              backgroundColor: st?.fillColor || undefined,
-                                              color: st?.color || undefined,
-                                              fontWeight: st?.bold || cell.isBold ? 700 : undefined,
-                                              fontStyle: st?.italic ? "italic" : undefined,
-                                              fontSize: st?.fontSize
-                                                ? `${Math.max(7.5, Math.min(18, st.fontSize))}pt`
-                                                : undefined,
-                                              verticalAlign: st?.verticalAlign || undefined,
-                                              whiteSpace: st?.wrapText === false ? "nowrap" : "pre-wrap",
-                                              wordBreak: "normal",
-                                              overflowWrap: "break-word",
-                                              borderTop: hasCustomBorders
-                                                ? borderEdgeToCss(st?.borderTop, fallbackBorder)
-                                                : fallbackBorder,
-                                              borderRight: hasCustomBorders
-                                                ? borderEdgeToCss(st?.borderRight, fallbackBorder)
-                                                : fallbackBorder,
-                                              borderBottom: hasCustomBorders
-                                                ? borderEdgeToCss(st?.borderBottom, fallbackBorder)
-                                                : fallbackBorder,
-                                              borderLeft: hasCustomBorders
-                                                ? borderEdgeToCss(st?.borderLeft, fallbackBorder)
-                                                : fallbackBorder,
-                                            }}
-                                          >
-                                            {cell.text || "\u00A0"}
-                                          </td>
-                                        );
-                                      })}
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
-
-                          {config.showHeaderFooter && (
-                            <div className="flex items-center justify-between text-[9px] text-[#64748B] border-t border-[#E2E6EC] mt-3 pt-1.5">
-                              <span>
-                                {activeProfile.fileName} — {page.sheetName}
-                              </span>
-                              <span>Page {page.pageNumber} · Offline PDF</span>
-                            </div>
-                          )}
-                        </div>
-                          );
-                        })()}
+                      {/* Exact Print-Matched Live Preview (Single Source of Truth with Print & Built-in PDF) */}
+                      <div className="p-3 sm:p-5 bg-[#E2E8F0]/60 overflow-x-auto">
+                        <PreviewPageFrame
+                          page={page}
+                          config={config}
+                          workbookName={activeProfile.fileName}
+                          zoom={zoom}
+                        />
                       </div>
                     </div>
                   );

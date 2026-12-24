@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   MessageSquare,
   Play,
+  RotateCcw,
   Send,
   ShieldCheck,
   X,
@@ -35,6 +38,13 @@ const QUICK_PROMPTS = [
   "Formula links",
 ];
 
+const WELCOME_MESSAGE = (): VerifierChatMessage => ({
+  id: "welcome",
+  role: "assistant",
+  text: 'Offline PDF & Excel Verifier ready. Click "Test Fill & Verify" to run a safe in-memory fill check — I will re-read every filled cell (including Label:Value & row pairs), flag wrong-field risks, and confirm all form sheets & print areas stayed untouched.',
+  timestamp: new Date().toISOString(),
+});
+
 export const OfflineVerifierChat: React.FC<OfflineVerifierChatProps> = ({
   open,
   onClose,
@@ -46,15 +56,32 @@ export const OfflineVerifierChat: React.FC<OfflineVerifierChatProps> = ({
   onRunVerify,
 }) => {
   const [input, setInput] = useState("");
-  const [messages, setMessages] = useState<VerifierChatMessage[]>([
-    {
-      id: "welcome",
-      role: "assistant",
-      text: 'Offline PDF & Excel Verifier ready. Click "Test Fill & Verify" to run a safe in-memory fill check — I will re-read every filled cell (including Label:Value & row pairs), flag wrong-field risks, and confirm all form sheets & print areas stayed untouched.',
-      timestamp: new Date().toISOString(),
-    },
-  ]);
+  const [copiedReport, setCopiedReport] = useState(false);
+  const [messages, setMessages] = useState<VerifierChatMessage[]>([WELCOME_MESSAGE()]);
   const endRef = useRef<HTMLDivElement>(null);
+
+  const handleCopyReport = async () => {
+    if (!report) return;
+    const lines = [
+      `SheetBridge Verification Report — ${report.workbookName}`,
+      `Status: ${report.overallStatus.toUpperCase()} · ${report.headline}`,
+      `Target: ${report.masterSheetName} (Row ${report.targetRow}, ${report.mode})`,
+      `Counts: ${report.tableCellsCount} table, ${report.inlineLabelCellsCount} Label:Value, ${report.pairSlotsCount} row pairs`,
+      `Form sheets byte-identical: ${report.allFormSheetsByteIdentical ? "YES" : "NO"}`,
+      `Print areas preserved: ${report.allPrintAreasPreserved ? "YES" : "NO"}`,
+      "",
+      ...report.allCellChecks.map(
+        (c) => `[${c.status.toUpperCase()}] ${c.sheetName}!${c.cellRef} (${c.matchedLabel}) = "${c.readBackValue}" (${c.matchConfidence}%)`
+      ),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopiedReport(true);
+      window.setTimeout(() => setCopiedReport(false), 1800);
+    } catch {
+      // Clipboard unavailable in restricted browser context
+    }
+  };
 
   useEffect(() => {
     if (!report) return;
@@ -121,7 +148,32 @@ export const OfflineVerifierChat: React.FC<OfflineVerifierChatProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          {report && (
+            <button
+              type="button"
+              onClick={handleCopyReport}
+              title="Copy verification report summary"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded hover:bg-[#F1F5F9] whitespace-nowrap"
+            >
+              {copiedReport ? (
+                <Check className="w-3 h-3 text-[#106C43]" aria-hidden="true" />
+              ) : (
+                <Copy className="w-3 h-3" aria-hidden="true" />
+              )}
+              {copiedReport ? "Copied" : "Copy"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setMessages([WELCOME_MESSAGE()])}
+            disabled={messages.length <= 1}
+            title="Clear chat history"
+            aria-label="Clear chat history"
+            className="p-1 text-[#64748B] hover:text-[#0F172A] disabled:opacity-35 rounded hover:bg-[#F1F5F9]"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
           <button
             type="button"
             onClick={onRunVerify}
@@ -135,7 +187,7 @@ export const OfflineVerifierChat: React.FC<OfflineVerifierChatProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close verifier assistant"
-            className="p-1 text-[#64748B] hover:text-[#0F172A]"
+            className="p-1 text-[#64748B] hover:text-[#0F172A] rounded hover:bg-[#F1F5F9]"
           >
             <X className="w-4 h-4" />
           </button>

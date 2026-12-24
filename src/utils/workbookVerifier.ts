@@ -73,7 +73,16 @@ const XML_ENTITIES: Record<string, string> = {
 };
 
 function decodeEntities(s: string): string {
-  return s.replace(/&(amp|lt|gt|quot|apos);/g, (m) => XML_ENTITIES[m] ?? m);
+  return s
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _m;
+    })
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _m;
+    })
+    .replace(/&(amp|lt|gt|quot|apos);/g, (m) => XML_ENTITIES[m] ?? m);
 }
 
 async function readSharedStringsMap(zip: JSZip): Promise<string[]> {
@@ -142,7 +151,9 @@ function extractPrintAreasBySheet(workbookXml: string | undefined): Map<string, 
 }
 
 function extractTag(xml: string, tagName: string): string {
-  return xml.match(new RegExp(`<${tagName}\\b[^>]*\\/?>`, "i"))?.[0] ?? "";
+  return (
+    xml.match(new RegExp(`<${tagName}\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/${tagName}>)`, "i"))?.[0] ?? ""
+  );
 }
 
 function describePageSetup(tag: string): string {
@@ -216,6 +227,18 @@ function checkSemanticValueFit(fieldKey: string, value: string, label: string): 
   }
   if (/permanent/.test(lbl) && /(present|current|mailing)/.test(fk)) {
     return { status: "error", note: "Present Address mapped to a Permanent Address cell!" };
+  }
+  if (/issue/.test(lbl) && fk.includes("expiry")) {
+    return { status: "error", note: "Expiry Date mapped to an Issue Date cell!" };
+  }
+  if (/expir/.test(lbl) && fk.includes("issue")) {
+    return { status: "error", note: "Issue Date mapped to an Expiry Date cell!" };
+  }
+  if (/(kin|nominee|emergency)/.test(lbl) && !/(kin|nominee)/.test(fk)) {
+    return { status: "error", note: "Applicant field mapped to a Next of Kin / Nominee cell!" };
+  }
+  if (!/(kin|nominee|emergency)/.test(lbl) && /(kin|nominee)/.test(fk)) {
+    return { status: "error", note: "Next of Kin / Nominee field mapped to a primary applicant cell!" };
   }
 
   return { status: "ok", note: "Verified exact read-back & semantic fit." };
@@ -490,18 +513,29 @@ export function answerVerifierChatQuestion(
     );
   }
 
-  // 4) Missing / unmapped PDF fields
+  // 4) Missing / unmapped PDF fields (distinguish protected formulas from truly unmapped fields)
   if (/(missing|unmapped|skip|not\s*filled|left\s*out|empty)/.test(q)) {
     if (report.unmappedPdfFields.length === 0) {
       return makeMsg(`Every extracted PDF field with a value was matched and filled into "${report.masterSheetName}".`);
     }
+    const protectedByKey = new Map(report.skippedFormulaCells.map((s) => [s.fieldKey, s]));
+    const protectedCount = report.unmappedPdfFields.filter((u) => protectedByKey.has(u.key)).length;
+    const summaryNote =
+      protectedCount > 0
+        ? ` (${protectedCount} skipped because the target cell holds a protected formula)`
+        : "";
     return makeMsg(
-      `${report.unmappedPdfFields.length} extracted PDF field(s) had no matching column or Label:Value cell in "${report.masterSheetName}":`,
-      report.unmappedPdfFields.slice(0, 12).map((u) => ({
-        badge: u.label,
-        detail: `PDF value: "${u.value}"`,
-        status: "warning" as RiskSeverity,
-      }))
+      `${report.unmappedPdfFields.length} extracted PDF field(s) were not overwritten in "${report.masterSheetName}"${summaryNote}:`,
+      report.unmappedPdfFields.slice(0, 12).map((u) => {
+        const prot = protectedByKey.get(u.key);
+        return {
+          badge: u.label,
+          detail: prot
+            ? `Protected formula at ${prot.cellRef} (PDF: "${u.value}")`
+            : `No matching slot — PDF value: "${u.value}"`,
+          status: (prot ? "ok" : "warning") as RiskSeverity,
+        };
+      })
     );
   }
 

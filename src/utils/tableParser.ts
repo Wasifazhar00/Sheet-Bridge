@@ -128,10 +128,10 @@ export function extractStructuredFormPairs(
       .replace(/[:?]+$/, "")
       .trim();
     const value = stripCorruptedGlyphs(normalizeUrduText(rawValue)).trim();
-    if (!label || label.length > 85) return;
+    if (!label || label.length > 120) return;
     if (isUnderscoreLine(label) || IGNORE_EXACT.has(label)) return;
     // Skip legal numbered paragraphs on declaration pages
-    if (/^\d+\.\s*I\/?\s*We\b/i.test(label) || value.length > 260) return;
+    if (/^\d+\.\s*I\/?\s*We\b/i.test(label) || value.length > 600) return;
 
     const norm = normalizeForMatching(label);
     const nextOcc = (labelOccurrences.get(norm) ?? 0) + 1;

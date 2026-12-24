@@ -140,7 +140,8 @@ export function exportMasterWorkbook(
   ];
   XLSX.utils.book_append_sheet(wb, ruleWs, "Field_Rules");
 
-  const dateStamp = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const dateStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   XLSX.writeFile(wb, `${safeSheetName}_${dateStamp}.xlsx`);
 }
 
@@ -149,7 +150,7 @@ export function exportMasterCsv(template: SheetTemplate, rows: MasterRow[]): voi
   const dataRows = rows.map((row) => [
     ...template.fields.map((f) => row.values[f.key] ?? ""),
     row.sourceFile,
-    new Date(row.addedAt).toISOString(),
+    new Date(row.addedAt).toLocaleString(),
   ]);
   const ws = XLSX.utils.aoa_to_sheet([headers, ...dataRows]);
   const csv = XLSX.utils.sheet_to_csv(ws);
@@ -159,7 +160,9 @@ export function exportMasterCsv(template: SheetTemplate, rows: MasterRow[]): voi
   const a = document.createElement("a");
   a.href = url;
   const safeName = (template.sheetName || "Master_Data").replace(/[^a-zA-Z0-9_-]/g, "_");
-  a.download = `${safeName}_${new Date().toISOString().slice(0, 10)}.csv`;
+  const now = new Date();
+  const dateStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  a.download = `${safeName}_${dateStamp}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

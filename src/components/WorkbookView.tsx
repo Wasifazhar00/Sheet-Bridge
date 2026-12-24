@@ -12,6 +12,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import type {
   ExtractionResult,
@@ -31,7 +32,6 @@ interface WorkbookViewProps {
   lastNotice: string | null;
   onSelectProfile: (id: string) => void;
   onUploadWorkbook: (file: File) => void;
-  onLoadSampleWorkbook: () => void;
   onDeleteProfile: (id: string) => void;
   onUpdateProfile: (next: WorkbookProfile) => void;
   onChangeMasterSheet: (sheetName: string) => void;
@@ -55,7 +55,6 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
   lastNotice,
   onSelectProfile,
   onUploadWorkbook,
-  onLoadSampleWorkbook,
   onDeleteProfile,
   onUpdateProfile,
   onChangeMasterSheet,
@@ -207,27 +206,32 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
               }}
             />
             {profiles.length > 0 && (
-              <select
-                value={activeProfile?.id || ""}
-                onChange={(e) => onSelectProfile(e.target.value)}
-                aria-label="Saved Excel workbook"
-                className="px-2.5 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md max-w-[220px]"
-              >
-                {profiles.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.fileName}
-                  </option>
-                ))}
-              </select>
+              <div className="inline-flex items-center gap-1.5">
+                <select
+                  value={activeProfile?.id || ""}
+                  onChange={(e) => onSelectProfile(e.target.value)}
+                  aria-label="Saved Excel workbook"
+                  className="px-2.5 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md max-w-[220px]"
+                >
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.fileName}
+                    </option>
+                  ))}
+                </select>
+                {activeProfile && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteProfile(activeProfile.id)}
+                    title={`Delete saved workbook "${activeProfile.fileName}"`}
+                    aria-label="Delete saved workbook"
+                    className="p-2 text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] border border-[#D4DAE3] hover:border-[#FECACA] rounded-md transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             )}
-            <button
-              type="button"
-              onClick={onLoadSampleWorkbook}
-              disabled={isStudying}
-              className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-50"
-            >
-              Load sample workbook
-            </button>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
@@ -284,13 +288,6 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
             >
               <Upload className="w-4 h-4" />
               Choose .xlsx workbook
-            </button>
-            <button
-              type="button"
-              onClick={onLoadSampleWorkbook}
-              className="px-4 py-2 text-sm font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors"
-            >
-              Try sample workbook
             </button>
           </div>
         </div>
@@ -561,10 +558,26 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                                 {sheet.hasDrawings ? " · logos kept" : ""}
                               </p>
                             </div>
-                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#106C43] shrink-0">
-                              <Lock className="w-3 h-3" aria-hidden="true" />
-                              Read-only
-                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#106C43]">
+                                <Lock className="w-3 h-3" aria-hidden="true" />
+                                Read-only
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateProfile({
+                                    ...activeProfile,
+                                    sheets: activeProfile.sheets.filter((s) => s.name !== sheet.name),
+                                  })
+                                }
+                                title={`Remove "${sheet.name}" from app list (original .xlsx untouched — Re-study restores all)`}
+                                aria-label={`Remove sheet ${sheet.name}`}
+                                className="p-1 text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded transition-colors"
+                              >
+                                <X className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                            </div>
                           </div>
 
                           {editableSlots.length > 0 && (

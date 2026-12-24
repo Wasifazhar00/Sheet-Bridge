@@ -298,10 +298,15 @@ ipcMain.handle("sheetbridge:load-state", async () => {
   }
 });
 
+function getLocalDateStamp() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
 ipcMain.handle("sheetbridge:save-backup", async (_event, payload) => {
   try {
     const defaultName = String(
-      payload?.fileName || `SheetBridge_Backup_${new Date().toISOString().slice(0, 10)}.json`
+      payload?.fileName || `SheetBridge_Backup_${getLocalDateStamp()}.json`
     ).replace(/[\\/:*?"<>|]/g, "_");
     const filePath = path.join(getPortableDirs().backupsDir, defaultName);
     await fs.promises.writeFile(filePath, String(payload?.jsonText || "{}"), "utf8");
@@ -364,19 +369,12 @@ ipcMain.handle("sheetbridge:save-output-xlsx", async (_event, payload) => {
   }
 });
 
-ipcMain.handle("sheetbridge:export-pdf", async (_event, payload) => {
+async function renderHtmlToPdfFile(html, outPdfPath, options = {}) {
   let printWin = null;
+  let tempHtml = null;
   try {
-    const defaultName = String(payload?.fileName || "SheetBridge_Forms.pdf").replace(/[\\/:*?"<>|]/g, "_");
-    const defaultPath = path.join(getPortableDirs().exportsDir, defaultName);
-    const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
-      title: "Export Forms to PDF",
-      defaultPath,
-      filters: [{ name: "PDF Document", extensions: ["pdf"] }],
-    });
-    if (saveRes.canceled || !saveRes.filePath) {
-      return { saved: false, canceled: true };
-    }
+    tempHtml = path.join(os.tmpdir(), `sheetbridge_print_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.html`);
+    await fs.promises.writeFile(tempHtml, String(html || ""), "utf8");
 
     printWin = new BrowserWindow({
       show: false,
@@ -389,28 +387,56 @@ ipcMain.handle("sheetbridge:export-pdf", async (_event, payload) => {
       },
     });
 
-    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(String(payload?.html || ""))}`;
-    await printWin.loadURL(dataUrl);
+    await printWin.loadFile(tempHtml);
 
     const marginMap = { narrow: 0.3, normal: 0.5, wide: 0.78 };
-    const m = marginMap[payload?.margins] ?? 0.5;
-    const useCssPageSize = payload?.preferCSSPageSize !== false;
+    const m = marginMap[options.margins] ?? 0.5;
+    const useCssPageSize = options.preferCSSPageSize !== false;
     const pdfBuf = await printWin.webContents.printToPDF({
       printBackground: true,
       preferCSSPageSize: useCssPageSize,
-      landscape: Boolean(payload?.landscape),
-      pageSize: payload?.paperSize || "A4",
+      landscape: Boolean(options.landscape),
+      pageSize: options.paperSize || "A4",
       margins: useCssPageSize ? { top: 0, bottom: 0, left: 0, right: 0 } : { top: m, bottom: m, left: m, right: m },
     });
 
-    await fs.promises.writeFile(saveRes.filePath, pdfBuf);
-    return { saved: true, filePath: saveRes.filePath };
-  } catch (err) {
-    return { saved: false, error: err && err.message ? err.message : "Failed to export PDF" };
+    await fs.promises.writeFile(outPdfPath, pdfBuf);
   } finally {
     if (printWin && !printWin.isDestroyed()) {
       printWin.close();
     }
+    if (tempHtml && fs.existsSync(tempHtml)) {
+      try {
+        await fs.promises.unlink(tempHtml);
+      } catch {
+        // Ignore temp HTML cleanup failure
+      }
+    }
+  }
+}
+
+ipcMain.handle("sheetbridge:export-pdf", async (_event, payload) => {
+  try {
+    const defaultName = String(payload?.fileName || "SheetBridge_Forms.pdf").replace(/[\\/:*?"<>|]/g, "_");
+    const defaultPath = path.join(getPortableDirs().exportsDir, defaultName);
+    const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
+      title: "Export Forms to PDF",
+      defaultPath,
+      filters: [{ name: "PDF Document", extensions: ["pdf"] }],
+    });
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { saved: false, canceled: true };
+    }
+
+    await renderHtmlToPdfFile(payload?.html, saveRes.filePath, {
+      margins: payload?.margins,
+      preferCSSPageSize: payload?.preferCSSPageSize,
+      landscape: payload?.landscape,
+      paperSize: payload?.paperSize,
+    });
+    return { saved: true, filePath: saveRes.filePath };
+  } catch (err) {
+    return { saved: false, error: err && err.message ? err.message : "Failed to export PDF" };
   }
 });
 
@@ -464,6 +490,66 @@ ipcMain.handle("sheetbridge:open-in-excel", async (_event, payload) => {
   }
 });
 
+function runExcelPdfExportJobs(jobs, timeoutMs = 180000) {
+  const psScript = [
+    "$ErrorActionPreference = 'Stop'",
+    "$jobs = @(ConvertFrom-Json -InputObject $env:SB_JOBS_JSON)",
+    "$excel = $null",
+    "$okCount = 0",
+    "try {",
+    "  $excel = New-Object -ComObject Excel.Application",
+    "  $excel.Visible = $false",
+    "  $excel.DisplayAlerts = $false",
+    "  $excel.ScreenUpdating = $false",
+    "  $excel.EnableEvents = $false",
+    "  $excel.AskToUpdateLinks = $false",
+    "  $excel.Interactive = $false",
+    "  foreach ($job in $jobs) {",
+    "    $wb = $null",
+    "    try {",
+    "      $wb = $excel.Workbooks.Open($job.xlsx, 0, $true)",
+    "      $excel.CalculateFullRebuild()",
+    "      $wanted = @()",
+    "      if ($job.sheets) { $wanted = @($job.sheets) }",
+    "      if ($wanted.Count -gt 0) {",
+    "        $valid = @()",
+    "        foreach ($nm in $wanted) {",
+    "          $targetName = [string]$nm",
+    "          $matched = $null",
+    "          try { $matched = $wb.Worksheets.Item($targetName) } catch {",
+    "            foreach ($ws in $wb.Worksheets) {",
+    "              if ($ws.Name -eq $targetName -or $ws.Name.Trim().ToLower() -eq $targetName.Trim().ToLower()) { $matched = $ws; break }",
+    "            }",
+    "          }",
+    "          if ($matched -ne $null -and $matched.Visible -eq -1) { $valid += [string]$matched.Name }",
+    "        }",
+    "        if ($valid.Count -eq 1) {",
+    "          $wb.Worksheets.Item($valid[0]).ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
+    "        } elseif ($valid.Count -gt 1) {",
+    "          $wb.Worksheets.Item([string[]]$valid).Select($true)",
+    "          $wb.ActiveSheet.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
+    "        } else {",
+    "          $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
+    "        }",
+    "      } else {",
+    "        $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
+    "      }",
+    "      $okCount++",
+    "    } finally {",
+    "      if ($wb -ne $null) { try { $wb.Close($false) } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) }",
+    "    }",
+    "  }",
+    "  Write-Output (\"OK:\" + $okCount)",
+    "} finally {",
+    "  if ($excel -ne $null) { try { $excel.Quit() } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) }",
+    "  [GC]::Collect()",
+    "  [GC]::WaitForPendingFinalizers()",
+    "}",
+  ].join("; ");
+
+  return runPowerShell(psScript, { SB_JOBS_JSON: JSON.stringify(jobs) }, timeoutMs);
+}
+
 ipcMain.handle("sheetbridge:export-pdf-native-excel", async (_event, payload) => {
   if (process.platform !== "win32") {
     return { saved: false, error: "Native Excel PDF export is available on Windows desktop." };
@@ -489,55 +575,12 @@ ipcMain.handle("sheetbridge:export-pdf-native-excel", async (_event, payload) =>
     tempXlsx = path.join(os.tmpdir(), `sheetbridge_native_${process.pid}_${Date.now()}.xlsx`);
     await fs.promises.writeFile(tempXlsx, Buffer.from(payload?.data || []));
 
-    const psScript = [
-      "$ErrorActionPreference = 'Stop'",
-      "$excel = $null",
-      "$wb = $null",
-      "try {",
-      "  $excel = New-Object -ComObject Excel.Application",
-      "  $excel.Visible = $false",
-      "  $excel.DisplayAlerts = $false",
-      "  $excel.ScreenUpdating = $false",
-      "  $wb = $excel.Workbooks.Open($env:SB_XLSX, $false, $true)",
-      "  $excel.CalculateFullRebuild()",
-      "  $wanted = @()",
-      "  if ($env:SB_SHEETS_JSON) { $wanted = @(ConvertFrom-Json -InputObject $env:SB_SHEETS_JSON) }",
-      "  if ($wanted.Count -gt 0) {",
-      "    $valid = @()",
-      "    foreach ($nm in $wanted) {",
-      "      try { $null = $wb.Sheets.Item($nm); $valid += $nm } catch {}",
-      "    }",
-      "    if ($valid.Count -eq 1) {",
-      "      $wb.Sheets.Item($valid[0]).ExportAsFixedFormat(0, $env:SB_PDF, 0, $true, $false)",
-      "    } elseif ($valid.Count -gt 1) {",
-      "      $wb.Sheets.Item($valid).Select()",
-      "      $wb.ActiveSheet.ExportAsFixedFormat(0, $env:SB_PDF, 0, $true, $false)",
-      "    } else {",
-      "      $wb.ExportAsFixedFormat(0, $env:SB_PDF, 0, $true, $false)",
-      "    }",
-      "  } else {",
-      "    $wb.ExportAsFixedFormat(0, $env:SB_PDF, 0, $true, $false)",
-      "  }",
-      "  Write-Output 'OK'",
-      "} finally {",
-      "  if ($wb -ne $null) { try { $wb.Close($false) } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) }",
-      "  if ($excel -ne $null) { try { $excel.Quit() } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) }",
-      "  [GC]::Collect()",
-      "  [GC]::WaitForPendingFinalizers()",
-      "}",
-    ].join("; ");
-
-    const res = await runPowerShell(
-      psScript,
-      {
-        SB_XLSX: tempXlsx,
-        SB_PDF: saveRes.filePath,
-        SB_SHEETS_JSON: JSON.stringify(sheetNames),
-      },
+    const res = await runExcelPdfExportJobs(
+      [{ xlsx: tempXlsx, pdf: saveRes.filePath, sheets: sheetNames }],
       120000
     );
 
-    if (!res.ok || !res.stdout.includes("OK") || !fs.existsSync(saveRes.filePath)) {
+    if (!res.ok || !res.stdout.includes("OK:") || !fs.existsSync(saveRes.filePath)) {
       return {
         saved: false,
         error: res.stderr || res.error || "Microsoft Excel could not export this PDF.",
@@ -601,57 +644,7 @@ ipcMain.handle("sheetbridge:export-batch-pdfs-native-excel", async (_event, payl
       jobs.push({ xlsx: xlsxPath, pdf: pdfPath, sheets: sheetNames });
     }
 
-    const psScript = [
-      "$ErrorActionPreference = 'Stop'",
-      "$jobs = @(ConvertFrom-Json -InputObject $env:SB_JOBS_JSON)",
-      "$excel = $null",
-      "$okCount = 0",
-      "try {",
-      "  $excel = New-Object -ComObject Excel.Application",
-      "  $excel.Visible = $false",
-      "  $excel.DisplayAlerts = $false",
-      "  $excel.ScreenUpdating = $false",
-      "  foreach ($job in $jobs) {",
-      "    $wb = $null",
-      "    try {",
-      "      $wb = $excel.Workbooks.Open($job.xlsx, $false, $true)",
-      "      $excel.CalculateFullRebuild()",
-      "      $wanted = @()",
-      "      if ($job.sheets) { $wanted = @($job.sheets) }",
-      "      if ($wanted.Count -gt 0) {",
-      "        $valid = @()",
-      "        foreach ($nm in $wanted) {",
-      "          try { $null = $wb.Sheets.Item($nm); $valid += $nm } catch {}",
-      "        }",
-      "        if ($valid.Count -eq 1) {",
-      "          $wb.Sheets.Item($valid[0]).ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
-      "        } elseif ($valid.Count -gt 1) {",
-      "          $wb.Sheets.Item($valid).Select()",
-      "          $wb.ActiveSheet.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
-      "        } else {",
-      "          $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
-      "        }",
-      "      } else {",
-      "        $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
-      "      }",
-      "      $okCount++",
-      "    } finally {",
-      "      if ($wb -ne $null) { try { $wb.Close($false) } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) }",
-      "    }",
-      "  }",
-      "  Write-Output (\"OK:\" + $okCount)",
-      "} finally {",
-      "  if ($excel -ne $null) { try { $excel.Quit() } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) }",
-      "  [GC]::Collect()",
-      "  [GC]::WaitForPendingFinalizers()",
-      "}",
-    ].join("; ");
-
-    const res = await runPowerShell(
-      psScript,
-      { SB_JOBS_JSON: JSON.stringify(jobs) },
-      180000
-    );
+    const res = await runExcelPdfExportJobs(jobs, 180000);
 
     if (!res.ok || !res.stdout.includes("OK:")) {
       return {
@@ -750,57 +743,7 @@ ipcMain.handle("sheetbridge:export-full-packet-folder", async (_event, payload) 
 
     // Generate native Excel PDFs inside the exact same subfolder (1 shared Excel COM session)
     if (nativeComJobs.length > 0) {
-      const psScript = [
-        "$ErrorActionPreference = 'Stop'",
-        "$jobs = @(ConvertFrom-Json -InputObject $env:SB_JOBS_JSON)",
-        "$excel = $null",
-        "$okCount = 0",
-        "try {",
-        "  $excel = New-Object -ComObject Excel.Application",
-        "  $excel.Visible = $false",
-        "  $excel.DisplayAlerts = $false",
-        "  $excel.ScreenUpdating = $false",
-        "  foreach ($job in $jobs) {",
-        "    $wb = $null",
-        "    try {",
-        "      $wb = $excel.Workbooks.Open($job.xlsx, $false, $true)",
-        "      $excel.CalculateFullRebuild()",
-        "      $wanted = @()",
-        "      if ($job.sheets) { $wanted = @($job.sheets) }",
-        "      if ($wanted.Count -gt 0) {",
-        "        $valid = @()",
-        "        foreach ($nm in $wanted) {",
-        "          try { $null = $wb.Sheets.Item($nm); $valid += $nm } catch {}",
-        "        }",
-        "        if ($valid.Count -eq 1) {",
-        "          $wb.Sheets.Item($valid[0]).ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
-        "        } elseif ($valid.Count -gt 1) {",
-        "          $wb.Sheets.Item($valid).Select()",
-        "          $wb.ActiveSheet.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
-        "        } else {",
-        "          $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
-        "        }",
-        "      } else {",
-        "        $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
-        "      }",
-        "      $okCount++",
-        "    } finally {",
-        "      if ($wb -ne $null) { try { $wb.Close($false) } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) }",
-        "    }",
-        "  }",
-        "  Write-Output (\"OK:\" + $okCount)",
-        "} finally {",
-        "  if ($excel -ne $null) { try { $excel.Quit() } catch {}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) }",
-        "  [GC]::Collect()",
-        "  [GC]::WaitForPendingFinalizers()",
-        "}",
-      ].join("; ");
-
-      const res = await runPowerShell(
-        psScript,
-        { SB_JOBS_JSON: JSON.stringify(nativeComJobs) },
-        180000
-      );
+      const res = await runExcelPdfExportJobs(nativeComJobs, 180000);
 
       if (!res.ok || !res.stdout.includes("OK:")) {
         return {
@@ -813,43 +756,19 @@ ipcMain.handle("sheetbridge:export-full-packet-folder", async (_event, payload) 
       }
       pdfEngine = "excel";
     } else if (htmlJobs.length > 0) {
-      // Vector HTML printToPDF fallback when Excel is not installed or on non-Windows desktop
+      // Vector HTML printToPDF fallback (uses temp .html file so embedded logos never hit data: URL limits)
       for (let i = 0; i < htmlJobs.length; i++) {
         const hj = htmlJobs[i] || {};
         const rawPdfName = String(hj.pdfFileName || `Packet_${i + 1}.pdf`);
         const pdfName = rawPdfName.toLowerCase().endsWith(".pdf") ? rawPdfName : `${rawPdfName}.pdf`;
         const pdfPath = resolveInsideDir(packetDir, pdfName);
-        let printWin = null;
-        try {
-          printWin = new BrowserWindow({
-            show: false,
-            width: 1120,
-            height: 1580,
-            webPreferences: {
-              contextIsolation: true,
-              nodeIntegration: false,
-              sandbox: true,
-            },
-          });
-          const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(String(hj.html || ""))}`;
-          await printWin.loadURL(dataUrl);
-          const marginMap = { narrow: 0.3, normal: 0.5, wide: 0.78 };
-          const m = marginMap[hj.margins] ?? 0.5;
-          const useCssPageSize = hj.preferCSSPageSize !== false;
-          const pdfBuf = await printWin.webContents.printToPDF({
-            printBackground: true,
-            preferCSSPageSize: useCssPageSize,
-            landscape: Boolean(hj.landscape),
-            pageSize: hj.paperSize || "A4",
-            margins: useCssPageSize ? { top: 0, bottom: 0, left: 0, right: 0 } : { top: m, bottom: m, left: m, right: m },
-          });
-          await fs.promises.writeFile(pdfPath, pdfBuf);
-          writtenFiles.push(pdfPath);
-        } finally {
-          if (printWin && !printWin.isDestroyed()) {
-            printWin.close();
-          }
-        }
+        await renderHtmlToPdfFile(hj.html, pdfPath, {
+          margins: hj.margins,
+          preferCSSPageSize: hj.preferCSSPageSize,
+          landscape: hj.landscape,
+          paperSize: hj.paperSize,
+        });
+        writtenFiles.push(pdfPath);
       }
       pdfEngine = "vector";
     }

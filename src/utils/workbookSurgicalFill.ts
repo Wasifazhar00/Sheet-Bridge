@@ -232,14 +232,17 @@ function setCellInSheetXml(
  * Expands the worksheet's <dimension ref="A1:Z10"/> tag if newly written row/column exceeds it.
  */
 function expandWorksheetDimension(sheetXml: string, maxCol: number, maxRow: number): string {
-  const dimRe = /<dimension\b[^>]*\bref="([A-Z]+\d+):([A-Z]+\d+)"[^>]*\/>/i;
+  const dimRe = /<dimension\b[^>]*\bref="([A-Z]+\d+)(?::([A-Z]+\d+))?"[^>]*\/>/i;
   const m = dimRe.exec(sheetXml);
   if (!m) return sheetXml;
-  const endPos = parseCellRef(m[2]);
+  const startRef = m[1];
+  const endRef = m[2] || m[1];
+  const endPos = parseCellRef(endRef);
   const nextCol = Math.max(endPos.col, maxCol);
   const nextRow = Math.max(endPos.row, maxRow);
-  const nextRef = `${m[1]}:${columnIndexToLetter(nextCol)}${nextRow}`;
-  return sheetXml.replace(dimRe, (full) => full.replace(m[2], nextRef.split(":")[1]));
+  const nextEnd = `${columnIndexToLetter(nextCol)}${nextRow}`;
+  const nextRange = `${startRef}:${nextEnd}`;
+  return sheetXml.replace(dimRe, (full) => full.replace(`ref="${m[2] ? `${m[1]}:${m[2]}` : m[1]}"`, `ref="${nextRange}"`));
 }
 
 /**
@@ -264,7 +267,16 @@ const XML_ENTITY_MAP: Record<string, string> = {
 };
 
 function decodeXmlEntities(text: string): string {
-  return text.replace(/&(amp|lt|gt|quot|apos);/g, (m) => XML_ENTITY_MAP[m] ?? m);
+  return text
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _m;
+    })
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _m;
+    })
+    .replace(/&(amp|lt|gt|quot|apos);/g, (m) => XML_ENTITY_MAP[m] ?? m);
 }
 
 /**
@@ -462,6 +474,67 @@ export interface SurgicalFillResult {
 }
 
 /**
+ * Inspects every Form sheet's formulas to find the primary Data row they pull from
+ * (e.g. `=Data!B2`, `=Data!$C$2`, `INDEX(Data!..., 2)`). Filling that exact row when
+ * generating a single-customer form packet guarantees every Excel form updates with ONLY
+ * the selected customer instead of leaving an old customer visible on row 2.
+ */
+export async function detectPrimaryFormulaSourceRow(
+  sourceBuffer: ArrayBuffer,
+  profile: WorkbookProfile
+): Promise<number | null> {
+  const masterName = profile.masterSheetName;
+  if (!masterName) return null;
+  const escaped = masterName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const directRe = new RegExp(`(?:'${escaped}'|${escaped})!\\$?[A-Z]+\\$?(\\d+)`, "gi");
+  const indexRe = new RegExp(
+    `INDEX\\s*\\(\\s*(?:'${escaped}'|${escaped})!\\$?[A-Z]+(?:\\$\\d+)?\\s*:\\s*\\$?[A-Z]+(?:\\$\\d+)?\\s*,\\s*(\\d+)`,
+    "gi"
+  );
+
+  const counts = new Map<number, number>();
+  const bump = (rowNum: number) => {
+    if (!Number.isFinite(rowNum) || rowNum <= profile.headerRow) return;
+    counts.set(rowNum, (counts.get(rowNum) ?? 0) + 1);
+  };
+
+  try {
+    const zip = await JSZip.loadAsync(sourceBuffer.slice(0));
+    const formSheets = profile.sheets.filter((s) => s.name !== masterName);
+    for (const sh of formSheets) {
+      const xml = await zip.file(sh.xmlPath)?.async("string");
+      if (!xml) continue;
+      const formulaRe = /<f\b[^>]*>([\s\S]*?)<\/f>/gi;
+      let fm: RegExpExecArray | null;
+      while ((fm = formulaRe.exec(xml)) !== null) {
+        const expr = fm[1];
+        let m: RegExpExecArray | null;
+        directRe.lastIndex = 0;
+        while ((m = directRe.exec(expr)) !== null) {
+          bump(parseInt(m[1], 10));
+        }
+        indexRe.lastIndex = 0;
+        while ((m = indexRe.exec(expr)) !== null) {
+          bump(parseInt(m[1], 10));
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  let bestRow: number | null = null;
+  let bestCount = 0;
+  for (const [r, cnt] of counts.entries()) {
+    if (cnt > bestCount) {
+      bestCount = cnt;
+      bestRow = r;
+    }
+  }
+  return bestCount >= 2 ? bestRow : null;
+}
+
+/**
  * Surgically fills the user's real banking Excel workbook (.xlsx) using JSZip:
  * - Updates ONLY the Master Data Sheet XML (table columns + inline "Label: Value" cells + multi-pair "Label | Value" rows)
  * - Leaves EVERY OTHER sheet, formula, logo, drawing, border, column width, print area, pageSetup, and style byte-for-byte untouched!
@@ -551,11 +624,36 @@ export async function fillWorkbookSurgically(
   let inlineLabelCellsUpdated = 0;
   let pairSlotsUpdated = 0;
   let maxColWritten = 0;
+  let maxRowWritten = targetRow;
 
   const totalCols = Math.max(1, mappedCols.length);
+function resolveIncomingValueForHeader(
+  header: string,
+  fieldKey: string,
+  extractedValues: Record<string, string>
+): string {
+  const norm = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+  const isAccountTitle = /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title)\b/.test(norm);
+  if (isAccountTitle && extractedValues.title_of_account?.trim()) {
+    return extractedValues.title_of_account.trim();
+  }
+  const isIndividualName =
+    (/\b(customer\s+name|applicant\s+name|account\s+holder\s+name|holder\s+name|name\s+as\s+per\s+cnic|full\s+name)\b/.test(norm) ||
+      /^name\s*[:\-]?$/i.test(norm)) &&
+    !/(father|husband|mother|kin|nominee|branch|bank|employer|company|title|officer|manager)/.test(norm);
+  if (isIndividualName && extractedValues.name_as_per_cnic?.trim()) {
+    return extractedValues.name_as_per_cnic.trim();
+  }
+  return (extractedValues[fieldKey] ?? "").trim();
+}
+
   for (let i = 0; i < mappedCols.length; i++) {
     const col = mappedCols[i];
-    const incomingVal = (extractedValues[col.mappedFieldKey] ?? "").trim();
+    const incomingVal = resolveIncomingValueForHeader(
+      col.header,
+      col.mappedFieldKey,
+      extractedValues
+    );
     onProgress?.({
       percent: 25 + Math.round(((i + 1) / totalCols) * 30),
       detail: `Writing "${col.header}" (${i + 1}/${totalCols})`,
@@ -622,7 +720,7 @@ export async function fillWorkbookSurgically(
     let rm: RegExpExecArray | null;
     while ((rm = rowRe.exec(masterXml)) !== null) {
       const rNum = parseInt(rm[1], 10);
-      if (rNum > 120) continue; // Bound scan cleanly to structured Data header/form area
+      if (rNum > 1000) continue; // Dynamic high bound for large Data sheets without choking on empty formatting rows
       const inner = rm[2];
       const cells: ScannedCell[] = [];
       const cellScanRe = /<c\b[^>]*\br="([A-Z]+)(\d+)"[^>]*(?:\/>|>([\s\S]*?)<\/c>)/gi;
@@ -721,7 +819,8 @@ export async function fillWorkbookSurgically(
         if (maybeInline && maybeInline.value !== "") continue;
 
         // Require either a trailing colon OR strong label match + non-header row context
-        if (!endsWithColon && rNum === profile.headerRow) continue;
+        // (allow row 1 on pure key-value sheets that have zero mapped table columns)
+        if (!endsWithColon && mappedCols.length > 0 && rNum === profile.headerRow) continue;
 
         const labelText = endsWithColon ? trimmed.replace(/[:：=]\s*$/, "").trim() : trimmed;
         const hit = matchLabelToFieldSafe(labelText, template, customSynonyms);
@@ -793,13 +892,13 @@ export async function fillWorkbookSurgically(
         else if (pw.audit.layoutKind === "row-label-value-pair") pairSlotsUpdated += 1;
         writtenChanges.push(pw.audit);
         if (pw.col > maxColWritten) maxColWritten = pw.col;
-        if (pw.row > targetRow) targetRow = pw.row;
+        if (pw.row > maxRowWritten) maxRowWritten = pw.row;
       }
     }
   }
 
   if (updatedCells > 0) {
-    masterXml = expandWorksheetDimension(masterXml, maxColWritten, targetRow);
+    masterXml = expandWorksheetDimension(masterXml, maxColWritten, maxRowWritten);
     zip.file(masterSheet.xmlPath, masterXml);
   }
 
@@ -889,10 +988,17 @@ export async function fillWorkbookSurgically(
   };
 }
 
+function getLocalDateStamp(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 export function getOutputWorkbookFileName(originalFileName: string): string {
   const base = originalFileName.replace(/\.xlsx$/i, "").replace(/_Output_\d{4}-\d{2}-\d{2}$/i, "");
-  const stamp = new Date().toISOString().slice(0, 10);
-  return `${base}_Output_${stamp}.xlsx`;
+  return `${base}_Output_${getLocalDateStamp()}.xlsx`;
 }
 
 export async function downloadExcelBuffer(buffer: ArrayBuffer, fileName: string): Promise<void> {

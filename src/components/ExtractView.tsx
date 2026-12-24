@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Crop,
   Crosshair,
   Download,
   Eye,
@@ -33,6 +34,7 @@ import type {
   ExtractedFieldValue,
   ExtractionResult,
   FormKeyValuePair,
+  JointAccountMode,
   MasterRow,
   MatchSource,
   ParsedPdfDocument,
@@ -40,7 +42,14 @@ import type {
   SavedBoxLayoutRect,
   SheetTemplate,
 } from "../types";
+import {
+  ACCOUNT_PACKET_LABELS,
+  type AccountCategory,
+  type AccountPacketType,
+  type PacketOptionalFlags,
+} from "../utils/accountPacketRules";
 import { findMatchingMasterRow } from "../utils/extractor";
+import { recognizeCanvasOfflineOcr } from "../utils/ocrEngine";
 import { renderPdfPageToCanvas } from "../utils/pdfEngine";
 import { validateExtractedFields } from "../utils/validation";
 import { AiOptionsDrawer } from "./AiOptionsDrawer";
@@ -65,8 +74,6 @@ interface ExtractViewProps {
   allRows: MasterRow[];
   learnedCount: number;
   onFilesSelected: (files: FileList | File[]) => void;
-  onLoadSampleForm: () => void;
-  onGenerateSamplePdf: () => void;
   onUpdateFieldValue: (
     fieldKey: string,
     value: string,
@@ -125,6 +132,14 @@ interface ExtractViewProps {
   onDeleteBoxLayoutProfile?: (id: string) => void;
   batchPosition?: { index: number; total: number };
   onStepBatch?: (delta: -1 | 1) => void;
+  jointPacketMode: JointAccountMode;
+  onChangeJointPacketMode: (mode: JointAccountMode) => void;
+  packetType: AccountPacketType;
+  onChangePacketType: (next: AccountPacketType) => void;
+  accountCategory: AccountCategory;
+  onChangeAccountCategory: (next: AccountCategory) => void;
+  packetFlags: PacketOptionalFlags;
+  onChangePacketFlags: (next: PacketOptionalFlags) => void;
 }
 
 const CORE_BANKING_KEYS = new Set([
@@ -179,8 +194,6 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   allRows,
   learnedCount,
   onFilesSelected,
-  onLoadSampleForm,
-  onGenerateSamplePdf,
   onUpdateFieldValue,
   onTeachField,
   onCommitCurrentRow,
@@ -225,6 +238,14 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   onDeleteBoxLayoutProfile,
   batchPosition,
   onStepBatch,
+  jointPacketMode,
+  onChangeJointPacketMode,
+  packetType,
+  onChangePacketType,
+  accountCategory,
+  onChangeAccountCategory,
+  packetFlags,
+  onChangePacketFlags,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -273,7 +294,9 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     normW: number;
     normH: number;
     targetKey: string;
+    ocrUsed?: boolean;
   } | null>(null);
+  const [isBoxOcrReading, setIsBoxOcrReading] = useState(false);
 
   useEffect(() => {
     setPageNumber(1);
@@ -573,7 +596,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     if (pt) setDragBoxCurr(pt);
   };
 
-  const handleBoxPointerUp = () => {
+  const handleBoxPointerUp = async () => {
     if (!dragBoxStart || !dragBoxCurr) return;
     const minX = Math.min(dragBoxStart.x, dragBoxCurr.x);
     const maxX = Math.max(dragBoxStart.x, dragBoxCurr.x);
@@ -591,15 +614,73 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
       currentExtraction?.fields.find((f) => !f.value.trim())?.key ||
       activeTemplate.fields[0]?.key ||
       "";
-    setCapturedBox({
-      text: extracted,
+    const boxNorm = {
       page: pageNumber,
       normX: Math.round(minX * 1000) / 1000,
       normY: Math.round(minY * 1000) / 1000,
       normW: Math.round((maxX - minX) * 1000) / 1000,
       normH: Math.round((maxY - minY) * 1000) / 1000,
       targetKey: defaultTarget,
-    });
+    };
+
+    setCapturedBox({ text: extracted, ...boxNorm });
+
+    // If PDF text tokens are empty inside the drawn box (scanned form / vector text), crop canvas and run offline OCR automatically
+    if (!extracted.trim() && canvasRef.current) {
+      const src = canvasRef.current;
+      const sx = Math.max(0, Math.floor(minX * src.width));
+      const sy = Math.max(0, Math.floor(minY * src.height));
+      const sw = Math.max(8, Math.min(src.width - sx, Math.ceil((maxX - minX) * src.width)));
+      const sh = Math.max(8, Math.min(src.height - sy, Math.ceil((maxY - minY) * src.height)));
+      if (sw >= 8 && sh >= 8) {
+        try {
+          setIsBoxOcrReading(true);
+          const scaleFactor = sw < 280 || sh < 80 ? 2 : 1.5;
+          const pad = 10;
+          const cropCanvas = document.createElement("canvas");
+          cropCanvas.width = Math.round(sw * scaleFactor) + pad * 2;
+          cropCanvas.height = Math.round(sh * scaleFactor) + pad * 2;
+          const ctx = cropCanvas.getContext("2d");
+          if (ctx) {
+            ctx.fillStyle = "#FFFFFF";
+            ctx.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = "high";
+            ctx.drawImage(
+              src,
+              sx,
+              sy,
+              sw,
+              sh,
+              pad,
+              pad,
+              Math.round(sw * scaleFactor),
+              Math.round(sh * scaleFactor)
+            );
+            const ocrRes = await recognizeCanvasOfflineOcr(
+              cropCanvas,
+              cropCanvas.width,
+              cropCanvas.height,
+              1
+            );
+            const ocrText = (ocrRes.rawText || ocrRes.tokens.map((t) => t.text).join(" "))
+              .replace(/\s+/g, " ")
+              .trim();
+            if (ocrText) {
+              setCapturedBox((prev) =>
+                prev && prev.page === boxNorm.page && prev.normX === boxNorm.normX && prev.normY === boxNorm.normY
+                  ? { ...prev, text: ocrText, ocrUsed: true }
+                  : prev
+              );
+            }
+          }
+        } catch {
+          // Leave editable input empty if OCR worker unavailable
+        } finally {
+          setIsBoxOcrReading(false);
+        }
+      }
+    }
   };
 
   const handleApplyCapturedBox = (alsoRemember: boolean) => {
@@ -894,14 +975,6 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             />
             <button
               type="button"
-              onClick={onLoadSampleForm}
-              disabled={isProcessing}
-              className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-50"
-            >
-              Load sample form
-            </button>
-            <button
-              type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={isProcessing}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap disabled:opacity-50"
@@ -909,6 +982,109 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               {isProcessing ? "Reading PDF..." : "Select PDF"}
             </button>
+          </div>
+        </div>
+
+        {/* Always-Visible Prominent Batch Mode & Account Mode Bar */}
+        <div className="px-5 py-3 border-t border-[#D1FAE5] bg-[#F2FBF6] flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#065F46] mr-1">
+                Batch Mode:
+              </span>
+              {(
+                [
+                  { id: "single", label: "Single" },
+                  { id: "joint-dependent", label: "Joint / Dependent" },
+                  { id: "joint-minor-eos", label: "Joint Minor (E/S)" },
+                ] as { id: JointAccountMode; label: string }[]
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    onChangeJointPacketMode(m.id);
+                    if (m.id === "joint-minor-eos") onChangePacketType("joint-minor-eos");
+                  }}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                    jointPacketMode === m.id
+                      ? "bg-[#106C43] text-white border-[#106C43] shadow-sm"
+                      : "bg-white text-[#0F172A] border-[#CBD5E1] hover:border-[#106C43]"
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#065F46] mr-1">
+                Category:
+              </span>
+              {(["auto", "current", "saving"] as AccountCategory[]).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => onChangeAccountCategory(cat)}
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border capitalize transition-colors whitespace-nowrap ${
+                    accountCategory === cat
+                      ? "bg-[#0F172A] text-white border-[#0F172A]"
+                      : "bg-white text-[#334155] border-[#CBD5E1] hover:bg-[#F8FAFC]"
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#065F46] mr-1">
+                Account Type:
+              </span>
+              {(["asaan", "business", "salaried", "joint-minor-eos"] as AccountPacketType[]).map(
+                (typeKey) => (
+                  <button
+                    key={typeKey}
+                    type="button"
+                    onClick={() => onChangePacketType(typeKey)}
+                    className={`px-3 py-1 text-[11px] font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                      packetType === typeKey
+                        ? "bg-[#065F46] text-white border-[#065F46]"
+                        : "bg-white text-[#334155] border-[#CBD5E1] hover:border-[#106C43]"
+                    }`}
+                  >
+                    {ACCOUNT_PACKET_LABELS[typeKey]}
+                  </button>
+                )
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#0F172A]">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium">
+                <input
+                  type="checkbox"
+                  checked={packetFlags.signDiffer}
+                  onChange={(e) =>
+                    onChangePacketFlags({ ...packetFlags, signDiffer: e.target.checked })
+                  }
+                  className="rounded border-[#CBD5E1] text-[#106C43] focus:ring-[#106C43]"
+                />
+                Sign Differ
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium">
+                <input
+                  type="checkbox"
+                  checked={packetFlags.naSignDeclaration}
+                  onChange={(e) =>
+                    onChangePacketFlags({ ...packetFlags, naSignDeclaration: e.target.checked })
+                  }
+                  className="rounded border-[#CBD5E1] text-[#106C43] focus:ring-[#106C43]"
+                />
+                N/A Sign Decl.
+              </label>
+            </div>
           </div>
         </div>
 
@@ -1087,20 +1263,6 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               <Upload className="w-4 h-4" aria-hidden="true" />
               Choose PDF file
             </button>
-            <button
-              type="button"
-              onClick={onLoadSampleForm}
-              className="px-4 py-2 text-sm font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
-            >
-              Try sample form
-            </button>
-            <button
-              type="button"
-              onClick={onGenerateSamplePdf}
-              className="px-4 py-2 text-sm font-medium text-[#64748B] hover:text-[#0F172A] transition-colors whitespace-nowrap"
-            >
-              Try invoice PDF
-            </button>
           </div>
         </div>
       )}
@@ -1235,15 +1397,15 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                         setDragBoxCurr(null);
                         setCapturedBox(null);
                       }}
-                      title="Draw a custom rectangle anywhere on the PDF page to capture missing text"
-                      className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                      title="Draw a rectangle directly anywhere on the PDF page to read text (with offline OCR fallback)"
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap ${
                         boxSelectMode
-                          ? "bg-[#106C43] text-white border-[#106C43]"
-                          : "bg-white text-[#334155] border-[#D4DAE3] hover:bg-[#F8FAFC]"
+                          ? "bg-[#106C43] text-white border-[#106C43] shadow-sm"
+                          : "bg-[#ECFDF3] text-[#065F46] border-[#6EE7B7] hover:bg-[#D1FAE5]"
                       }`}
                     >
-                      <Crosshair className="w-3 h-3" aria-hidden="true" />
-                      {boxSelectMode ? "Drawing box..." : "Select box"}
+                      <Crop className="w-3.5 h-3.5" aria-hidden="true" />
+                      {boxSelectMode ? "Drawing box..." : "Draw Box on PDF"}
                     </button>
                     <button
                       type="button"
@@ -1321,13 +1483,23 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 {capturedBox && (
                   <div className="px-4 py-2.5 bg-[#F2FBF6] border-b border-[#BBF7D0] space-y-2 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-[#14532D] shrink-0">Captured:</span>
+                      <span className="font-semibold text-[#14532D] shrink-0">
+                        {isBoxOcrReading
+                          ? "Reading box (OCR)..."
+                          : capturedBox.ocrUsed
+                          ? "OCR Captured:"
+                          : "Captured:"}
+                      </span>
                       <input
                         type="text"
                         dir="auto"
                         value={capturedBox.text}
                         onChange={(e) => setCapturedBox({ ...capturedBox, text: e.target.value })}
-                        placeholder="No text found — type value manually"
+                        placeholder={
+                          isBoxOcrReading
+                            ? "Running offline OCR on selected box..."
+                            : "No text found — type value manually"
+                        }
                         className="flex-1 min-w-[140px] px-2 py-1 text-xs font-mono bg-white border border-[#CBD5E1] rounded"
                       />
                     </div>
@@ -2217,6 +2389,28 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                           <Eye className="w-3.5 h-3.5" />
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        title="Draw a selection box directly on the PDF page for this field"
+                        onClick={() => {
+                          setLeftTab("preview");
+                          setPickingFieldKey(field.key);
+                          setBoxSelectMode(true);
+                          setCapturedBox(null);
+                          setDragBoxStart(null);
+                          setDragBoxCurr(null);
+                          if (field.page) setPageNumber(field.page);
+                        }}
+                        className={`p-1.5 rounded-md border transition-colors shrink-0 ${
+                          boxSelectMode && pickingFieldKey === field.key
+                            ? "bg-[#106C43] text-white border-[#106C43]"
+                            : "bg-white text-[#106C43] border-[#A7F3D0] hover:bg-[#ECFDF3]"
+                        }`}
+                        aria-label={`Draw box for ${field.label}`}
+                      >
+                        <Crop className="w-3.5 h-3.5" />
+                      </button>
 
                       <button
                         type="button"

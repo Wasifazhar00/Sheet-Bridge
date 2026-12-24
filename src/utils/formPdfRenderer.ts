@@ -75,6 +75,9 @@ export interface RenderedFormPage {
   images?: WorkbookEmbeddedImage[];
   maxCol: number;
   startCol?: number;
+  visibleColIndices?: number[];
+  defaultRowHeightPt?: number;
+  sheetHasOpenXmlStyles?: boolean;
   printSetup?: WorkbookSheetPrintSetup;
   rows: RenderedSheetCell[][];
 }
@@ -166,28 +169,34 @@ function resolveValueForLabelOrKey(
   fieldKey: string
 ): string {
   const normLabel = normalizeForMatching(labelOrHeader || "").toLowerCase();
-  const isAccountTitleSlot =
-    /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/c\s+title|ac\s+title|عنوان\s*کھاتہ|اکاؤنٹ\s*ٹائٹل)\b/.test(
+  const isExplicitAccountTitleLabel =
+    /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title|عنوان\s*کھاتہ|اکاؤنٹ\s*ٹائٹل)\b/.test(
       normLabel
-    ) || /(title_of_account|account_title)/.test(fieldKey.toLowerCase());
-
-  if (isAccountTitleSlot) {
+    );
+  if (isExplicitAccountTitleLabel) {
     return (record.accountTitle || record.values.title_of_account || record.values[fieldKey] || "").trim();
   }
 
-  const isIndividualNameSlot =
-    (fieldKey === "name_as_per_cnic" ||
-      /(customer_name|applicant_name|holder_name)/.test(fieldKey.toLowerCase()) ||
-      /\b(customer\s+name|applicant\s+name|account\s+holder\s+name|holder\s+name|name\s+as\s+per\s+cnic|full\s+name)\b/.test(
-        normLabel
-      ) ||
+  const isExplicitIndividualNameLabel =
+    (/\b(customer\s+name|applicant\s+name|account\s+holder\s+name|holder\s+name|name\s+as\s+per\s+cnic|full\s+name)\b/.test(
+      normLabel
+    ) ||
       /^name\s*[:\-]?$/i.test(normLabel)) &&
     !/(father|husband|mother|kin|nominee|branch|bank|employer|company|title|officer|manager)/.test(
       normLabel
     );
+  if (isExplicitIndividualNameLabel) {
+    const individualName = (record.customerName || record.values.name_as_per_cnic || "").trim();
+    if (individualName) return individualName;
+  }
 
-  if (isIndividualNameSlot && record.customerName) {
-    return record.customerName.trim();
+  if (/(title_of_account|account_title)/.test(fieldKey.toLowerCase())) {
+    return (record.accountTitle || record.values.title_of_account || record.values[fieldKey] || "").trim();
+  }
+
+  if (fieldKey === "name_as_per_cnic" || /(customer_name|applicant_name|holder_name)/.test(fieldKey.toLowerCase())) {
+    const individualName = (record.customerName || record.values.name_as_per_cnic || "").trim();
+    if (individualName) return individualName;
   }
 
   return (record.values[fieldKey] ?? "").trim();
@@ -330,7 +339,7 @@ function createFormulaEvaluator(
       const c2 = colLettersToIndex(colOnly[2].toUpperCase());
       let count = 0;
       const limitRow = Math.max(dim.maxRow, injectedRowIndex ?? 0);
-      for (let r = 0; r <= Math.min(limitRow, 500); r++) {
+      for (let r = 0; r <= Math.min(limitRow, 5000); r++) {
         for (let c = c1; c <= c2; c++) {
           if (getRawCell(sheet, r, c, depth + 1).trim() !== "") count += 1;
         }
@@ -346,7 +355,7 @@ function createFormulaEvaluator(
       const c2 = colLettersToIndex(std[3].toUpperCase());
       const r2 = parseInt(std[4], 10) - 1;
       let count = 0;
-      for (let r = r1; r <= Math.min(r2, 500); r++) {
+      for (let r = r1; r <= Math.min(r2, 5000); r++) {
         for (let c = c1; c <= c2; c++) {
           if (getRawCell(sheet, r, c, depth + 1).trim() !== "") count += 1;
         }
@@ -377,7 +386,7 @@ function createFormulaEvaluator(
     const c2 = colLettersToIndex(std[3].toUpperCase());
     const r2 = parseInt(std[4], 10) - 1;
     let total = 0;
-    for (let r = r1; r <= Math.min(r2, 500); r++) {
+    for (let r = r1; r <= Math.min(r2, 5000); r++) {
       for (let c = c1; c <= c2; c++) {
         const num = Number(getRawCell(sheet, r, c, depth + 1).replace(/,/g, ""));
         if (Number.isFinite(num)) total += num;
@@ -447,28 +456,249 @@ function createFormulaEvaluator(
         const len = Number.isFinite(parsedLen) ? Math.max(0, parsedLen) : 1;
         return len === 0 ? "" : txt.slice(Math.max(0, txt.length - len));
       }
+      if (fn === "PROPER" && args[0]) {
+        return evalExpr(args[0], currentSheet, depth + 1)
+          .toLowerCase()
+          .replace(/\b([a-z])/g, (m) => m.toUpperCase());
+      }
+      if (fn === "LEN" && args[0]) {
+        return String(evalExpr(args[0], currentSheet, depth + 1).length);
+      }
+      if (fn === "ISBLANK" && args[0]) {
+        return evalExpr(args[0], currentSheet, depth + 1).trim() === "" ? "TRUE" : "FALSE";
+      }
+      if (fn === "VALUE" && args[0]) {
+        const cleaned = evalExpr(args[0], currentSheet, depth + 1).replace(/[,$\s]/g, "");
+        const num = Number(cleaned);
+        return Number.isFinite(num) ? String(num) : "";
+      }
+      if (fn === "AND" && args.length > 0) {
+        const allTrue = args.every((a) => {
+          const val = evalExpr(a, currentSheet, depth + 1).trim().toUpperCase();
+          return Boolean(val && val !== "0" && val !== "FALSE");
+        });
+        return allTrue ? "TRUE" : "FALSE";
+      }
+      if (fn === "OR" && args.length > 0) {
+        const anyTrue = args.some((a) => {
+          const val = evalExpr(a, currentSheet, depth + 1).trim().toUpperCase();
+          return Boolean(val && val !== "0" && val !== "FALSE");
+        });
+        return anyTrue ? "TRUE" : "FALSE";
+      }
       if (fn === "IF" && args.length >= 2) {
         const cond = args[0];
-        const eq = cond.match(/^(.+?)(>=|<=|<>|!=|=|>|<)(.+)$/);
+        // Split on top-level comparison operator outside quoted strings
+        let opIdx = -1;
+        let opStr = "";
+        let inQ = false;
+        let parenDepth = 0;
+        for (let i = 0; i < cond.length; i++) {
+          const ch = cond[i];
+          if (ch === '"') { inQ = !inQ; continue; }
+          if (inQ) continue;
+          if (ch === "(") parenDepth += 1;
+          else if (ch === ")") parenDepth -= 1;
+          if (parenDepth !== 0) continue;
+          const two = cond.slice(i, i + 2);
+          if (two === ">=" || two === "<=" || two === "<>" || two === "!=") {
+            opIdx = i; opStr = two; break;
+          }
+          if (ch === "=" || ch === ">" || ch === "<") {
+            opIdx = i; opStr = ch; break;
+          }
+        }
         let truth = false;
-        if (eq) {
-          const left = evalExpr(eq[1], currentSheet, depth + 1);
-          const op = eq[2];
-          const right = evalExpr(eq[3], currentSheet, depth + 1);
+        if (opIdx > 0) {
+          const left = evalExpr(cond.slice(0, opIdx), currentSheet, depth + 1);
+          const right = evalExpr(cond.slice(opIdx + opStr.length), currentSheet, depth + 1);
           const lNum = Number(left.replace(/,/g, ""));
           const rNum = Number(right.replace(/,/g, ""));
           const bothNum = left.trim() !== "" && right.trim() !== "" && Number.isFinite(lNum) && Number.isFinite(rNum);
-          if (op === "=") truth = left === right;
-          else if (op === "<>" || op === "!=") truth = left !== right;
-          else if (op === ">=") truth = bothNum ? lNum >= rNum : left >= right;
-          else if (op === "<=") truth = bothNum ? lNum <= rNum : left <= right;
-          else if (op === ">") truth = bothNum ? lNum > rNum : left > right;
-          else if (op === "<") truth = bothNum ? lNum < rNum : left < right;
+          if (opStr === "=") truth = left.trim().toLowerCase() === right.trim().toLowerCase();
+          else if (opStr === "<>" || opStr === "!=") truth = left.trim().toLowerCase() !== right.trim().toLowerCase();
+          else if (opStr === ">=") truth = bothNum ? lNum >= rNum : left >= right;
+          else if (opStr === "<=") truth = bothNum ? lNum <= rNum : left <= right;
+          else if (opStr === ">") truth = bothNum ? lNum > rNum : left > right;
+          else if (opStr === "<") truth = bothNum ? lNum < rNum : left < right;
         } else {
           const val = evalExpr(cond, currentSheet, depth + 1);
           truth = Boolean(val && val !== "0" && val.toUpperCase() !== "FALSE");
         }
         return evalExpr(truth ? args[1] : args[2] || '""', currentSheet, depth + 1);
+      }
+      if (fn === "NOT" && args[0]) {
+        const val = evalExpr(args[0], currentSheet, depth + 1).trim().toUpperCase();
+        return !val || val === "0" || val === "FALSE" ? "TRUE" : "FALSE";
+      }
+      if (fn === "SUBSTITUTE" && args.length >= 3) {
+        const text = evalExpr(args[0], currentSheet, depth + 1);
+        const oldText = evalExpr(args[1], currentSheet, depth + 1);
+        const newText = evalExpr(args[2], currentSheet, depth + 1);
+        if (!oldText) return text;
+        if (args[3]) {
+          const inst = parseInt(evalExpr(args[3], currentSheet, depth + 1), 10);
+          if (!Number.isFinite(inst) || inst <= 0) return text;
+          let count = 0;
+          let idx = 0;
+          while ((idx = text.indexOf(oldText, idx)) !== -1) {
+            count += 1;
+            if (count === inst) {
+              return text.slice(0, idx) + newText + text.slice(idx + oldText.length);
+            }
+            idx += oldText.length;
+          }
+          return text;
+        }
+        return text.split(oldText).join(newText);
+      }
+      if (fn === "ROUND" && args.length >= 1) {
+        const num = Number(evalExpr(args[0], currentSheet, depth + 1).replace(/,/g, ""));
+        const digits = args[1] ? parseInt(evalExpr(args[1], currentSheet, depth + 1), 10) || 0 : 0;
+        if (!Number.isFinite(num)) return "";
+        const factor = Math.pow(10, Math.max(0, Math.min(10, digits)));
+        return String(Math.round(num * factor) / factor);
+      }
+      if (fn === "ABS" && args[0]) {
+        const num = Number(evalExpr(args[0], currentSheet, depth + 1).replace(/,/g, ""));
+        return Number.isFinite(num) ? String(Math.abs(num)) : "";
+      }
+      if ((fn === "MAX" || fn === "MIN" || fn === "AVERAGE") && args.length > 0) {
+        const nums: number[] = [];
+        const pushVal = (a: string) => {
+          const rawA = a.trim();
+          const hasRange = rawA.includes(":");
+          if (hasRange) {
+            let sheet = currentSheet;
+            let rangePart = rawA;
+            const bang = rangePart.lastIndexOf("!");
+            if (bang >= 0) {
+              sheet = unquoteSheetName(rangePart.slice(0, bang));
+              rangePart = rangePart.slice(bang + 1);
+            }
+            const std = rangePart.replace(/\$/g, "").match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
+            if (std) {
+              const c1 = colLettersToIndex(std[1].toUpperCase());
+              const r1 = parseInt(std[2], 10) - 1;
+              const c2 = colLettersToIndex(std[3].toUpperCase());
+              const r2 = parseInt(std[4], 10) - 1;
+              for (let r = r1; r <= Math.min(r2, 5000); r++) {
+                for (let c = c1; c <= c2; c++) {
+                  const s = getRawCell(sheet, r, c, depth + 1).replace(/,/g, "").trim();
+                  if (s !== "" && Number.isFinite(Number(s))) nums.push(Number(s));
+                }
+              }
+            }
+          } else {
+            const s = evalExpr(rawA, currentSheet, depth + 1).replace(/,/g, "").trim();
+            if (s !== "" && Number.isFinite(Number(s))) nums.push(Number(s));
+          }
+        };
+        args.forEach(pushVal);
+        if (nums.length === 0) return "";
+        const out =
+          fn === "MAX"
+            ? Math.max(...nums)
+            : fn === "MIN"
+            ? Math.min(...nums)
+            : nums.reduce((a, b) => a + b, 0) / nums.length;
+        return Number.isInteger(out) ? String(out) : String(Math.round(out * 100) / 100);
+      }
+      if (fn === "CHOOSE" && args.length >= 2) {
+        const idx = parseInt(evalExpr(args[0], currentSheet, depth + 1), 10);
+        if (Number.isFinite(idx) && idx >= 1 && idx < args.length) {
+          return evalExpr(args[idx], currentSheet, depth + 1);
+        }
+        return "";
+      }
+      if (fn === "TEXT" && args.length >= 2) {
+        const rawVal = evalExpr(args[0], currentSheet, depth + 1).trim();
+        const fmt = evalExpr(args[1], currentSheet, depth + 1).trim();
+        if (!rawVal) return "";
+        const fmtLower = fmt.toLowerCase();
+        const numVal = Number(rawVal.replace(/,/g, ""));
+        // Basic date formatting (handles Excel serial dates and ISO/DMY dates)
+        if (/[ymd]/.test(fmtLower) && !/[#0]/.test(fmtLower)) {
+          let dt: Date | null = null;
+          if (Number.isFinite(numVal) && numVal > 1 && numVal < 100000) {
+            dt = new Date(Date.UTC(1899, 11, 30) + numVal * 86400000);
+          } else {
+            const dmy = rawVal.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+            if (dmy) {
+              dt = new Date(Date.UTC(parseInt(dmy[3], 10), parseInt(dmy[2], 10) - 1, parseInt(dmy[1], 10)));
+            } else {
+              const parsed = Date.parse(rawVal);
+              if (!Number.isNaN(parsed)) dt = new Date(parsed);
+            }
+          }
+          if (dt && !Number.isNaN(dt.getTime())) {
+            const monthsShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            const dd = String(dt.getUTCDate()).padStart(2, "0");
+            const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+            const yyyy = String(dt.getUTCFullYear());
+            const yy = yyyy.slice(-2);
+            return fmt
+              .replace(/yyyy/gi, yyyy)
+              .replace(/yy/gi, yy)
+              .replace(/mmm/gi, monthsShort[dt.getUTCMonth()])
+              .replace(/mm/gi, mm)
+              .replace(/dd/gi, dd);
+          }
+          return rawVal;
+        }
+        // Basic numeric formatting
+        if (Number.isFinite(numVal)) {
+          if (/^0+$/.test(fmt)) {
+            return String(Math.round(numVal)).padStart(fmt.length, "0");
+          }
+          const decMatch = fmt.match(/\.([0#]+)/);
+          const decimals = decMatch ? decMatch[1].length : 0;
+          const useCommas = fmt.includes(",");
+          return numVal.toLocaleString("en-US", {
+            minimumFractionDigits: decimals,
+            maximumFractionDigits: decimals,
+            useGrouping: useCommas,
+          });
+        }
+        return rawVal;
+      }
+      if (fn === "MATCH" && args.length >= 2) {
+        const needle = evalExpr(args[0], currentSheet, depth + 1).trim().toLowerCase();
+        let rangeRaw = args[1].trim();
+        let targetSheet = currentSheet;
+        const bang = rangeRaw.lastIndexOf("!");
+        if (bang >= 0) {
+          targetSheet = unquoteSheetName(rangeRaw.slice(0, bang));
+          rangeRaw = rangeRaw.slice(bang + 1);
+        }
+        const cleanRange = rangeRaw.replace(/\$/g, "");
+        const colOnly = cleanRange.match(/^([A-Z]+):([A-Z]+)$/i);
+        const std = cleanRange.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
+        const wsTarget = getWs(targetSheet);
+        if (wsTarget && (colOnly || std)) {
+          const c1 = colLettersToIndex((colOnly ? colOnly[1] : std![1]).toUpperCase());
+          const c2 = colLettersToIndex((colOnly ? colOnly[2] : std![3]).toUpperCase());
+          const r1 = std ? parseInt(std[2], 10) - 1 : 0;
+          const r2 = std ? Math.min(parseInt(std[4], 10) - 1, 5000) : Math.min(getRangeDim(wsTarget).maxRow, 5000);
+          const isMasterTarget = targetSheet.toLowerCase() === masterSheetName.toLowerCase();
+          if (isMasterTarget && isolateToSingleRecord && injectedRowIndex !== null && c1 === c2) {
+            return String(headerRowCount - r1 + 1);
+          }
+          if (r1 === r2) {
+            // Horizontal row lookup
+            for (let c = c1; c <= c2; c++) {
+              const cand = getRawCell(targetSheet, r1, c, depth + 1).trim().toLowerCase();
+              if (cand === needle) return String(c - c1 + 1);
+            }
+          } else {
+            // Vertical column lookup
+            for (let r = r1; r <= r2; r++) {
+              const cand = getRawCell(targetSheet, r, c1, depth + 1).trim().toLowerCase();
+              if (cand === needle) return String(r - r1 + 1);
+            }
+          }
+        }
+        return "";
       }
       if (fn === "INDEX" && args.length >= 2) {
         let rangeRaw = args[0].trim();
@@ -489,8 +719,15 @@ function createFormulaEvaluator(
         }
         const std = cleanRange.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
         if (std) {
-          const c = colLettersToIndex(std[1].toUpperCase()) + Math.max(0, colNum - 1);
-          const r = parseInt(std[2], 10) - 1 + (rowNum - 1);
+          const rStart = parseInt(std[2], 10) - 1;
+          const rEnd = parseInt(std[4], 10) - 1;
+          const cStart = colLettersToIndex(std[1].toUpperCase());
+          // Single-row horizontal array INDEX(A1:Z1, n)
+          if (rStart === rEnd && !args[2]) {
+            return getRawCell(targetSheet, rStart, cStart + Math.max(0, rowNum - 1), depth + 1);
+          }
+          const c = cStart + Math.max(0, colNum - 1);
+          const r = rStart + (rowNum - 1);
           return getRawCell(targetSheet, r, c, depth + 1);
         }
       }
@@ -517,7 +754,7 @@ function createFormulaEvaluator(
         if (wsTarget && (colOnly || std)) {
           const cStart = colLettersToIndex((colOnly ? colOnly[1] : std![1]).toUpperCase());
           const rStart = std ? parseInt(std[2], 10) - 1 : 0;
-          const rEnd = std ? Math.min(parseInt(std[4], 10) - 1, 500) : Math.min(getRangeDim(wsTarget).maxRow, 500);
+          const rEnd = std ? Math.min(parseInt(std[4], 10) - 1, 5000) : Math.min(getRangeDim(wsTarget).maxRow, 5000);
           const isMasterTarget = targetSheet.toLowerCase() === masterSheetName.toLowerCase();
           if (isMasterTarget && isolateToSingleRecord && injectedRowIndex !== null) {
             return getRawCell(targetSheet, headerRowCount, cStart + colIdxOffset, depth + 1);
@@ -586,6 +823,8 @@ export interface RenderFormsOptions {
   excludedFieldsBySheet?: Record<string, Set<string>>;
   /** Genuine OpenXML cell styles, widths, heights, and embedded logos extracted read-only */
   visualsBySheet?: Record<string, WorkbookSheetVisuals>;
+  /** Optional 1-based Master Data row that Form formulas primarily reference */
+  targetRowOverride?: number;
 }
 
 /**
@@ -635,7 +874,15 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
   let pageNumber = 1;
 
   for (const primaryRec of effectiveRecords) {
-    const injectedRowIdx = primaryRec ? Math.max(profile.headerRow, baseMasterLastRow) : null;
+    const overrideIdx =
+      opts.targetRowOverride && opts.targetRowOverride >= profile.headerRow + 1
+        ? opts.targetRowOverride - 1
+        : null;
+    const injectedRowIdx = primaryRec
+      ? overrideIdx !== null
+        ? overrideIdx
+        : Math.max(profile.headerRow, baseMasterLastRow)
+      : null;
     const injectedCols = buildInjectedMasterValues(masterInfo, primaryRec);
     // Isolate previewed form formulas to the single selected record so old workbook rows never mix with new extracted data!
     const evaluator = createFormulaEvaluator(
@@ -661,55 +908,86 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
       const range = ref ? XLSX.utils.decode_range(ref) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
       const printSetup = sheetVisuals?.printSetup;
       const useExcelPrint = config.useExcelPrintSetup !== false;
+      const isMasterSheet = isMasterSheetName(sheetName, profile.masterSheetName);
+      const areaList: (string | undefined)[] =
+        useExcelPrint && !isMasterSheet && printSetup?.printAreas && printSetup.printAreas.length > 0
+          ? printSetup.printAreas
+          : useExcelPrint && !isMasterSheet && printSetup?.printArea
+          ? [printSetup.printArea]
+          : [undefined];
+
+      const hiddenColSet = new Set<number>(sheetVisuals?.hiddenCols || []);
+      const hiddenRowSet = new Set<number>(sheetVisuals?.hiddenRows || []);
+      const sheetHasOpenXmlStyles =
+        Boolean(sheetVisuals?.cellStyleByAddr && Object.keys(sheetVisuals.cellStyleByAddr).length > 0);
+      const colMeta = ws["!cols"] || [];
+      const merges = ws["!merges"] || [];
+
+      for (const areaStr of areaList) {
       let startRow = 0;
       let startCol = 0;
       let maxRow = Math.min(
         Math.max(range.e.r, sheetName === profile.masterSheetName && injectedRowIdx !== null ? injectedRowIdx : 0),
-        260
+        1000
       );
-      let maxCol = Math.min(range.e.c, 80);
+      let maxCol = Math.min(range.e.c, 256);
 
       // Respect Excel's defined Print_Area strictly when using Excel print setup
-      if (useExcelPrint && printSetup?.printArea && !isMasterSheetName(sheetName, profile.masterSheetName)) {
+      if (areaStr) {
         try {
-          const pa = XLSX.utils.decode_range(printSetup.printArea);
+          const pa = XLSX.utils.decode_range(areaStr);
           startRow = Math.max(0, pa.s.r);
           startCol = Math.max(0, pa.s.c);
-          maxRow = Math.min(Math.max(startRow, pa.e.r), 260);
-          maxCol = Math.min(Math.max(startCol, pa.e.c), 80);
+          maxRow = Math.min(Math.max(startRow, pa.e.r), 1000);
+          maxCol = Math.min(Math.max(startCol, pa.e.c), 256);
         } catch {
           // Ignore malformed print area
         }
       }
 
-      // Build merge map
+      // Build merge map accounting for hidden rows/columns so spans match visible grid accurately
       const mergeCover = new Map<string, { colSpan: number; rowSpan: number }>();
       const mergeHidden = new Set<string>();
-      const merges = ws["!merges"] || [];
       for (const mg of merges) {
         if (mg.s.r > maxRow || mg.s.c > maxCol || mg.e.r < startRow || mg.e.c < startCol) continue;
         const sr = Math.max(mg.s.r, startRow);
         const sc = Math.max(mg.s.c, startCol);
         const er = Math.min(mg.e.r, maxRow);
         const ec = Math.min(mg.e.c, maxCol);
-        mergeCover.set(`${sr}:${sc}`, { colSpan: ec - sc + 1, rowSpan: er - sr + 1 });
+        const visibleRows: number[] = [];
         for (let r = sr; r <= er; r++) {
-          for (let c = sc; c <= ec; c++) {
-            if (r === sr && c === sc) continue;
+          if (!hiddenRowSet.has(r)) visibleRows.push(r);
+        }
+        const visibleCols: number[] = [];
+        for (let c = sc; c <= ec; c++) {
+          if (!hiddenColSet.has(c)) visibleCols.push(c);
+        }
+        if (visibleRows.length === 0 || visibleCols.length === 0) continue;
+        const anchorR = visibleRows[0];
+        const anchorC = visibleCols[0];
+        mergeCover.set(`${anchorR}:${anchorC}`, {
+          colSpan: visibleCols.length,
+          rowSpan: visibleRows.length,
+        });
+        for (const r of visibleRows) {
+          for (const c of visibleCols) {
+            if (r === anchorR && c === anchorC) continue;
             mergeHidden.add(`${r}:${c}`);
           }
         }
       }
 
-      // Column widths normalized proportionally from OpenXML <col width> first, then SheetJS wch metadata
-      const colMeta = ws["!cols"] || [];
+      // Column widths converted using Excel's MDW formula (wch * 7 + 5) preserving narrow spacers and wide columns
       const colWidths: number[] = [];
+      const visibleColIndices: number[] = [];
       for (let c = startCol; c <= maxCol; c++) {
+        if (hiddenColSet.has(c)) continue;
+        visibleColIndices.push(c);
         const wch =
           sheetVisuals?.colWidthsChars?.[c] ??
           colMeta[c]?.wch ??
           sheetVisuals?.defaultColWidthChars;
-        colWidths.push(wch ? Math.max(18, Math.min(540, Math.round(wch * 7.6 + 5))) : 96);
+        colWidths.push(wch ? Math.max(4, Math.min(800, Math.round(wch * 7 + 5))) : 64);
       }
 
       // Map configured formSlots for instant slot-based value injection
@@ -729,10 +1007,12 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
       const isMaster = sheetName === profile.masterSheetName;
 
       for (let r = startRow; r <= maxRow; r++) {
+        if (hiddenRowSet.has(r)) continue;
         const rowCells: RenderedSheetCell[] = [];
         let rowHasContent = false;
 
         for (let c = startCol; c <= maxCol; c++) {
+          if (hiddenColSet.has(c)) continue;
           const posKey = `${r}:${c}`;
           if (mergeHidden.has(posKey)) continue;
 
@@ -839,23 +1119,14 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
           if (text.trim() !== "") rowHasContent = true;
 
           const cellStyle = sheetVisuals?.cellStyleByAddr?.[addr.toUpperCase()];
-          const hasExplicitStyle = Boolean(
-            cellStyle &&
-              (cellStyle.fillColor ||
-                cellStyle.bold ||
-                cellStyle.borderTop ||
-                cellStyle.borderRight ||
-                cellStyle.borderBottom ||
-                cellStyle.borderLeft ||
-                cellStyle.color)
-          );
-
           const isHeaderRow = isMaster && r === profile.headerRow - 1;
           const isTitleRow =
+            !sheetHasOpenXmlStyles &&
             !isMaster &&
             r === 0 &&
             (cover.colSpan > 1 || (maxCol <= 3 && c === 0 && text === text.toUpperCase() && text.length >= 6));
           const isLabel =
+            !sheetHasOpenXmlStyles &&
             !isMaster &&
             !isTitleRow &&
             !isFormulaResult &&
@@ -880,12 +1151,14 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
             rowSpan: cover.rowSpan,
             text,
             isHeader: isHeaderRow,
-            isLabel: hasExplicitStyle ? false : isLabel,
+            isLabel,
             isFormulaResult,
             align: resolvedAlign,
             isRtl,
-            isBold: Boolean(cellStyle?.bold) || isHeaderRow || isTitleRow || isLabel,
-            isTitleRow: hasExplicitStyle ? false : isTitleRow,
+            isBold: sheetHasOpenXmlStyles
+              ? Boolean(cellStyle?.bold) || isHeaderRow
+              : Boolean(cellStyle?.bold) || isHeaderRow || isTitleRow || isLabel,
+            isTitleRow,
             style: cellStyle,
             fieldId: cellFieldId,
             fieldLabel: cellFieldLabel,
@@ -894,7 +1167,21 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
         }
 
         const hasRowImages = Boolean(sheetVisuals?.images?.some((img) => img.fromRow === r));
-        if (config.includeEmptyRows || rowHasContent || r === 0 || hasRowImages) {
+        const hasRowBorders = rowCells.some(
+          (rc) =>
+            rc.style &&
+            (rc.style.borderTop || rc.style.borderRight || rc.style.borderBottom || rc.style.borderLeft || rc.style.fillColor)
+        );
+        // Inside an Excel Print_Area, ALWAYS preserve empty spacer rows so pagination & image anchors match Excel 1:1
+        const preserveAllSheetRows = Boolean(areaStr);
+        if (
+          preserveAllSheetRows ||
+          config.includeEmptyRows ||
+          rowHasContent ||
+          r === startRow ||
+          hasRowImages ||
+          hasRowBorders
+        ) {
           renderedRows.push(rowCells);
         }
       }
@@ -922,10 +1209,14 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
         images: sheetVisuals?.images,
         maxCol,
         startCol,
-        printSetup,
+        visibleColIndices,
+        defaultRowHeightPt: sheetVisuals?.defaultRowHeightPt,
+        sheetHasOpenXmlStyles,
+        printSetup: areaStr && printSetup ? { ...printSetup, printArea: areaStr } : printSetup,
         rows: renderedRows,
       });
       pageNumber += 1;
+      }
     }
   }
 
@@ -973,18 +1264,25 @@ export function computeImageOffsetRect(
     page.colWidths.reduce((acc, w) => acc + w, 0)
   );
   let leftPx = 0;
-  const relFromCol = Math.max(0, img.fromCol - (page.startCol || 0));
-  for (let c = 0; c < Math.min(relFromCol, page.colWidths.length); c++) {
-    leftPx += page.colWidths[c] || 100;
+  if (page.visibleColIndices && page.visibleColIndices.length > 0) {
+    for (let i = 0; i < page.visibleColIndices.length; i++) {
+      if (page.visibleColIndices[i] >= img.fromCol) break;
+      leftPx += page.colWidths[i] || 88;
+    }
+  } else {
+    const relFromCol = Math.max(0, img.fromCol - (page.startCol || 0));
+    for (let c = 0; c < Math.min(relFromCol, page.colWidths.length); c++) {
+      leftPx += page.colWidths[c] || 88;
+    }
   }
 
-  // Approximate top position from rendered rows up to img.fromRow
+  // Exact vertical offset in CSS px using real Excel row heights (96/72 px per pt) without inflating spacer rows
   let topPx = 0;
   for (const row of page.rows) {
     const rIdx = row[0]?.row ?? 0;
     if (rIdx >= img.fromRow) break;
-    const pt = page.rowHeightsPt?.[rIdx];
-    topPx += pt ? Math.max(18, Math.round(pt * 1.33)) : 24;
+    const pt = page.rowHeightsPt?.[rIdx] ?? page.defaultRowHeightPt;
+    topPx += pt ? pt * (96 / 72) : 20;
   }
 
   const widthPx = img.widthPx ?? 120;
@@ -993,18 +1291,39 @@ export function computeImageOffsetRect(
   const maxLeftPct = Math.max(0, 100 - (widthPx / totalWidth) * 100);
   const leftPct = Math.max(0, Math.min(maxLeftPct, rawLeftPct));
 
-  return { leftPct, topPx, widthPx, heightPx };
+  return { leftPct, topPx: Math.round(topPx), widthPx, heightPx };
 }
 
 function isMasterSheetName(sheetName: string, masterSheetName: string): boolean {
   return sheetName === masterSheetName;
 }
 
+export function getPaperDimensionsPx(
+  paperSize: FormPrintConfig["paperSize"],
+  orientation: FormPrintConfig["orientation"]
+): { widthPx: number; minHeightPx: number; widthCss: string; minHeightCss: string } {
+  const base =
+    paperSize === "Letter"
+      ? { wIn: 8.5, hIn: 11, wCss: "8.5in", hCss: "11in" }
+      : paperSize === "Legal"
+      ? { wIn: 8.5, hIn: 14, wCss: "8.5in", hCss: "14in" }
+      : { wIn: 210 / 25.4, hIn: 297 / 25.4, wCss: "210mm", hCss: "297mm" };
+  const landscape = orientation === "landscape";
+  return {
+    widthPx: Math.round((landscape ? base.hIn : base.wIn) * 96),
+    minHeightPx: Math.round((landscape ? base.wIn : base.hIn) * 96),
+    widthCss: landscape ? base.hCss : base.wCss,
+    minHeightCss: landscape ? base.wCss : base.hCss,
+  };
+}
+
 export function buildPrintableDocumentHtml(
   pages: RenderedFormPage[],
   config: FormPrintConfig,
-  workbookName: string
+  workbookName: string,
+  options?: { previewMode?: boolean }
 ): string {
+  const previewMode = Boolean(options?.previewMode);
   const defaultMargin = MARGIN_CSS[config.margins];
   const useExcelPrint = config.useExcelPrintSetup !== false;
   const pageRules: string[] = [];
@@ -1026,13 +1345,16 @@ export function buildPrintableDocumentHtml(
       );
       const fitWidth = ps?.fitToPage
         ? (ps.fitToWidth ?? 1) > 0
+        : ps?.scale
+        ? false
         : config.fitToWidth;
       const fontScale =
         !ps?.fitToPage && ps?.scale && ps.scale !== 100
-          ? `${Math.max(7, Math.min(13, Math.round(10 * (ps.scale / 100) * 10) / 10))}px`
+          ? `${Math.max(4.5, Math.min(18, Math.round(11 * (ps.scale / 100) * 10) / 10))}pt`
           : fitWidth
-          ? "10px"
-          : "11px";
+          ? "9.5px"
+          : "10.5px";
+      const rowBreakSet = new Set<number>(ps?.rowBreaks || []);
       const headerHtml = config.showHeaderFooter
         ? `<div class="sheet-meta">
             <span class="meta-title">${escapeHtml(config.headerTitle || page.sheetName.replace(/_/g, " "))}</span>
@@ -1063,8 +1385,17 @@ export function buildPrintableDocumentHtml(
         .map((row) => {
           const excelRowIdx = row[0]?.row;
           const rowHt =
-            typeof excelRowIdx === "number" ? page.rowHeightsPt?.[excelRowIdx] : undefined;
-          const rowStyleAttr = rowHt ? ` style="height:${rowHt}pt;"` : "";
+            typeof excelRowIdx === "number"
+              ? page.rowHeightsPt?.[excelRowIdx] ?? page.defaultRowHeightPt
+              : page.defaultRowHeightPt;
+          const hasManualBreak =
+            typeof excelRowIdx === "number" && rowBreakSet.has(excelRowIdx);
+          const trStyles: string[] = [];
+          if (rowHt) trStyles.push(`height:${rowHt}pt`);
+          if (hasManualBreak && !previewMode) {
+            trStyles.push("page-break-after:always", "break-after:page");
+          }
+          const rowStyleAttr = trStyles.length > 0 ? ` style="${trStyles.join(";")};"` : "";
 
           const cellsHtml = row
             .map((cell) => {
@@ -1089,7 +1420,12 @@ export function buildPrintableDocumentHtml(
               if (st?.color) inlineStyles.push(`color:${st.color}`);
               if (st?.bold || cell.isBold) inlineStyles.push("font-weight:700");
               if (st?.italic) inlineStyles.push("font-style:italic");
-              if (st?.fontSize) inlineStyles.push(`font-size:${Math.max(8, Math.min(20, st.fontSize))}pt`);
+              if (st?.fontName) {
+                inlineStyles.push(
+                  `font-family:"${escapeHtml(st.fontName)}","Segoe UI","Jameel Noori Nastaleeq","Noto Nastaliq Urdu",Tahoma,Arial,sans-serif`
+                );
+              }
+              if (st?.fontSize) inlineStyles.push(`font-size:${Math.max(5, Math.min(28, st.fontSize))}pt`);
               if (st?.verticalAlign) inlineStyles.push(`vertical-align:${st.verticalAlign}`);
               if (st?.wrapText === false) {
                 inlineStyles.push("white-space:nowrap");
@@ -1108,7 +1444,11 @@ export function buildPrintableDocumentHtml(
               return `<td${colAttr}${rowAttr} class="${classes}" style="${inlineStyles.join(";")};">${escapeHtml(cell.text) || "&nbsp;"}</td>`;
             })
             .join("");
-          return `<tr${rowStyleAttr}>${cellsHtml}</tr>`;
+          const breakGuide =
+            previewMode && hasManualBreak
+              ? `<tr class="preview-page-break"><td colspan="${Math.max(1, page.colWidths.length)}">Excel Page Break</td></tr>`
+              : "";
+          return `<tr${rowStyleAttr}>${cellsHtml}</tr>${breakGuide}`;
         })
         .join("");
 
@@ -1123,7 +1463,12 @@ export function buildPrintableDocumentHtml(
       const tableWidthStyle = fitWidth ? "width:100%;" : `width:${totalWidthPx}px;`;
       const tableInlineStyle = `font-size:${fontScale};${tableWidthStyle}table-layout:fixed;${tableCenterStyle}`;
 
-      return `<section class="print-page" style="page:${pageRuleName};">
+      const paperDims = getPaperDimensionsPx(effectivePaper, effectiveOrientation);
+      const sectionInline = previewMode
+        ? `width:${paperDims.widthCss};min-height:${paperDims.minHeightCss};padding:${effectiveMargin};background:#ffffff;margin:0 auto;box-shadow:0 1px 4px rgba(15,23,42,0.12);border:1px solid #cbd5e1;overflow:hidden;`
+        : `page:${pageRuleName};`;
+
+      return `<section class="print-page" style="${sectionInline}">
         ${headerHtml}
         <div class="sheet-stage">
           ${imagesHtml}
@@ -1148,10 +1493,10 @@ export function buildPrintableDocumentHtml(
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 0;
+      padding: ${previewMode ? "12px" : "0"};
       font-family: "Segoe UI", "Jameel Noori Nastaleeq", "Noto Nastaliq Urdu", "Noto Naskh Arabic", "Urdu Typesetting", Tahoma, Arial, sans-serif;
       color: #0f172a;
-      background: #ffffff;
+      background: ${previewMode ? "transparent" : "#ffffff"};
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     }
@@ -1165,9 +1510,30 @@ export function buildPrintableDocumentHtml(
       page-break-after: auto;
       break-after: auto;
     }
+    .preview-page-break td {
+      padding: 2px 0 !important;
+      border-top: 2px dashed #0ea5e9 !important;
+      border-right: none !important;
+      border-bottom: none !important;
+      border-left: none !important;
+      background: #f0f9ff !important;
+      color: #0369a1 !important;
+      font-size: 8px !important;
+      font-weight: 600 !important;
+      text-align: center !important;
+      letter-spacing: 0.04em;
+    }
     @media print {
-      html, body { margin: 0 !important; padding: 0 !important; }
-      .print-page { margin: 0 !important; padding: 0 !important; }
+      html, body { margin: 0 !important; padding: 0 !important; background: #ffffff !important; }
+      .print-page {
+        margin: 0 !important;
+        padding: 0 !important;
+        border: none !important;
+        box-shadow: none !important;
+        width: auto !important;
+        min-height: 0 !important;
+      }
+      .preview-page-break { display: none !important; }
     }
     .sheet-stage {
       position: relative;
@@ -1200,7 +1566,7 @@ export function buildPrintableDocumentHtml(
       border-collapse: collapse;
     }
     .form-table td {
-      padding: 2px 4px;
+      padding: 0px 2px;
       vertical-align: middle;
       word-break: normal;
       overflow-wrap: break-word;
@@ -1210,7 +1576,7 @@ export function buildPrintableDocumentHtml(
       color: #14532d;
       font-size: 12px;
       font-weight: 700;
-      padding: 7px 8px;
+      padding: 5px 6px;
       border-bottom: 1.5px solid #106c43;
     }
     .cell-header {
@@ -1224,8 +1590,7 @@ export function buildPrintableDocumentHtml(
       font-weight: 600;
     }
     .cell-value {
-      color: #0f172a;
-      font-weight: 500;
+      color: inherit;
     }
     .sheet-footer {
       display: flex;
@@ -1257,21 +1622,33 @@ export function printHtmlViaHiddenFrame(html: string): Promise<void> {
     iframe.style.border = "0";
     document.body.appendChild(iframe);
 
-    const cleanup = () => {
+    let cleaned = false;
+    let fallbackTimer = 0;
+    const cleanup = (delayMs = 500) => {
+      if (cleaned) return;
+      cleaned = true;
+      if (fallbackTimer) window.clearTimeout(fallbackTimer);
       window.setTimeout(() => {
         if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
         resolve();
-      }, 600);
+      }, delayMs);
     };
 
     iframe.onload = () => {
       try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
+        const win = iframe.contentWindow;
+        if (win) {
+          win.addEventListener("afterprint", () => cleanup(250), { once: true });
+          win.focus();
+          win.print();
+          // Keep iframe alive for slow print dialogs if afterprint does not fire
+          fallbackTimer = window.setTimeout(() => cleanup(0), 60000);
+          return;
+        }
       } catch {
         // Silently ignore if print dialog blocked by host iframe policy
       }
-      cleanup();
+      cleanup(300);
     };
 
     const doc = iframe.contentWindow?.document;
@@ -1280,27 +1657,63 @@ export function printHtmlViaHiddenFrame(html: string): Promise<void> {
       doc.write(html);
       doc.close();
     } else {
-      cleanup();
+      cleanup(0);
     }
   });
 }
 
+function sanitizeExcelSheetName(raw: string): string {
+  return raw.replace(/[\\/?*\[\]:]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function getLocalDateStamp(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 /**
- * Exports a clean .xlsx containing only the selected rendered form sheets with evaluated values.
+ * Exports a clean .xlsx containing only the selected rendered form sheets with evaluated values,
+ * true column alignment across merged cells, and preserved cell merge ranges.
  */
 export function exportSelectedPagesAsXlsx(pages: RenderedFormPage[], fileName: string): void {
   const wb = XLSX.utils.book_new();
   const usedNames = new Set<string>();
 
   for (const page of pages) {
-    const aoa: string[][] = page.rows.map((r) => r.map((c) => c.text));
+    const startCol = page.startCol ?? 0;
+    const aoa: string[][] = [];
+    const merges: XLSX.Range[] = [];
+
+    for (let rIdx = 0; rIdx < page.rows.length; rIdx++) {
+      const rowCells = page.rows[rIdx];
+      const outRow: string[] = new Array(page.colWidths.length).fill("");
+      for (const cell of rowCells) {
+        const cOffset = cell.col - startCol;
+        if (cOffset < 0) continue;
+        while (outRow.length <= cOffset) outRow.push("");
+        outRow[cOffset] = cell.text;
+        if (cell.colSpan > 1 || cell.rowSpan > 1) {
+          merges.push({
+            s: { r: rIdx, c: cOffset },
+            e: { r: rIdx + Math.max(0, cell.rowSpan - 1), c: cOffset + Math.max(0, cell.colSpan - 1) },
+          });
+        }
+      }
+      aoa.push(outRow);
+    }
+
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     ws["!cols"] = page.colWidths.map((px) => ({ wch: Math.max(10, Math.round(px / 7)) }));
+    if (merges.length > 0) ws["!merges"] = merges;
 
-    let baseName = page.sheetName.slice(0, 26);
+    const cleanRaw = sanitizeExcelSheetName(page.sheetName) || `Sheet_${page.pageNumber}`;
+    let baseName = cleanRaw.slice(0, 26);
     if (pages.length > 1) {
-      const roleShort = page.applicantRole.replace(/\s+/g, "").slice(0, 6);
-      baseName = `${page.sheetName.slice(0, 20)}_${roleShort}`.slice(0, 28);
+      const roleShort = sanitizeExcelSheetName(page.applicantRole).replace(/\s+/g, "").slice(0, 6);
+      baseName = `${cleanRaw.slice(0, 20)}_${roleShort}`.slice(0, 28);
     }
     let sheetName = baseName || `Sheet_${page.pageNumber}`;
     let counter = 2;
@@ -1329,8 +1742,7 @@ export function exportSelectedPagesAsXlsx(pages: RenderedFormPage[], fileName: s
 export function getSuggestedPdfFilename(workbookName: string, recordLabel?: string): string {
   const base = workbookName.replace(/\.xlsx$/i, "").replace(/[^a-zA-Z0-9_-]+/g, "_");
   const who = (recordLabel || "Forms").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 28);
-  const date = new Date().toISOString().slice(0, 10);
-  return `${base}_${who}_${date}.pdf`;
+  return `${base}_${who}_${getLocalDateStamp()}.pdf`;
 }
 
 export { columnIndexToLetter };

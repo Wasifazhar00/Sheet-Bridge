@@ -320,6 +320,7 @@ function looksLikeAnotherFormLabel(lineText: string, allKnownAnchors: Set<string
   if (!norm) return true;
   if (allKnownAnchors.has(norm)) return true;
   if (/^[A-Za-z][A-Za-z0-9\s/&().\-]{1,42}:\s*$/.test(lineText.trim())) return true;
+  if (/^[\u0600-\u06FF][\u0600-\u06FF0-9\s/&().\-]{1,42}[:۔]\s*$/.test(lineText.trim())) return true;
   return false;
 }
 
@@ -452,7 +453,7 @@ function tryAnchorMatch(
 function tryHeuristicMatch(rule: FieldRule, lines: PdfLine[]): ExtractedFieldValue | null {
   // Strictly limit blind pattern heuristics to globally unambiguous shapes (Email & IBAN)
   // so missing/blank dates, phones, or CNICs never get polluted by unrelated neighboring numbers.
-  if (rule.type === "email" || rule.key === "email_address") {
+  if (rule.type === "email" || rule.key === "email_address" || rule.key.toLowerCase().includes("email")) {
     for (const line of lines) {
       const m = line.text.match(EMAIL_REGEX);
       if (m) {
@@ -472,7 +473,7 @@ function tryHeuristicMatch(rule: FieldRule, lines: PdfLine[]): ExtractedFieldVal
     }
   }
 
-  if (rule.key === "iban") {
+  if (rule.key === "iban" || rule.key.toLowerCase().includes("iban")) {
     for (const line of lines) {
       const m = line.text.replace(/\s+/g, "").match(/PK\d{2}[A-Z]{4}\d{16}/i);
       if (m) {

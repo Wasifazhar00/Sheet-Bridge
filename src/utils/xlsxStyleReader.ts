@@ -390,6 +390,8 @@ function hasAnyVisualStyling(style: WorkbookCellStyle): boolean {
       style.borderBottom ||
       style.borderLeft ||
       style.align ||
+      style.verticalAlign ||
+      (style.fontSize && style.fontSize > 0) ||
       (style.color && style.color !== "#000000")
   );
 }
@@ -400,17 +402,50 @@ function paperSizeCodeToStandard(code?: number): "A4" | "Letter" | "Legal" {
   return "A4";
 }
 
+function decodeBasicXmlEntities(text: string): string {
+  return text
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, ">")
+    .replace(/&lt;/g, "<")
+    .replace(/&amp;/g, "&");
+}
+
 function parseSheetPrintSetup(
   sheetXml: string,
-  printArea?: string
+  printAreasList?: string[]
 ): WorkbookSheetPrintSetup | undefined {
   const pageSetupTag = sheetXml.match(/<pageSetup\b[^>]*\/?>/i)?.[0] ?? "";
   const pageMarginsTag = sheetXml.match(/<pageMargins\b[^>]*\/?>/i)?.[0] ?? "";
   const pageSetUpPrTag = sheetXml.match(/<pageSetUpPr\b[^>]*\/?>/i)?.[0] ?? "";
   const printOptionsTag = sheetXml.match(/<printOptions\b[^>]*\/?>/i)?.[0] ?? "";
   const sheetViewTag = sheetXml.match(/<sheetView\b[^>]*\/?>/i)?.[0] ?? "";
+  const rowBreaksBlock = sheetXml.match(/<rowBreaks\b[^>]*>([\s\S]*?)<\/rowBreaks>/i)?.[1] ?? "";
+  const rowBreaks: number[] = [];
+  if (rowBreaksBlock) {
+    const brkRe = /<brk\b([^>]*)\/?>/gi;
+    let bm: RegExpExecArray | null;
+    while ((bm = brkRe.exec(rowBreaksBlock)) !== null) {
+      const id = parseInt(parseAttr(bm[1], "id") || "0", 10);
+      if (Number.isFinite(id) && id > 0) {
+        // OpenXML <brk id="N"/> places a page break AFTER 1-based row N (0-based N-1)
+        rowBreaks.push(id - 1);
+      }
+    }
+  }
+  const uniqueRowBreaks = Array.from(new Set(rowBreaks)).sort((a, b) => a - b);
+  const printArea = printAreasList && printAreasList.length > 0 ? printAreasList[0] : undefined;
 
-  if (!pageSetupTag && !pageMarginsTag && !pageSetUpPrTag && !printOptionsTag && !printArea) {
+  if (
+    !pageSetupTag &&
+    !pageMarginsTag &&
+    !pageSetUpPrTag &&
+    !printOptionsTag &&
+    !printArea &&
+    uniqueRowBreaks.length === 0
+  ) {
     return undefined;
   }
 
@@ -475,16 +510,28 @@ function parseSheetPrintSetup(
     verticalCentered: vCenter === "1" || vCenter.toLowerCase() === "true" ? true : undefined,
     showGridlines,
     printArea,
+    printAreas: printAreasList && printAreasList.length > 0 ? printAreasList : undefined,
+    rowBreaks: uniqueRowBreaks.length > 0 ? uniqueRowBreaks : undefined,
   };
 }
 
 async function readPrintAreasBySheet(
   zip: JSZip,
   sheets: { name: string; xmlPath: string }[]
-): Promise<Map<string, string>> {
-  const map = new Map<string, string>();
+): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>();
   const wbXml = await zip.file("xl/workbook.xml")?.async("string");
   if (!wbXml) return map;
+
+  // Read true workbook.xml sheet order so localSheetId always matches even with hidden/filtered sheets
+  const orderedSheetNames: string[] = [];
+  const sheetTagRe = /<sheet\b([^>]*)\/?>/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = sheetTagRe.exec(wbXml)) !== null) {
+    const nm = decodeBasicXmlEntities(parseAttr(sm[1], "name"));
+    if (nm) orderedSheetNames.push(nm);
+  }
+  const fallbackNames = orderedSheetNames.length > 0 ? orderedSheetNames : sheets.map((s) => s.name);
 
   const definedNames = wbXml.match(/<definedName\b[^>]*>[\s\S]*?<\/definedName>/gi) ?? [];
   for (const tag of definedNames) {
@@ -492,35 +539,40 @@ async function readPrintAreasBySheet(
     const nameAttr = parseAttr(openTag, "name");
     if (nameAttr !== "_xlnm.Print_Area") continue;
 
-    const inner = tag
+    const rawInner = tag
       .replace(/^<definedName\b[^>]*>/i, "")
       .replace(/<\/definedName>$/i, "")
       .trim();
-    if (!inner) continue;
-
-    // Use the first area segment if multiple comma-separated print areas exist
-    const firstArea = inner.split(",")[0].trim();
-    const bangIdx = firstArea.lastIndexOf("!");
-    const rangePart = (bangIdx >= 0 ? firstArea.slice(bangIdx + 1) : firstArea)
-      .replace(/\$/g, "")
-      .trim();
-    if (!/^[A-Z]+\d+:[A-Z]+\d+$/i.test(rangePart)) continue;
+    if (!rawInner) continue;
+    const inner = decodeBasicXmlEntities(rawInner);
 
     const localIdxStr = parseAttr(openTag, "localSheetId");
-    if (localIdxStr !== "") {
-      const idx = parseInt(localIdxStr, 10);
-      if (Number.isFinite(idx) && sheets[idx]) {
-        map.set(sheets[idx].name, rangePart.toUpperCase());
-        continue;
-      }
-    }
-    if (bangIdx >= 0) {
-      const sheetName = firstArea
-        .slice(0, bangIdx)
-        .replace(/^'|'$/g, "")
-        .replace(/''/g, "'")
-        .trim();
-      if (sheetName) map.set(sheetName, rangePart.toUpperCase());
+    const localIdx = localIdxStr !== "" ? parseInt(localIdxStr, 10) : NaN;
+    const localSheetName = Number.isFinite(localIdx) ? fallbackNames[localIdx] : undefined;
+
+    for (const segRaw of inner.split(",")) {
+      const seg = segRaw.trim();
+      if (!seg) continue;
+      const bangIdx = seg.lastIndexOf("!");
+      const rangePart = (bangIdx >= 0 ? seg.slice(bangIdx + 1) : seg)
+        .replace(/\$/g, "")
+        .trim()
+        .toUpperCase();
+      if (!/^[A-Z]+\d+:[A-Z]+\d+$/.test(rangePart)) continue;
+
+      const sheetName =
+        localSheetName ||
+        (bangIdx >= 0
+          ? seg
+              .slice(0, bangIdx)
+              .replace(/^'|'$/g, "")
+              .replace(/''/g, "'")
+              .trim()
+          : "");
+      if (!sheetName) continue;
+      const existing = map.get(sheetName) || [];
+      if (!existing.includes(rangePart)) existing.push(rangePart);
+      map.set(sheetName, existing);
     }
   }
   return map;
@@ -548,6 +600,8 @@ export async function extractWorkbookVisuals(
 
     const colWidthsChars: Record<number, number> = {};
     const rowHeightsPt: Record<number, number> = {};
+    const hiddenCols: number[] = [];
+    const hiddenRows: number[] = [];
     const cellStyleByAddr: Record<string, WorkbookCellStyle> = {};
 
     const formatPr = sheetXml.match(/<sheetFormatPr\b[^>]*\/?>/i)?.[0] ?? "";
@@ -560,9 +614,13 @@ export async function extractWorkbookVisuals(
       const min = parseInt(parseAttr(cm[0], "min") || "0", 10);
       const max = parseInt(parseAttr(cm[0], "max") || "0", 10);
       const width = parseFloat(parseAttr(cm[0], "width") || "0");
-      if (min > 0 && max >= min && width > 0) {
-        for (let c = min - 1; c <= Math.min(max - 1, 60); c++) {
-          colWidthsChars[c] = Math.round(width * 10) / 10;
+      const hiddenAttr = parseAttr(cm[0], "hidden");
+      const isHidden = hiddenAttr === "1" || hiddenAttr.toLowerCase() === "true";
+      if (min > 0 && max >= min) {
+        const endCol = Math.min(max - 1, 256);
+        for (let c = min - 1; c <= endCol; c++) {
+          if (width > 0) colWidthsChars[c] = Math.round(width * 10) / 10;
+          if (isHidden) hiddenCols.push(c);
         }
       }
     }
@@ -572,8 +630,11 @@ export async function extractWorkbookVisuals(
     while ((rm = rowRe.exec(sheetXml)) !== null) {
       const rNum = parseInt(parseAttr(rm[1], "r") || "0", 10);
       const ht = parseFloat(parseAttr(rm[1], "ht") || "0");
-      if (rNum > 0 && ht > 0) {
-        rowHeightsPt[rNum - 1] = Math.round(ht * 10) / 10;
+      const hiddenAttr = parseAttr(rm[1], "hidden");
+      const isHidden = hiddenAttr === "1" || hiddenAttr.toLowerCase() === "true";
+      if (rNum > 0) {
+        if (ht > 0) rowHeightsPt[rNum - 1] = Math.round(ht * 10) / 10;
+        if (isHidden) hiddenRows.push(rNum - 1);
       }
     }
 
@@ -597,6 +658,8 @@ export async function extractWorkbookVisuals(
       rowHeightsPt,
       cellStyleByAddr,
       images,
+      hiddenCols: hiddenCols.length > 0 ? hiddenCols : undefined,
+      hiddenRows: hiddenRows.length > 0 ? hiddenRows : undefined,
       defaultRowHeightPt: Number.isFinite(defRowH) && defRowH > 0 ? defRowH : undefined,
       defaultColWidthChars: Number.isFinite(defColW) && defColW > 0 ? defColW : undefined,
       printSetup,

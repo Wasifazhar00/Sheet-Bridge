@@ -140,23 +140,39 @@ export function buildExcelAwareTemplate(
       return col;
     }
 
-    // 2. Try semantic match against existing template fields + custom synonyms (using header AND traced form labels!)
+    // 2. Try semantic match strictly against built-in template fields (never merge two distinct Master Data columns together!)
     let bestField: FieldRule | null = null;
     let bestScore = 0;
-    const labelCandidates = [col.header, ...tracedLabels];
-    for (const candidateLabel of labelCandidates) {
-      for (const f of nextFields) {
-        const sem = explainFieldToLabel(
-          f.key,
-          f.label,
-          f.anchors,
-          candidateLabel,
-          customSynonyms,
-          "balanced"
-        );
-        if (sem.score > bestScore) {
-          bestScore = sem.score;
-          bestField = f;
+    const builtInFields = nextFields.filter((f) => !f.isExcelDynamic);
+    for (const f of builtInFields) {
+      const sem = explainFieldToLabel(
+        f.key,
+        f.label,
+        f.anchors,
+        col.header,
+        customSynonyms,
+        "balanced"
+      );
+      if (sem.score > bestScore) {
+        bestScore = sem.score;
+        bestField = f;
+      }
+    }
+    if (!bestField || bestScore < 84) {
+      for (const tracedLabel of tracedLabels) {
+        for (const f of builtInFields) {
+          const sem = explainFieldToLabel(
+            f.key,
+            f.label,
+            f.anchors,
+            tracedLabel,
+            customSynonyms,
+            "balanced"
+          );
+          if (sem.score >= 92 && sem.score > bestScore) {
+            bestScore = sem.score;
+            bestField = f;
+          }
         }
       }
     }

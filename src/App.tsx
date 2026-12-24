@@ -25,6 +25,7 @@ import type {
   CustomSynonymEntry,
   ExtractedFieldValue,
   ExtractionResult,
+  JointAccountMode,
   LearnedRule,
   MasterRow,
   ParsedPdfDocument,
@@ -39,6 +40,9 @@ import { appendActivity, loadActivityLog, saveActivityLog } from "./utils/activi
 import {
   loadPacketOverrides,
   savePacketOverrides,
+  type AccountCategory,
+  type AccountPacketType,
+  type PacketOptionalFlags,
   type PacketOverridesByType,
 } from "./utils/accountPacketRules";
 import {
@@ -88,9 +92,8 @@ import {
   saveLearnedRules,
   upsertLearnedRule,
 } from "./utils/learningEngine";
-import { createSampleFlatInvoicePdf, createSampleProfileFormPdf, parseFlatPdf } from "./utils/pdfEngine";
+import { parseFlatPdf } from "./utils/pdfEngine";
 import { analyzeExcelWorkbook, reanalyzeWorkbookWithOptions } from "./utils/workbookAnalyzer";
-import { createSampleBankingWorkbook } from "./utils/workbookDemo";
 import {
   deleteWorkbookBuffer,
   loadActiveWorkbookId,
@@ -101,6 +104,7 @@ import {
   saveWorkbookProfiles,
 } from "./utils/workbookStorage";
 import {
+  detectPrimaryFormulaSourceRow,
   downloadExcelBuffer,
   fillWorkbookSurgically,
   getOutputWorkbookFileName,
@@ -210,6 +214,14 @@ export default function App() {
   const [packetOverrides, setPacketOverrides] = useState<PacketOverridesByType>(() =>
     loadPacketOverrides()
   );
+  const [jointPacketMode, setJointPacketMode] = useState<JointAccountMode>("single");
+  const [packetType, setPacketType] = useState<AccountPacketType>("asaan");
+  const [accountCategory, setAccountCategory] = useState<AccountCategory>("auto");
+  const [packetFlags, setPacketFlags] = useState<PacketOptionalFlags>({
+    signDiffer: false,
+    naSignDeclaration: false,
+    providerIsBusiness: "auto",
+  });
 
   const [currentPdf, setCurrentPdf] = useState<ParsedPdfDocument | null>(null);
   const [currentExtraction, setCurrentExtraction] = useState<ExtractionResult | null>(null);
@@ -701,16 +713,6 @@ export default function App() {
       aiConfig,
     ]
   );
-
-  const handleLoadSampleForm = useCallback(() => {
-    const sampleFile = createSampleProfileFormPdf();
-    processPdfFiles([sampleFile]);
-  }, [processPdfFiles]);
-
-  const handleGenerateSamplePdf = useCallback(() => {
-    const sampleFile = createSampleFlatInvoicePdf();
-    processPdfFiles([sampleFile]);
-  }, [processPdfFiles]);
 
   const promoteAnchorIntoTemplate = useCallback(
     (templateId: string, fieldKey: string, anchor: string) => {
@@ -1396,11 +1398,6 @@ export default function App() {
     [activeTemplate, customSynonyms]
   );
 
-  const handleLoadSampleWorkbook = useCallback(async () => {
-    const sample = createSampleBankingWorkbook();
-    await handleUploadWorkbook(sample);
-  }, [handleUploadWorkbook]);
-
   const handleDeleteWorkbook = async (id: string) => {
     await deleteWorkbookBuffer(id);
     setWorkbookProfiles((prev) => {
@@ -1542,13 +1539,18 @@ export default function App() {
     try {
       const buffer = await loadWorkbookBuffer(effectiveWorkbook.id);
       if (!buffer) throw new Error("Stored workbook file is missing. Please re-upload your .xlsx file.");
+      const detectedRow =
+        opts.mode === "auto"
+          ? await detectPrimaryFormulaSourceRow(buffer, effectiveWorkbook)
+          : null;
       const res = await fillWorkbookSurgically(
         {
           profile: effectiveWorkbook,
           sourceBuffer: buffer,
           extractedValues: currentExtraction.rowValues,
           selectedFieldKeys,
-          mode: opts.mode,
+          mode: detectedRow ? "update" : opts.mode,
+          targetRowOverride: detectedRow ?? undefined,
           template: effectiveTemplate,
           customSynonyms,
           enableLabelValueCells: true,
@@ -1986,6 +1988,22 @@ export default function App() {
     setCurrentBatchItemId(null);
   };
 
+  const handleClearCurrentPdf = () => {
+    setCurrentPdf(null);
+    setCurrentExtraction(null);
+    setCurrentBatchItemId(null);
+    setAiAuditResult(null);
+  };
+
+  const handleClearAllApplicants = () => {
+    setCurrentPdf(null);
+    setCurrentExtraction(null);
+    setCurrentBatchItemId(null);
+    setAiAuditResult(null);
+    setBatchItems([]);
+    setRows((prev) => prev.filter((r) => r.templateId !== activeTemplate.id));
+  };
+
   const handleTransferApprovedToSheet = () => {
     const approved = batchItems.filter((b) => b.status === "approved");
     if (approved.length === 0) return;
@@ -2114,8 +2132,10 @@ export default function App() {
     let portableNote = "";
     if (api?.isElectron && typeof api.saveBackup === "function") {
       try {
+        const now = new Date();
+        const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
         const res = await api.saveBackup({
-          fileName: `SheetBridge_Backup_${new Date().toISOString().slice(0, 10)}.json`,
+          fileName: `SheetBridge_Backup_${stamp}.json`,
           jsonText: JSON.stringify(
             {
               app: "SheetBridge",
@@ -2436,8 +2456,6 @@ export default function App() {
               allRows={rows}
               learnedCount={activeLearnedCount}
               onFilesSelected={processPdfFiles}
-              onLoadSampleForm={handleLoadSampleForm}
-              onGenerateSamplePdf={handleGenerateSamplePdf}
               onUpdateFieldValue={handleUpdateFieldValue}
               onTeachField={handleTeachField}
               onCommitCurrentRow={handleCommitCurrentRow}
@@ -2491,6 +2509,14 @@ export default function App() {
               onDeleteBoxLayoutProfile={handleDeleteBoxLayoutProfile}
               batchPosition={batchPosition}
               onStepBatch={handleStepBatch}
+              jointPacketMode={jointPacketMode}
+              onChangeJointPacketMode={setJointPacketMode}
+              packetType={packetType}
+              onChangePacketType={setPacketType}
+              accountCategory={accountCategory}
+              onChangeAccountCategory={setAccountCategory}
+              packetFlags={packetFlags}
+              onChangePacketFlags={setPacketFlags}
             />
           )}
 
@@ -2527,7 +2553,6 @@ export default function App() {
               lastNotice={workbookNotice}
               onSelectProfile={(id) => setActiveWorkbookId(id)}
               onUploadWorkbook={handleUploadWorkbook}
-              onLoadSampleWorkbook={handleLoadSampleWorkbook}
               onDeleteProfile={handleDeleteWorkbook}
               onUpdateProfile={handleUpdateWorkbookProfile}
               onChangeMasterSheet={handleChangeMasterSheet}
@@ -2558,10 +2583,23 @@ export default function App() {
               customSynonyms={customSynonyms}
               onSelectProfile={(id) => setActiveWorkbookId(id)}
               onUploadWorkbook={handleUploadWorkbook}
-              onLoadSampleWorkbook={handleLoadSampleWorkbook}
+              onDeleteProfile={handleDeleteWorkbook}
+              onUpdateProfile={handleUpdateWorkbookProfile}
               onRecordExportActivity={(summary, target) =>
                 setActivityLog((prev) => appendActivity(prev, "forms-pdf-exported", summary, target))
               }
+              jointPacketMode={jointPacketMode}
+              onChangeJointPacketMode={setJointPacketMode}
+              packetType={packetType}
+              onChangePacketType={setPacketType}
+              accountCategory={accountCategory}
+              onChangeAccountCategory={setAccountCategory}
+              packetFlags={packetFlags}
+              onChangePacketFlags={setPacketFlags}
+              onDeleteBatchItem={handleRemoveBatchItem}
+              onDeleteMasterRow={handleDeleteRow}
+              onClearCurrentPdf={handleClearCurrentPdf}
+              onClearAllApplicants={handleClearAllApplicants}
             />
           )}
 

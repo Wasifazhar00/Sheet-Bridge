@@ -394,6 +394,10 @@ export interface WorkbookSheetPrintSetup {
   verticalCentered?: boolean;
   showGridlines?: boolean;
   printArea?: string;
+  /** All comma-separated Excel Print_Area segments when a sheet defines multiple areas */
+  printAreas?: string[];
+  /** 0-based Excel row indices AFTER which manual horizontal page breaks occur */
+  rowBreaks?: number[];
 }
 
 export interface WorkbookSheetVisuals {
@@ -401,6 +405,8 @@ export interface WorkbookSheetVisuals {
   rowHeightsPt: Record<number, number>;
   cellStyleByAddr: Record<string, WorkbookCellStyle>;
   images: WorkbookEmbeddedImage[];
+  hiddenCols?: number[];
+  hiddenRows?: number[];
   defaultRowHeightPt?: number;
   defaultColWidthChars?: number;
   printSetup?: WorkbookSheetPrintSetup;

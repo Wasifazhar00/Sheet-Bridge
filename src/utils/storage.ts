@@ -147,7 +147,9 @@ export async function exportPortableBackup(
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `SheetBridge_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+  const now = new Date();
+  const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  a.download = `SheetBridge_Backup_${stamp}.json`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

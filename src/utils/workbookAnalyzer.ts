@@ -141,7 +141,7 @@ function detectHeaderRow(ws: XLSX.WorkSheet): { headerRow: number; rowCount: num
     const seen = new Set<string>();
     let nonEmptyBelow = 0;
 
-    for (let c = range.s.c; c <= Math.min(range.e.c, 160); c++) {
+    for (let c = range.s.c; c <= Math.min(range.e.c, 512); c++) {
       const addr = XLSX.utils.encode_cell({ r, c });
       const cell = ws[addr];
       const txt = cell?.v !== undefined && cell?.v !== null ? String(cell.v).trim() : "";
@@ -276,7 +276,7 @@ function extractMasterColumns(
   const hIdx = headerRow - 1;
   const cols: WorkbookColumnInfo[] = [];
 
-  for (let c = range.s.c; c <= Math.min(range.e.c, 160); c++) {
+  for (let c = range.s.c; c <= Math.min(range.e.c, 512); c++) {
     const hAddr = XLSX.utils.encode_cell({ r: hIdx, c });
     const hCell = ws[hAddr];
     const header = hCell?.v !== undefined && hCell?.v !== null ? String(hCell.v).trim() : "";
@@ -326,8 +326,8 @@ function extractFormSlots(
   if (!ref) return [];
   const range = XLSX.utils.decode_range(ref);
   const merges = ws["!merges"] ?? [];
-  const maxR = Math.min(range.e.r, 220);
-  const maxC = Math.min(range.e.c, 60);
+  const maxR = Math.min(range.e.r, 600);
+  const maxC = Math.min(range.e.c, 256);
 
   const findMergeEndCol = (r: number, c: number): number => {
     for (const m of merges) {
@@ -390,7 +390,7 @@ function extractFormSlots(
     }
   }
 
-  return slots.slice(0, 120);
+  return slots;
 }
 
 function chooseDefaultMatchColumn(columns: WorkbookColumnInfo[]): string {
@@ -598,7 +598,8 @@ export async function analyzeExcelWorkbook(
     const fMap = formulasBySheet.get(sp.name);
     const processFormulaCell = (addr: string, formula: string) => {
       const refCols = extractMasterColRefsFromFormula(formula, bestMasterName);
-      if (refCols.length === 0) return;
+      // Only trace when the formula unambiguously references ONE Master Data column
+      if (refCols.length !== 1) return;
       try {
         const decoded = XLSX.utils.decode_cell(addr);
         const nearbyLabel = findNearbyFormLabel(ws, decoded.r, decoded.c);

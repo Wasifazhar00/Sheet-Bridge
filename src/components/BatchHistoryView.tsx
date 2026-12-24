@@ -231,7 +231,9 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
       duplicateReasons.get(item.id) || "",
       STATUS_LABELS[item.status],
     ]);
-    downloadCsvFile(`SheetBridge_Batch_Register_${new Date().toISOString().slice(0, 10)}.csv`, headers, csvRows);
+    const now = new Date();
+    const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    downloadCsvFile(`SheetBridge_Batch_Register_${stamp}.csv`, headers, csvRows);
   };
 
   const handleExportHistoryCsv = () => {
@@ -242,7 +244,9 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
       e.summary,
       e.target || "",
     ]);
-    downloadCsvFile(`SheetBridge_Activity_Log_${new Date().toISOString().slice(0, 10)}.csv`, headers, csvRows);
+    const now = new Date();
+    const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    downloadCsvFile(`SheetBridge_Activity_Log_${stamp}.csv`, headers, csvRows);
   };
 
   return (
