@@ -1343,14 +1343,30 @@ export function buildPrintableDocumentHtml(
       pageRules.push(
         `@page ${pageRuleName} { size: ${effectivePaper} ${effectiveOrientation}; margin: ${effectiveMargin}; }`
       );
-      const fitWidth = ps?.fitToPage
+      const paperDims = getPaperDimensionsPx(effectivePaper, effectiveOrientation);
+      const marginLeftIn = ps?.marginsIn?.left ?? (config.margins === "narrow" ? 0.3 : config.margins === "wide" ? 0.78 : 0.5);
+      const marginRightIn = ps?.marginsIn?.right ?? marginLeftIn;
+      const printableWidthPx = Math.max(240, paperDims.widthPx - Math.round((marginLeftIn + marginRightIn) * 96));
+
+      const totalWidthPx = Math.max(
+        1,
+        page.colWidths.reduce((acc, w) => acc + w, 0)
+      );
+      const overflowsPrintable = totalWidthPx > printableWidthPx;
+      const requestedFitWidth = ps?.fitToPage
         ? (ps.fitToWidth ?? 1) > 0
         : ps?.scale
         ? false
         : config.fitToWidth;
+      const fitWidth = requestedFitWidth || overflowsPrintable;
+      const widthScaleFactor =
+        overflowsPrintable && !requestedFitWidth ? Math.max(0.55, printableWidthPx / totalWidthPx) : 1;
+
       const fontScale =
         !ps?.fitToPage && ps?.scale && ps.scale !== 100
           ? `${Math.max(4.5, Math.min(18, Math.round(11 * (ps.scale / 100) * 10) / 10))}pt`
+          : widthScaleFactor < 0.99
+          ? `${Math.max(6.5, Math.round(10 * widthScaleFactor * 10) / 10)}px`
           : fitWidth
           ? "9.5px"
           : "10.5px";
@@ -1362,10 +1378,6 @@ export function buildPrintableDocumentHtml(
           </div>`
         : "";
 
-      const totalWidthPx = Math.max(
-        1,
-        page.colWidths.reduce((acc, w) => acc + w, 0)
-      );
       const colgroupHtml = `<colgroup>${page.colWidths
         .map((w) =>
           fitWidth
@@ -1463,9 +1475,8 @@ export function buildPrintableDocumentHtml(
       const tableWidthStyle = fitWidth ? "width:100%;" : `width:${totalWidthPx}px;`;
       const tableInlineStyle = `font-size:${fontScale};${tableWidthStyle}table-layout:fixed;${tableCenterStyle}`;
 
-      const paperDims = getPaperDimensionsPx(effectivePaper, effectiveOrientation);
       const sectionInline = previewMode
-        ? `width:${paperDims.widthCss};min-height:${paperDims.minHeightCss};padding:${effectiveMargin};background:#ffffff;margin:0 auto;box-shadow:0 1px 4px rgba(15,23,42,0.12);border:1px solid #cbd5e1;overflow:hidden;`
+        ? `width:${paperDims.widthCss};min-height:${paperDims.minHeightCss};padding:${effectiveMargin};background:#ffffff;margin:0 auto;box-shadow:0 1px 4px rgba(15,23,42,0.12);border:1px solid #cbd5e1;overflow:visible;`
         : `page:${pageRuleName};`;
 
       return `<section class="print-page" style="${sectionInline}">

@@ -7,6 +7,7 @@ import type {
   WorkbookProfile,
 } from "../types";
 import { classifyValueEntity, explainFieldToLabel, normalizeBasic } from "./semanticBrain";
+import { applyAntiSwapPenalty } from "./workbookAnalyzer";
 
 export function slugifyExcelHeader(header: string): string {
   const clean = normalizeBasic(header)
@@ -153,8 +154,9 @@ export function buildExcelAwareTemplate(
         customSynonyms,
         "balanced"
       );
-      if (sem.score > bestScore) {
-        bestScore = sem.score;
+      const safeScore = applyAntiSwapPenalty(col.header, f.key, sem.score);
+      if (safeScore > bestScore) {
+        bestScore = safeScore;
         bestField = f;
       }
     }
@@ -169,8 +171,9 @@ export function buildExcelAwareTemplate(
             customSynonyms,
             "balanced"
           );
-          if (sem.score >= 92 && sem.score > bestScore) {
-            bestScore = sem.score;
+          const safeScore = applyAntiSwapPenalty(col.header, f.key, sem.score);
+          if (safeScore >= 92 && safeScore > bestScore) {
+            bestScore = safeScore;
             bestField = f;
           }
         }
@@ -191,7 +194,7 @@ export function buildExcelAwareTemplate(
     // 3. No built-in template column matched -> auto-synthesize live Excel requirement!
     let dynKey = slugifyExcelHeader(col.header);
     if (usedDynamicKeys.has(dynKey)) {
-      dynKey = `${dynKey}_${col.letter.toLowerCase()}`;
+      dynKey = col.rowNumber ? `${dynKey}_r${col.rowNumber}` : `${dynKey}_${col.letter.toLowerCase()}`;
     }
     usedDynamicKeys.add(dynKey);
     dynamicFieldCount += 1;

@@ -326,6 +326,11 @@ export interface WorkbookColumnInfo {
   confidence: number;
   /** Human labels discovered on linked Form sheets via formulas pointing to this column */
   tracedFormLabels?: string[];
+  /** Present when master sheet is a vertical Label | Value sheet (e.g. Col D label, Col E value) */
+  labelCellAddress?: string;
+  valueCellAddress?: string;
+  rowNumber?: number;
+  valueColIndex?: number;
 }
 
 export interface FormSheetSlot {
@@ -416,6 +421,8 @@ export interface AnalyzedSheetInfo {
   name: string;
   xmlPath: string;
   role: SheetRole;
+  /** Distinguishes classic horizontal table master sheets from vertical Label | Value sheets */
+  layoutKind?: "horizontal-table" | "vertical-kv";
   rowCount: number;
   colCount: number;
   headerRow: number;

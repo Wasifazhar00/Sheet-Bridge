@@ -1384,16 +1384,6 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 <FileSpreadsheet className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
                 Open in Excel
               </button>
-              <button
-                type="button"
-                onClick={handleExportPdfViaExcel}
-                disabled={pagesToExport.length === 0 || isExporting}
-                title="Generate PDF using Microsoft Excel's native print engine for 100% original layout"
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] disabled:opacity-45 whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                {isExporting ? "Exporting..." : "Excel PDF (Native)"}
-              </button>
               {activeRecords.length >= 2 && typeof desktopApi.exportBatchPdfsNativeExcel === "function" && (
                 <button
                   type="button"

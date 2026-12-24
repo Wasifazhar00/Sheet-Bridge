@@ -363,6 +363,11 @@ ipcMain.handle("sheetbridge:save-output-xlsx", async (_event, payload) => {
       return { saved: false, canceled: true };
     }
     await fs.promises.writeFile(res.filePath, Buffer.from(payload?.data || []));
+    try {
+      shell.showItemInFolder(res.filePath);
+    } catch {
+      // Ignore folder reveal errors
+    }
     return { saved: true, filePath: res.filePath };
   } catch (err) {
     return { saved: false, error: err && err.message ? err.message : "Failed to save Excel file" };
@@ -434,6 +439,11 @@ ipcMain.handle("sheetbridge:export-pdf", async (_event, payload) => {
       landscape: payload?.landscape,
       paperSize: payload?.paperSize,
     });
+    try {
+      shell.showItemInFolder(saveRes.filePath);
+    } catch {
+      // Ignore folder reveal errors
+    }
     return { saved: true, filePath: saveRes.filePath };
   } catch (err) {
     return { saved: false, error: err && err.message ? err.message : "Failed to export PDF" };
@@ -587,6 +597,11 @@ ipcMain.handle("sheetbridge:export-pdf-native-excel", async (_event, payload) =>
       };
     }
 
+    try {
+      shell.showItemInFolder(saveRes.filePath);
+    } catch {
+      // Ignore folder reveal errors
+    }
     return { saved: true, filePath: saveRes.filePath, engine: "excel" };
   } catch (err) {
     return { saved: false, error: err && err.message ? err.message : "Native Excel export failed" };
@@ -655,6 +670,9 @@ ipcMain.handle("sheetbridge:export-batch-pdfs-native-excel", async (_event, payl
 
     const match = res.stdout.match(/OK:(\d+)/);
     const exportedCount = match ? Number(match[1]) : jobs.length;
+    if (exportedCount > 0) {
+      await shell.openPath(outDir).catch(() => {});
+    }
     return {
       saved: exportedCount > 0,
       count: exportedCount,

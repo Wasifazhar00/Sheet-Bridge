@@ -217,6 +217,9 @@ const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["residence", "residency", "resident", "residential"], ["country", "nationality", "citizenship"]],
   [["cnic", "nic", "snic", "nicop", "identity", "shanakhti"], ["gender", "sex", "jins", "marital", "religion"]],
   [["signature", "sign", "thumb", "stamp", "witness"], ["account", "title", "name", "type", "branch", "iban", "cnic"]],
+  [["business", "company", "firm", "shop", "employer", "organization", "org"], ["title", "father", "mother", "kin", "nominee"]],
+  [["operating", "instruction", "instructions", "mandate", "marital"], ["designation", "desig", "rank", "post", "job"]],
+  [["provider", "beneficial"], ["father", "mother", "kin", "nominee", "branch", "employer"]],
 ];
 
 let loadedPack: SemanticPackJson | null = null;

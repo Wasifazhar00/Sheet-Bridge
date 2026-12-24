@@ -98,8 +98,121 @@ function scoreLabelMatch(
 }
 
 /**
+ * Strict anti-swap adjustments shared between Master Sheet detection and surgical filling.
+ * Prevents sibling/composite labels (like "Name of Customer's business", "Address line 1",
+ * "cnic of Funds Provider", "Operating Instructions") from ever mapping to the wrong field.
+ */
+export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseScore: number): number {
+  const low = rawLabel.replace(/[:：=?\s]+$/g, "").trim().toLowerCase();
+  const fk = fieldKey.toLowerCase();
+  let score = baseScore;
+
+  // Business / company / shop / employer / firm vs individual customer name, father/mother, or account title
+  const isBusinessEntity =
+    /\b(business|company|firm|shop|store|enterprise|employer|organization|org|institution|entity)\b/.test(low);
+  if (isBusinessEntity && (fk === "name_as_per_cnic" || fk === "title_of_account" || fk.includes("father") || fk.includes("husband") || fk.includes("mother"))) {
+    score -= 85;
+  }
+  // Bare "Name" / "Customer Name" / "Applicant Name" / "Full Name" MUST NOT map to Father/Husband/Mother/Kin/Employer/Type fields!
+  const isPrimaryNameLabel =
+    /^name$|\b(customer\s*name|applicant\s*name|holder\s*name|name\s*as\s*per\s*cnic|full\s*name)\b/.test(low) &&
+    !/(father|husband|mother|kin|nominee|business|company|firm|shop|employer|branch|bank|provider|officer|manager|title)/.test(low);
+  if (
+    isPrimaryNameLabel &&
+    (fk.includes("father") ||
+      fk.includes("husband") ||
+      fk.includes("mother") ||
+      fk.includes("kin") ||
+      fk.includes("employer") ||
+      fk.includes("business") ||
+      fk === "account_type" ||
+      fk === "customer_type" ||
+      fk === "branch" ||
+      fk === "opening_officer" ||
+      fk === "department" ||
+      fk === "designation")
+  ) {
+    score -= 95;
+  }
+  if (isPrimaryNameLabel && (fk === "name_as_per_cnic" || fk === "full_name")) {
+    score += 24;
+  }
+  if (isPrimaryNameLabel && fk === "title_of_account") {
+    score -= 10; // Softly prefer name_as_per_cnic / full_name if template has one; otherwise cleanly maps to title_of_account!
+  }
+  // Exact "Title" / "Account Title" maps cleanly to title_of_account
+  if (/(account\s*title|title\s*of|^title$)/.test(low) && fk === "title_of_account") {
+    score += 18;
+  }
+  // Physical / business / residential / line address MUST NOT map to email_address!
+  if (/\b(address\s*line|business\s*address|office\s*address|residential\s*address|present\s*address|permanent\s*address|postal\s*address|mailing\s*address|street\s*address)\b/.test(low) && fk.includes("email")) {
+    score -= 95;
+  }
+  // "Address line 2" should not collide with primary present_address (keep line 1 for present_address)
+  if (/\baddress\s*line\s*2\b/.test(low) && fk === "present_address") {
+    score -= 60;
+  }
+  // Funds provider / third party / beneficial owner vs primary applicant
+  const isFundsProvider =
+    /\b(funds?\s*provider|provider|beneficial\s*owner|third\s*party|mandate\s*holder|authorized\s*person|guarantor|introducer)\b/.test(low);
+  const fkIsProvider = /(provider|beneficial|funds_provider|guardian)/.test(fk);
+  if (isFundsProvider && !fkIsProvider) {
+    score -= 85;
+  }
+  if (!isFundsProvider && fkIsProvider) {
+    score -= 75;
+  }
+  // "source of fund" vs "nature of business" / "occupation"
+  if (/\bsource\s+of\s+funds?\b/.test(low) && fk === "occupation") {
+    score -= 10; // Softly prefer source_of_income / source_of_funds if present
+  }
+  if (/\bnature\s+of\s+(customer'?s?\s+)?business\b/.test(low) && (fk === "name_as_per_cnic" || fk === "title_of_account")) {
+    score -= 85;
+  }
+  // Address line 1 / Address line 2 / Business address / Mailing address vs City / Tehsil / District
+  const isFullAddressLabel =
+    /\b(address\s*line|business\s*address|residential\s*address|present\s*address|permanent\s*address|postal\s*address|mailing\s*address|office\s*address|adress\b|address\b)/.test(low);
+  if (isFullAddressLabel && (fk.includes("city") || fk.includes("tehsil") || fk.includes("district") || fk.includes("province"))) {
+    score -= 85;
+  }
+  if (/\bbusiness\s*address|office\s*address|employer\s*address\b/.test(low) && (fk === "present_address" || fk === "permanent_address")) {
+    score -= 45;
+  }
+  // Relation / capacity / "funds from" vs applicant name/status
+  if (/\b(in\s+capacity\s+of|funds\s+from|relation|relationship)\b/.test(low) && !/(relation|capacity|funds|source)/.test(fk)) {
+    score -= 75;
+  }
+  // Father/Husband vs Mother
+  if (/(father|husband|guardian|walid|shohar)/.test(low) && fk.includes("mother")) score -= 65;
+  if (/mother/.test(low) && /(father|husband)/.test(fk)) score -= 65;
+  // Present/Current/Mailing vs Permanent
+  if (/(present|current|mail)/.test(low) && fk.includes("permanent")) score -= 55;
+  if (/permanent/.test(low) && /(present|current|mailing)/.test(fk)) score -= 55;
+  // Issue vs Expiry
+  if (/issue/.test(low) && fk.includes("expiry")) score -= 65;
+  if (/expir/.test(low) && fk.includes("issue")) score -= 65;
+  // Bare "Date" / "Print Date" / "Dated" should NOT map to CNIC Issue Date or Expiry Date
+  if (/^(date|dated|print\s*date|form\s*date)$/i.test(low) && (fk.includes("issue") || fk.includes("expiry") || fk === "date_of_birth")) {
+    score -= 70;
+  }
+  // Next of Kin / Nominee vs primary applicant
+  const isKin = /(kin|nominee|emergency|waris|nok)/.test(low);
+  const fkIsKin = /(kin|nominee|nok)/.test(fk);
+  if (isKin && !fkIsKin) score -= 75;
+  if (!isKin && fkIsKin) score -= 75;
+  // Designation vs Operating Instructions / Account Type / Marital Status
+  if (/(operating\s+instructions|mode\s+of\s+operation|mandate|account\s+type|marital\s+status)/.test(low) && fk === "designation") {
+    score -= 90;
+  }
+  // Account Title vs Customer Name
+  if (/(account\s*title|title\s*of|^title$)/.test(low) && fk === "name_as_per_cnic") score -= 60;
+
+  return score;
+}
+
+/**
  * Unified Offline Semantic AI matcher: picks the best PDF field key for a given
- * Excel header or Form Sheet label using acronyms, custom synonyms, and vectors.
+ * Excel header or Form Sheet label using acronyms, custom synonyms, vectors, and anti-swap guards.
  */
 export function suggestFieldKeyForLabel(
   label: string,
@@ -110,7 +223,8 @@ export function suggestFieldKeyForLabel(
   let bestScore = 0;
 
   for (const field of template.fields) {
-    const score = scoreLabelMatch(label, field.key, field.label, field.anchors, customSynonyms);
+    const rawScore = scoreLabelMatch(label, field.key, field.label, field.anchors, customSynonyms);
+    const score = applyAntiSwapPenalty(label, field.key, rawScore);
     if (score > bestScore) {
       bestScore = score;
       bestKey = field.key;
@@ -170,6 +284,164 @@ function detectHeaderRow(ws: XLSX.WorkSheet): { headerRow: number; rowCount: num
   }
 
   return { headerRow: bestRow + 1, rowCount, colCount };
+}
+
+function isSectionDividerText(text: string): boolean {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean || clean.length < 6) return false;
+  // E.g. "ADDITIONAL AOF / KYC DETAILS", "CUSTOMER INFORMATION", "SECTION A - PERSONAL DETAILS"
+  if (/^[A-Z0-9\s/&\-()]+$/.test(clean) && /\b(DETAILS|INFORMATION|SECTION|PART|HEADER|KYC|AOF|PROVIDER|APPLICANT|BANK\s+USE)\b/.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Detects whether a worksheet uses a vertical "Label | Value" key-value layout
+ * (e.g., Col D = field labels like "Title", "Account Number", "Name", "Father Name", "CNIC";
+ *  Col E = corresponding values or blank slots), instead of a horizontal multi-record table.
+ */
+function detectVerticalKeyValueSheet(
+  ws: XLSX.WorkSheet,
+  template: SheetTemplate,
+  customSynonyms: CustomSynonymEntry[] = []
+): { isVertical: boolean; columns: WorkbookColumnInfo[]; labelColCount: number } {
+  const ref = ws["!ref"];
+  if (!ref) return { isVertical: false, columns: [], labelColCount: 0 };
+  const range = XLSX.utils.decode_range(ref);
+  const maxR = Math.min(range.e.r, 500);
+  const maxC = Math.min(range.e.c, 40);
+
+  // First check if the sheet clearly looks like a WIDE horizontal multi-row table
+  // (>= 5 short unique headers on a top row AND >= 2 data rows filled underneath across >= 4 cols)
+  const { headerRow } = detectHeaderRow(ws);
+  const hIdx = headerRow - 1;
+  let horizHeaders = 0;
+  let multiRowFilledCols = 0;
+  for (let c = range.s.c; c <= Math.min(range.e.c, 80); c++) {
+    const hCell = ws[XLSX.utils.encode_cell({ r: hIdx, c })];
+    const ht = hCell?.v !== undefined && hCell?.v !== null ? String(hCell.v).trim() : "";
+    if (!ht || ht.length > 42 || /^\d+$/.test(ht)) continue;
+    horizHeaders += 1;
+    let belowCount = 0;
+    for (let r = hIdx + 1; r <= Math.min(range.e.r, hIdx + 4); r++) {
+      const bc = ws[XLSX.utils.encode_cell({ r, c })];
+      if (bc && bc.v !== undefined && String(bc.v).trim() !== "") belowCount += 1;
+    }
+    if (belowCount >= 2) multiRowFilledCols += 1;
+  }
+  if (horizHeaders >= 5 && multiRowFilledCols >= 4) {
+    return { isVertical: false, columns: [], labelColCount: 0 };
+  }
+
+  // Score every column as a potential vertical label column
+  const merges = ws["!merges"] ?? [];
+  const mergeEndCol = (r: number, c: number): number => {
+    for (const mg of merges) {
+      if (r >= mg.s.r && r <= mg.e.r && c >= mg.s.c && c <= mg.e.c) return mg.e.c;
+    }
+    return c;
+  };
+  const isMergedWide = (r: number, c: number): boolean => mergeEndCol(r, c) - c >= 1;
+
+  interface CandidateColStats {
+    col: number;
+    labelRows: number;
+    mappedRows: number;
+    items: WorkbookColumnInfo[];
+  }
+  const colStats = new Map<number, CandidateColStats>();
+
+  for (let c = range.s.c; c <= maxC; c++) {
+    let labelRows = 0;
+    let mappedRows = 0;
+    const items: WorkbookColumnInfo[] = [];
+
+    for (let r = range.s.r; r <= maxR; r++) {
+      const cell = ws[XLSX.utils.encode_cell({ r, c })];
+      if (!cell || cell.f) continue;
+      const rawText = String(cell.v ?? "").replace(/\s+/g, " ").trim();
+      if (!rawText || rawText.length < 2 || rawText.length > 64) continue;
+      if (/^[\d.,/\-:+\s]+$/.test(rawText)) continue;
+      if (isSectionDividerText(rawText)) continue;
+      // Skip full-width merged title banner rows
+      if (isMergedWide(r, c) && mergeEndCol(r, c) - c >= 2) continue;
+
+      const valueCol = mergeEndCol(r, c) + 1;
+      if (valueCol > maxC + 2) continue;
+      const valCell = ws[XLSX.utils.encode_cell({ r, c: valueCol })];
+      const valText =
+        valCell && !valCell.f && valCell.v !== undefined && valCell.v !== null
+          ? String(valCell.w ?? valCell.v).trim()
+          : "";
+      const isFormulaVal = Boolean(valCell?.f);
+
+      // Value cell should NOT look like a trailing-colon label of its own
+      if (valText && /[:：]\s*$/.test(valText)) continue;
+
+      const suggestion = suggestFieldKeyForLabel(rawText, template, customSynonyms);
+      const looksLikeLabel =
+        suggestion.confidence >= 64 ||
+        /[:：]\s*$/.test(rawText) ||
+        /\b(name|cnic|nic|account|title|address|adress|father|mother|husband|business|source|fund|funds|provider|relation|capacity|branch|mobile|phone|email|dob|birth|gender|city|district|tehsil|iban|cif|occupation|salary|income|designation|employer|nominee|kin|religion|marital|nationality|passport|ntn)\b/i.test(
+          rawText
+        );
+
+      if (!looksLikeLabel) continue;
+      labelRows += 1;
+      if (suggestion.fieldKey) mappedRows += 1;
+
+      items.push({
+        index: c,
+        letter: columnIndexToLetter(valueCol),
+        header: rawText.replace(/[:：]\s*$/, "").trim(),
+        sampleValues: valText ? [valText] : [],
+        mappedFieldKey: suggestion.fieldKey,
+        isFormulaColumn: isFormulaVal,
+        confidence: suggestion.confidence,
+        labelCellAddress: XLSX.utils.encode_cell({ r, c }),
+        valueCellAddress: XLSX.utils.encode_cell({ r, c: valueCol }),
+        rowNumber: r + 1,
+        valueColIndex: valueCol,
+      });
+    }
+
+    if (labelRows >= 4 && mappedRows >= 2) {
+      colStats.set(c, { col: c, labelRows, mappedRows, items });
+    }
+  }
+
+  if (colStats.size === 0) {
+    return { isVertical: false, columns: [], labelColCount: 0 };
+  }
+
+  // Pick dominant label column(s) — e.g. Col D, or a 2-column vertical KV layout (Col A + Col D)
+  // Exclude any column that is immediately to the right of a stronger label column (that's the value column!)
+  const sorted = Array.from(colStats.values()).sort((a, b) => b.labelRows - a.labelRows || b.mappedRows - a.mappedRows);
+  const chosenCols: CandidateColStats[] = [];
+  const reservedValueCols = new Set<number>();
+  for (const cand of sorted) {
+    if (reservedValueCols.has(cand.col)) continue;
+    // Also skip if cand.col is 1 column right of an already-chosen label col
+    if (chosenCols.some((ch) => cand.col === ch.col + 1)) continue;
+    chosenCols.push(cand);
+    reservedValueCols.add(cand.col + 1);
+    if (chosenCols.length >= 2) break;
+  }
+
+  const columns = chosenCols.flatMap((ch) => ch.items);
+  // Sort by row order then column order for clean display
+  columns.sort((a, b) => (a.rowNumber ?? 0) - (b.rowNumber ?? 0) || a.index - b.index);
+
+  const totalLabelRows = columns.length;
+  const totalMapped = columns.filter((c) => Boolean(c.mappedFieldKey)).length;
+  const isVertical = totalLabelRows >= 5 && totalMapped >= 3;
+
+  return {
+    isVertical,
+    columns: isVertical ? columns : [],
+    labelColCount: chosenCols.length,
+  };
 }
 
 function escapeRegExp(str: string): string {
@@ -498,13 +770,17 @@ export async function analyzeExcelWorkbook(
       const ws = wb.Sheets[sp.name];
       if (!ws) continue;
       const { headerRow, rowCount } = detectHeaderRow(ws);
-      const cols = extractMasterColumns(ws, headerRow, template, customSynonyms);
+      const verticalCheck = detectVerticalKeyValueSheet(ws, template, customSynonyms);
+      const cols = verticalCheck.isVertical
+        ? verticalCheck.columns
+        : extractMasterColumns(ws, headerRow, template, customSynonyms);
       const mappedCount = cols.filter((c) => Boolean(c.mappedFieldKey)).length;
       const incoming = incomingLinkCounts.get(sp.name) ?? 0;
       const hasMerges = (ws["!merges"]?.length ?? 0) > 0;
       const lower = sp.name.toLowerCase();
 
       let score = mappedCount * 5 + Math.min(cols.length, 30) * 1.5 + incoming * 4;
+      if (verticalCheck.isVertical) score += 16;
       if (/master|data|database|register|records|list|customers|accounts/i.test(lower)) score += 18;
       if (/form|print|aof|kyc|ssc|specimen|cheque|slip|card|letter|application|certificate/i.test(lower)) score -= 20;
       if (hasMerges && (ws["!merges"]?.length ?? 0) >= 6) score -= 10;
@@ -570,13 +846,24 @@ export async function analyzeExcelWorkbook(
       role = "form";
     }
 
-    const columns = role === "master" ? extractMasterColumns(ws, headerRow, template, customSynonyms) : [];
+    const verticalInfo =
+      role === "master"
+        ? detectVerticalKeyValueSheet(ws, template, customSynonyms)
+        : { isVertical: false, columns: [], labelColCount: 0 };
+    const layoutKind = role === "master" ? (verticalInfo.isVertical ? "vertical-kv" : "horizontal-table") : undefined;
+    const columns =
+      role === "master"
+        ? verticalInfo.isVertical
+          ? verticalInfo.columns
+          : extractMasterColumns(ws, headerRow, template, customSynonyms)
+        : [];
     const formSlots = role === "form" ? extractFormSlots(ws, template, bestMasterName, customSynonyms) : [];
 
     sheets.push({
       name: sp.name,
       xmlPath: sp.xmlPath,
       role,
+      layoutKind,
       rowCount,
       colCount,
       headerRow,

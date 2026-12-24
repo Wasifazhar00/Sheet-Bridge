@@ -717,9 +717,20 @@ export function runValueContextRescue(
       .filter(Boolean)
   );
 
+  const NEVER_RESCUE_KEYS = new Set([
+    "next_of_kin_name",
+    "next_of_kin_cnic",
+    "next_of_kin_relation",
+    "next_of_kin_contact",
+    "employer_name",
+    "designation",
+  ]);
+
   for (const field of currentFields) {
     // Only rescue truly missing fields that were NOT grounded as blank cells on the PDF
     if (field.value.trim() || field.sourceLabel) continue;
+    // Strict blank preservation: never guess Next of Kin, Employer Name, or Designation when absent
+    if (NEVER_RESCUE_KEYS.has(field.key)) continue;
     const rule = template.fields.find((r) => r.key === field.key);
     if (!rule) continue;
 
@@ -738,6 +749,15 @@ export function runValueContextRescue(
 
     for (const pair of doc.pairs) {
       if (!pair.value.trim()) continue;
+      // Never pull repeated applicant fields from Specimen Signature Card page
+      if (/SIGNATURE\s+CARD/i.test(pair.section || "")) continue;
+      // Never rescue CNIC Issue / Expiry dates from a generic bare "Date" label
+      if (
+        (rule.key === "cnic_issue_date" || rule.key === "cnic_expiry_date") &&
+        !/issue|issued|expir|valid|اجراء|تنسیخ|میعاد/i.test(pair.label)
+      ) {
+        continue;
+      }
       if (usedValues.has(normalizeText(pair.value))) continue;
       if (usedLabels.has(normalizeText(pair.label))) continue;
       if (contradictsFieldType(pair.value, rule.key, rule.type)) continue;

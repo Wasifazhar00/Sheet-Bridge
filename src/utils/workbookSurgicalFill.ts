@@ -8,6 +8,7 @@ import type {
 } from "../types";
 import { columnIndexToLetter } from "./excelEngine";
 import { explainFieldToLabel } from "./semanticBrain";
+import { applyAntiSwapPenalty } from "./workbookAnalyzer";
 
 function escapeXml(value: string): string {
   return value
@@ -365,7 +366,6 @@ function matchLabelToFieldSafe(
 ): { fieldKey: string; confidence: number; reason: string } | null {
   const cleanLabel = rawLabel.replace(/[:：=?\s]+$/g, "").trim();
   if (!cleanLabel || cleanLabel.length < 2) return null;
-  const low = cleanLabel.toLowerCase();
 
   let best: { fieldKey: string; confidence: number; reason: string } | null = null;
 
@@ -378,20 +378,7 @@ function matchLabelToFieldSafe(
       customSynonyms,
       "balanced"
     );
-    let score = res.score;
-
-    // Hard anti-swap penalties so wrong personal info is never written into a sibling slot
-    const fk = field.key.toLowerCase();
-    if (/(father|husband)/.test(low) && fk.includes("mother")) score -= 60;
-    if (/mother/.test(low) && /(father|husband)/.test(fk)) score -= 60;
-    if (/present|current|mail/.test(low) && fk.includes("permanent")) score -= 50;
-    if (/permanent/.test(low) && /(present|current|mailing)/.test(fk)) score -= 50;
-    if (/issue/.test(low) && fk.includes("expiry")) score -= 60;
-    if (/expir/.test(low) && fk.includes("issue")) score -= 60;
-    if (/(kin|nominee|emergency)/.test(low) && !/(kin|nominee)/.test(fk)) score -= 55;
-    if (!/(kin|nominee|emergency)/.test(low) && /(kin|nominee)/.test(fk)) score -= 55;
-    if (/(account\s*title|title\s*of)/.test(low) && fk === "name_as_per_cnic") score -= 45;
-    if (/^name$|\bcustomer\s*name\b|\bname\s*as\s*per/.test(low) && fk === "title_of_account") score -= 35;
+    let score = applyAntiSwapPenalty(cleanLabel, field.key, res.score);
 
     if (score > (best?.confidence ?? 0)) {
       best = { fieldKey: field.key, confidence: score, reason: res.reason };
@@ -587,121 +574,223 @@ export async function fillWorkbookSurgically(
     return true;
   });
 
-  // 1) Standard horizontal table filling (when mapped table columns exist)
+  const isVerticalKv = masterSheet.layoutKind === "vertical-kv";
+  const verticalProtectedRefs = new Set<string>();
+  const reservedValueCellsByRow = new Map<number, Set<number>>();
+  const reserveValueCell = (row: number, col: number) => {
+    let set = reservedValueCellsByRow.get(row);
+    if (!set) {
+      set = new Set<number>();
+      reservedValueCellsByRow.set(row, set);
+    }
+    set.add(col);
+  };
+
+  function resolveIncomingValueForHeader(
+    header: string,
+    fieldKey: string,
+    extractedValues: Record<string, string>
+  ): string {
+    const norm = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+    // Final hard anti-swap safety gate before writing ANY value to Excel
+    if (applyAntiSwapPenalty(header, fieldKey, 100) < 60) {
+      return "";
+    }
+    const isAccountTitle = /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title)\b|^title$/.test(norm);
+    if (isAccountTitle && extractedValues.title_of_account?.trim()) {
+      return extractedValues.title_of_account.trim();
+    }
+    const isIndividualName =
+      (/\b(customer\s+name|applicant\s+name|account\s+holder\s+name|holder\s+name|name\s+as\s+per\s+cnic|full\s+name)\b/.test(norm) ||
+        /^name\s*[:\-]?$/i.test(norm)) &&
+      !/(father|husband|mother|kin|nominee|branch|bank|employer|company|business|firm|shop|provider|title|officer|manager)/.test(norm);
+    if (isIndividualName && extractedValues.name_as_per_cnic?.trim()) {
+      return extractedValues.name_as_per_cnic.trim();
+    }
+    const val = (extractedValues[fieldKey] ?? "").trim();
+    // Never write Operating Instructions / Marital Status words into a Designation cell
+    if (
+      fieldKey === "designation" &&
+      /^(single|joint|either\s*or\s*survivor|eos|married|divorced|widowed|current\s*account|saving\s*account|yes|no|male|female|muslim)$/i.test(val)
+    ) {
+      return "";
+    }
+    return val;
+  }
+
+  // 1) Master Sheet filling: Vertical Key-Value mode OR classic Horizontal Table mode
   let resolvedMode: "append" | "update" = "append";
   let targetRow = 0;
-
-  if (targetRowOverride && targetRowOverride > profile.headerRow) {
-    targetRow = targetRowOverride;
-    resolvedMode = "update";
-  } else if (mode === "auto" || mode === "update") {
-    const keyCol = masterSheet.columns.find((c) => c.header === profile.matchKeyColumn);
-    if (keyCol && keyCol.mappedFieldKey) {
-      const needle = extractedValues[keyCol.mappedFieldKey] ?? "";
-      const matchedRow = findMatchingRowByColumnValue(
-        masterXml,
-        profile.headerRow,
-        keyCol.index,
-        needle,
-        sharedStrings
-      );
-      if (matchedRow) {
-        targetRow = matchedRow;
-        resolvedMode = "update";
-      }
-    }
-  }
-
-  if (targetRow === 0) {
-    const allMappedColIndices = new Set(masterSheet.columns.map((c) => c.index));
-    const lastData = findLastDataRow(masterXml, profile.headerRow, allMappedColIndices);
-    targetRow = lastData + 1;
-    resolvedMode = "append";
-  }
-
-  const styleSourceRow = Math.max(profile.headerRow + 1, targetRow - 1);
   let updatedCells = 0;
   let inlineLabelCellsUpdated = 0;
   let pairSlotsUpdated = 0;
   let maxColWritten = 0;
-  let maxRowWritten = targetRow;
+  let maxRowWritten = 1;
 
-  const totalCols = Math.max(1, mappedCols.length);
-function resolveIncomingValueForHeader(
-  header: string,
-  fieldKey: string,
-  extractedValues: Record<string, string>
-): string {
-  const norm = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
-  const isAccountTitle = /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title)\b/.test(norm);
-  if (isAccountTitle && extractedValues.title_of_account?.trim()) {
-    return extractedValues.title_of_account.trim();
-  }
-  const isIndividualName =
-    (/\b(customer\s+name|applicant\s+name|account\s+holder\s+name|holder\s+name|name\s+as\s+per\s+cnic|full\s+name)\b/.test(norm) ||
-      /^name\s*[:\-]?$/i.test(norm)) &&
-    !/(father|husband|mother|kin|nominee|branch|bank|employer|company|title|officer|manager)/.test(norm);
-  if (isIndividualName && extractedValues.name_as_per_cnic?.trim()) {
-    return extractedValues.name_as_per_cnic.trim();
-  }
-  return (extractedValues[fieldKey] ?? "").trim();
-}
+  if (isVerticalKv) {
+    resolvedMode = "update";
+    targetRow = 1;
+    const totalPairs = Math.max(1, masterSheet.columns.length);
 
-  for (let i = 0; i < mappedCols.length; i++) {
-    const col = mappedCols[i];
-    const incomingVal = resolveIncomingValueForHeader(
-      col.header,
-      col.mappedFieldKey,
-      extractedValues
-    );
-    onProgress?.({
-      percent: 25 + Math.round(((i + 1) / totalCols) * 30),
-      detail: `Writing "${col.header}" (${i + 1}/${totalCols})`,
-      current: i + 1,
-      total: totalCols,
-    });
-    if (incomingVal === "") continue;
+    for (let i = 0; i < masterSheet.columns.length; i++) {
+      const col = masterSheet.columns[i];
+      // Protect EVERY label cell and reserve its adjacent value cell so Step 2b never treats a value as a label!
+      if (col.labelCellAddress) {
+        verticalProtectedRefs.add(col.labelCellAddress.toUpperCase());
+        writtenCellRefs.add(col.labelCellAddress.toUpperCase());
+      }
+      if (col.valueCellAddress) {
+        verticalProtectedRefs.add(col.valueCellAddress.toUpperCase());
+        if (col.rowNumber && typeof col.valueColIndex === "number") {
+          reserveValueCell(col.rowNumber, col.valueColIndex);
+        }
+      }
 
-    const cellRef = `${col.letter}${targetRow}`;
-    const prev = readRowCellText(masterXml, cellRef, sharedStrings);
-    if (prev.isFormula) {
-      skippedCells.push({
-        sheetName: masterSheet.name,
-        cellRef,
-        layoutKind: "table-column",
-        matchedLabel: col.header,
-        fieldKey: col.mappedFieldKey,
-        previousValue: prev.value,
-        newValue: incomingVal,
-        matchConfidence: col.confidence || 100,
-        matchReason: "Column mapping",
-        skippedReason: "Protected formula cell",
+      if (!col.mappedFieldKey || col.isFormulaColumn || !col.valueCellAddress) continue;
+      if (selectedFieldKeys && !selectedFieldKeys.has(col.mappedFieldKey)) continue;
+
+      const incomingVal = resolveIncomingValueForHeader(
+        col.header,
+        col.mappedFieldKey,
+        extractedValues
+      );
+      onProgress?.({
+        percent: 25 + Math.round(((i + 1) / totalPairs) * 35),
+        detail: `Writing "${col.header}" → ${col.valueCellAddress} (${i + 1}/${totalPairs})`,
+        current: i + 1,
+        total: totalPairs,
       });
-      continue;
+      if (incomingVal === "") continue;
+
+      const cellRef = col.valueCellAddress.toUpperCase();
+      const prev = readRowCellText(masterXml, cellRef, sharedStrings);
+      if (prev.isFormula) {
+        skippedCells.push({
+          sheetName: masterSheet.name,
+          cellRef,
+          layoutKind: "row-label-value-pair",
+          matchedLabel: col.header,
+          fieldKey: col.mappedFieldKey,
+          previousValue: prev.value,
+          newValue: incomingVal,
+          matchConfidence: col.confidence || 100,
+          matchReason: `Vertical KV label "${col.header}"`,
+          skippedReason: "Protected formula cell",
+        });
+        continue;
+      }
+
+      const res = setCellInSheetXml(masterXml, cellRef, incomingVal, null, true);
+      if (res.written) {
+        masterXml = res.xml;
+        updatedCells += 1;
+        pairSlotsUpdated += 1;
+        writtenCellRefs.add(cellRef);
+        const parsedRef = parseCellRef(cellRef);
+        if (parsedRef.col > maxColWritten) maxColWritten = parsedRef.col;
+        if (parsedRef.row > maxRowWritten) maxRowWritten = parsedRef.row;
+        writtenChanges.push({
+          sheetName: masterSheet.name,
+          cellRef,
+          layoutKind: "row-label-value-pair",
+          matchedLabel: col.header,
+          fieldKey: col.mappedFieldKey,
+          previousValue: prev.value,
+          newValue: incomingVal,
+          matchConfidence: col.confidence || 90,
+          matchReason: `Vertical Data sheet "${col.header}" → ${cellRef}`,
+        });
+      }
+    }
+  } else {
+    if (targetRowOverride && targetRowOverride > profile.headerRow) {
+      targetRow = targetRowOverride;
+      resolvedMode = "update";
+    } else if (mode === "auto" || mode === "update") {
+      const keyCol = masterSheet.columns.find((c) => c.header === profile.matchKeyColumn);
+      if (keyCol && keyCol.mappedFieldKey) {
+        const needle = extractedValues[keyCol.mappedFieldKey] ?? "";
+        const matchedRow = findMatchingRowByColumnValue(
+          masterXml,
+          profile.headerRow,
+          keyCol.index,
+          needle,
+          sharedStrings
+        );
+        if (matchedRow) {
+          targetRow = matchedRow;
+          resolvedMode = "update";
+        }
+      }
     }
 
-    const inheritedStyle =
-      resolvedMode === "append"
-        ? getStyleFromRow(masterXml, styleSourceRow, col.index)
-        : null;
+    if (targetRow === 0) {
+      const allMappedColIndices = new Set(masterSheet.columns.map((c) => c.index));
+      const lastData = findLastDataRow(masterXml, profile.headerRow, allMappedColIndices);
+      targetRow = lastData + 1;
+      resolvedMode = "append";
+    }
 
-    const res = setCellInSheetXml(masterXml, cellRef, incomingVal, inheritedStyle, true);
-    if (res.written) {
-      masterXml = res.xml;
-      updatedCells += 1;
-      writtenCellRefs.add(cellRef);
-      writtenChanges.push({
-        sheetName: masterSheet.name,
-        cellRef,
-        layoutKind: "table-column",
-        matchedLabel: col.header,
-        fieldKey: col.mappedFieldKey,
-        previousValue: prev.value,
-        newValue: incomingVal,
-        matchConfidence: col.confidence || 90,
-        matchReason: `Table column "${col.header}"`,
+    const styleSourceRow = Math.max(profile.headerRow + 1, targetRow - 1);
+    maxRowWritten = targetRow;
+    const totalCols = Math.max(1, mappedCols.length);
+
+    for (let i = 0; i < mappedCols.length; i++) {
+      const col = mappedCols[i];
+      const incomingVal = resolveIncomingValueForHeader(
+        col.header,
+        col.mappedFieldKey,
+        extractedValues
+      );
+      onProgress?.({
+        percent: 25 + Math.round(((i + 1) / totalCols) * 30),
+        detail: `Writing "${col.header}" (${i + 1}/${totalCols})`,
+        current: i + 1,
+        total: totalCols,
       });
-      if (col.index > maxColWritten) maxColWritten = col.index;
+      if (incomingVal === "") continue;
+
+      const cellRef = `${col.letter}${targetRow}`;
+      const prev = readRowCellText(masterXml, cellRef, sharedStrings);
+      if (prev.isFormula) {
+        skippedCells.push({
+          sheetName: masterSheet.name,
+          cellRef,
+          layoutKind: "table-column",
+          matchedLabel: col.header,
+          fieldKey: col.mappedFieldKey,
+          previousValue: prev.value,
+          newValue: incomingVal,
+          matchConfidence: col.confidence || 100,
+          matchReason: "Column mapping",
+          skippedReason: "Protected formula cell",
+        });
+        continue;
+      }
+
+      const inheritedStyle =
+        resolvedMode === "append"
+          ? getStyleFromRow(masterXml, styleSourceRow, col.index)
+          : null;
+
+      const res = setCellInSheetXml(masterXml, cellRef, incomingVal, inheritedStyle, true);
+      if (res.written) {
+        masterXml = res.xml;
+        updatedCells += 1;
+        writtenCellRefs.add(cellRef);
+        writtenChanges.push({
+          sheetName: masterSheet.name,
+          cellRef,
+          layoutKind: "table-column",
+          matchedLabel: col.header,
+          fieldKey: col.mappedFieldKey,
+          previousValue: prev.value,
+          newValue: incomingVal,
+          matchConfidence: col.confidence || 90,
+          matchReason: `Table column "${col.header}"`,
+        });
+        if (col.index > maxColWritten) maxColWritten = col.index;
+      }
     }
   }
 
@@ -810,7 +899,8 @@ function resolveIncomingValueForHeader(
       const byCol = new Map(cells.map((c) => [c.col, c]));
       for (const sc of cells) {
         if (sc.isFormula || !sc.text) continue;
-        if (writtenCellRefs.has(sc.ref)) continue;
+        if (writtenCellRefs.has(sc.ref) || verticalProtectedRefs.has(sc.ref)) continue;
+        if (reservedValueCellsByRow.get(rNum)?.has(sc.col)) continue;
 
         const trimmed = sc.text.trim();
         // If it already contains "Label: Value" with a non-empty value, handled in 2a
@@ -820,19 +910,21 @@ function resolveIncomingValueForHeader(
 
         // Require either a trailing colon OR strong label match + non-header row context
         // (allow row 1 on pure key-value sheets that have zero mapped table columns)
-        if (!endsWithColon && mappedCols.length > 0 && rNum === profile.headerRow) continue;
+        if (!endsWithColon && !isVerticalKv && mappedCols.length > 0 && rNum === profile.headerRow) continue;
 
         const labelText = endsWithColon ? trimmed.replace(/[:：=]\s*$/, "").trim() : trimmed;
         const hit = matchLabelToFieldSafe(labelText, template, customSynonyms);
         if (!hit || hit.confidence < (endsWithColon ? 76 : 86)) continue;
         if (selectedFieldKeys && !selectedFieldKeys.has(hit.fieldKey)) continue;
 
-        const incomingVal = (extractedValues[hit.fieldKey] ?? "").trim();
+        const incomingVal = resolveIncomingValueForHeader(labelText, hit.fieldKey, extractedValues);
         if (!incomingVal) continue;
 
         const targetCol = sc.col + 1;
         const targetRef = `${columnIndexToLetter(targetCol)}${rNum}`;
-        if (writtenCellRefs.has(targetRef)) continue;
+        if (writtenCellRefs.has(targetRef) || verticalProtectedRefs.has(targetRef)) continue;
+        // Reserve targetCol on this row so the value cell right next to this label is NEVER re-scanned as a label!
+        reserveValueCell(rNum, targetCol);
 
         const adj = byCol.get(targetCol);
         if (adj?.isFormula) {

@@ -127,10 +127,74 @@ function scoreValuePlausibility(value: string, rule: FieldRule): number {
   return 2;
 }
 
+const SS_CARD_EXCLUSIVE_KEYS = new Set([
+  "account_opening_officer",
+  "specimen_signature",
+  "ss_card_mechanism",
+  "ss_card_provided",
+]);
+
+const FORBIDDEN_DESIGNATION_VALUES =
+  /^(single|joint|either\s*or\s*survivor|eos|married|divorced|widowed|current\s*account|saving\s*account|savings?\s*account|yes|no|male|female|muslim|christian|non-?muslim|placed\s+a\s+thumb.*|i\s+am\s+myself.*|n\/?a|none|nil|-+)$/i;
+
+const FORBIDDEN_DESIGNATION_LABELS =
+  /(operating\s+instructions?|mode\s+of\s+operation|mandate|account\s+type|marital\s+status|ss\s+card|specimen\s+signature)/i;
+
+const STRICT_EXPLICIT_LABEL_KEYS: Record<string, RegExp> = {
+  next_of_kin_name: /(next\s*of\s*kin|\bnok\b|nominee|waris|kin\s*name|emergency\s*contact|وارث)/i,
+  next_of_kin_cnic: /(next\s*of\s*kin|\bnok\b|nominee|waris|وارث)/i,
+  next_of_kin_relation: /(next\s*of\s*kin|\bnok\b|nominee|waris|وارث)/i,
+  next_of_kin_contact: /(next\s*of\s*kin|\bnok\b|nominee|waris|وارث)/i,
+  employer_name: /(employer|company\s*name|organization|organisation|office\s*name|آجر|ادارہ)/i,
+  cnic_issue_date: /(issue|issued|issuance|تاریخ\s*اجراء|اجراء)/i,
+  cnic_expiry_date: /(expir|valid\s*till|valid\s*upto|تاریخ\s*تنسیخ|میعاد)/i,
+};
+
+function isSignatureCardSection(section: string): boolean {
+  return /SIGNATURE\s+CARD/i.test(section || "");
+}
+
+function isPairAllowedForRule(ruleKey: string, pairLabel: string, pairValue: string, pairSection: string): boolean {
+  const fk = ruleKey.toLowerCase();
+  const isSigCard = isSignatureCardSection(pairSection);
+
+  // Never allow Designation to come from Specimen Signature Card or Operating Instructions / "Single"
+  if (fk === "designation") {
+    if (isSigCard) return false;
+    if (FORBIDDEN_DESIGNATION_LABELS.test(pairLabel)) return false;
+    if (pairValue && FORBIDDEN_DESIGNATION_VALUES.test(pairValue.trim())) return false;
+  }
+
+  // Strict explicit-label requirement for Next of Kin, Employer Name, CNIC Issue/Expiry Date
+  const reqRe = STRICT_EXPLICIT_LABEL_KEYS[fk];
+  if (reqRe && !reqRe.test(pairLabel)) {
+    return false;
+  }
+
+  // Never pull Next of Kin / Employer / Address / Dates / Family names from Signature Card summary page
+  if (
+    isSigCard &&
+    !SS_CARD_EXCLUSIVE_KEYS.has(fk) &&
+    /(next_of_kin|employer|father|mother|city|address|issue|expiry|birth|dob|occupation|salary|income|religion|marital|nationality)/.test(fk)
+  ) {
+    return false;
+  }
+
+  // Never let bare "Date" / "Dated" / "Print Date" match CNIC Issue or Expiry Date
+  if (
+    /^(date|dated|print\s*date|form\s*date|تاریخ)$/i.test(pairLabel.replace(/[:\s]+$/g, "").trim()) &&
+    /(issue|expiry|birth|dob)/.test(fk)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 /**
  * Tier 2: Offline Semantic & Spatial Form/Table Pair Matcher.
  * Handles 2-column & 4-column tables, acronyms/synonyms, custom user synonyms,
- * repeated labels (Present vs Permanent City), section context, and keeps blanks blank.
+ * repeated labels (Present vs Permanent City), section context, SS Card deduplication, and keeps blanks blank.
  */
 function trySmartTableMatch(
   rule: FieldRule,
@@ -151,8 +215,12 @@ function trySmartTableMatch(
   let bestScore = 0;
   let bestReason = "";
 
+  // Prefer earlier non-Signature-Card information pages when any non-SS-card match exists
+  const hasNonSigCardMatch = pairs.some((p) => !isSignatureCardSection(p.section));
+
   for (const pair of pairs) {
     if (pair.id && excludedPairIds?.has(pair.id)) continue;
+    if (!isPairAllowedForRule(rule.key, pair.label, pair.value, pair.section)) continue;
     const sem = explainFieldToLabel(
       rule.key,
       rule.label,
@@ -176,6 +244,10 @@ function trySmartTableMatch(
     if (labelScore < minSemThreshold) continue;
 
     let totalScore = labelScore;
+    // Strongly deprioritize repeated fields on Specimen Signature Card so earlier information pages always win
+    if (hasNonSigCardMatch && isSignatureCardSection(pair.section) && !SS_CARD_EXCLUSIVE_KEYS.has(rule.key)) {
+      totalScore -= 30;
+    }
 
     // Section disambiguation bonus / penalty (e.g. NEXT OF KIN vs CUSTOMER INFORMATION)
     if (rule.sectionHint) {
@@ -684,11 +756,18 @@ export function extractFieldsFromDocument(
     const rule = template.fields[idx];
 
     // Tier 3–5: Regex -> Anchor -> Safe Heuristic (strict blank preservation when absent)
-    const match =
+    const rawMatch =
       tryRegexRule(rule, doc.fullText, candidateLines) ||
       tryAnchorMatch(rule, candidateLines, allKnownAnchors) ||
       (candidateLines !== doc.lines ? tryAnchorMatch(rule, doc.lines, allKnownAnchors) : null) ||
       tryHeuristicMatch(rule, candidateLines);
+
+    // Final safety gate so anchor/heuristic fallbacks also obey Designation, Next of Kin, Employer, and CNIC Date guards
+    const match =
+      rawMatch &&
+      isPairAllowedForRule(rule.key, rawMatch.sourceLabel || rawMatch.matchedLine || rule.label, rawMatch.value, rawMatch.section || "")
+        ? rawMatch
+        : null;
 
     if (match) {
       const reason =
