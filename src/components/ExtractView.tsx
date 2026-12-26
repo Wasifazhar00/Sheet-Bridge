@@ -13,7 +13,6 @@ import {
   FileSpreadsheet,
   FileText,
   GitCompare,
-  Globe,
   MousePointerClick,
   Plus,
   Search,
@@ -94,7 +93,6 @@ interface ExtractViewProps {
   onCommitCurrentRow: () => void;
   onUpdateExistingRow: (rowId: string, selectedKeys: string[]) => void;
   onOpenSheet: () => void;
-  onVerifyOnline: (query: string, context: string) => void;
   selectedFieldKeys: Set<string>;
   onChangeSelectedFieldKeys: (next: Set<string>) => void;
   activeWorkbookName?: string | null;
@@ -146,7 +144,6 @@ interface ExtractViewProps {
 const CORE_BANKING_KEYS = new Set([
   "title_of_account",
   "account_number",
-  "iban",
   "cif_no",
   "identity_no",
   "mobile_no",
@@ -180,7 +177,6 @@ const EMPTY_FIELD_ISSUES: FieldValidationIssue[] = [];
 
 interface ExtractedFieldRowProps {
   field: ExtractedFieldValue;
-  pdfFileName: string;
   isPicking: boolean;
   isSelected: boolean;
   isTaught: boolean;
@@ -196,7 +192,6 @@ interface ExtractedFieldRowProps {
   onHighlight: (field: ExtractedFieldValue) => void;
   onDrawBox: (field: ExtractedFieldValue) => void;
   onPickToggle: (key: string) => void;
-  onVerifyFieldOnline: (query: string, context: string) => void;
   onApplySuggestion: (key: string) => void;
   onDismissSuggestion: (key: string) => void;
 }
@@ -204,7 +199,6 @@ interface ExtractedFieldRowProps {
 const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
   ({
     field,
-    pdfFileName,
     isPicking,
     isSelected,
     isTaught,
@@ -220,7 +214,6 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
     onHighlight,
     onDrawBox,
     onPickToggle,
-    onVerifyFieldOnline,
     onApplySuggestion,
     onDismissSuggestion,
   }) => {
@@ -233,12 +226,6 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
       Boolean(field.sourceLabel || typeof field.normY === "number") &&
       (isEdited || field.source === "manual") &&
       !isTaught;
-
-    const canVerify =
-      Boolean(field.value) &&
-      (field.key.includes("vendor") ||
-        field.key.includes("currency") ||
-        field.key.includes("iban"));
 
     return (
       <div
@@ -386,27 +373,6 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
             >
               <Crosshair className="w-3.5 h-3.5" />
             </button>
-
-            {canVerify && (
-              <button
-                type="button"
-                title="Verify online with Search Grounding"
-                onClick={() =>
-                  onVerifyFieldOnline(
-                    field.key.includes("currency")
-                      ? `Current exchange rate for ${field.value} to USD`
-                      : field.key.includes("iban")
-                      ? `Verify format and checksum for IBAN ${field.value}`
-                      : `Verify company details for ${field.value}`,
-                    `${pdfFileName} — ${field.label}: ${field.value}`
-                  )
-                }
-                className="p-1.5 rounded-md border bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#106C43] transition-colors shrink-0"
-                aria-label={`Verify ${field.label} online`}
-              >
-                <Globe className="w-3.5 h-3.5" />
-              </button>
-            )}
           </div>
         </div>
 
@@ -486,7 +452,6 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   onCommitCurrentRow,
   onUpdateExistingRow,
   onOpenSheet,
-  onVerifyOnline,
   selectedFieldKeys,
   onChangeSelectedFieldKeys,
   activeWorkbookName,
@@ -1019,7 +984,6 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     onChangeSelectedFieldKeys,
     onUpdateFieldValue,
     onTeachField,
-    onVerifyOnline,
     onApplyFieldSuggestion,
     onDismissFieldSuggestion,
     currentPdf,
@@ -1030,7 +994,6 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     onChangeSelectedFieldKeys,
     onUpdateFieldValue,
     onTeachField,
-    onVerifyOnline,
     onApplyFieldSuggestion,
     onDismissFieldSuggestion,
     currentPdf,
@@ -1067,7 +1030,6 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   ]);
   const ACCOUNT_FIELD_KEYS = new Set([
     "account_number",
-    "iban",
     "cif_no",
     "title_of_account",
     "account_type",
@@ -1161,10 +1123,6 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     setDragBoxStart(null);
     setDragBoxCurr(null);
     if (field.page) setPageNumber(field.page);
-  }, []);
-
-  const handleRowVerifyOnline = useCallback((query: string, context: string) => {
-    rowDepsRef.current.onVerifyOnline(query, context);
   }, []);
 
   const handleRowApplySuggestion = useCallback((key: string) => {
@@ -2490,14 +2448,16 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {aiAuditResult.findings.filter((f) => f.suggestedValue && f.fieldKey).length > 1 && (
+                    {aiAuditResult.findings.filter(
+                      (f) => f.fieldKey && (f.suggestedValue || f.action === "clear")
+                    ).length > 1 && (
                       <button
                         type="button"
                         onClick={onApplyAllAiSuggestions}
                         className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-[#106C43] rounded hover:bg-[#0D5A37] transition-colors whitespace-nowrap"
                       >
                         <Check className="w-3 h-3" aria-hidden="true" />
-                        Apply all
+                        Fix all
                       </button>
                     )}
                     <button
@@ -2543,22 +2503,37 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                             <p className="text-[#475569] leading-snug">
                               {finding.detail}
                             </p>
-                            {finding.suggestedValue && (
+                            {finding.action === "clear" ? (
+                              <p className="text-[#B45309] font-medium pl-3">
+                                Action: Clear this field (keep blank)
+                              </p>
+                            ) : finding.suggestedValue ? (
                               <p className="text-[#106C43] font-mono pl-3 truncate">
                                 Suggest: {finding.suggestedValue}
                               </p>
-                            )}
+                            ) : null}
                           </div>
-                          {finding.suggestedValue && finding.fieldKey && (
+                          {finding.fieldKey && (finding.action === "clear" || finding.suggestedValue) && (
                             <button
                               type="button"
                               onClick={() =>
-                                onApplyAiSuggestion(finding.fieldKey, finding.suggestedValue!)
+                                onApplyAiSuggestion(
+                                  finding.fieldKey,
+                                  finding.action === "clear" ? "" : finding.suggestedValue
+                                )
                               }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#106C43] bg-[#ECFDF3] border border-[#BBF7D0] rounded hover:bg-[#D1FAE5] transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 self-start sm:self-center border ${
+                                finding.action === "clear"
+                                  ? "text-[#9A3412] bg-[#FFF7ED] border-[#FED7AA] hover:bg-[#FFEDD5]"
+                                  : "text-[#106C43] bg-[#ECFDF3] border-[#BBF7D0] hover:bg-[#D1FAE5]"
+                              }`}
                             >
-                              <Check className="w-3 h-3" aria-hidden="true" />
-                              Apply
+                              {finding.action === "clear" ? (
+                                <X className="w-3 h-3" aria-hidden="true" />
+                              ) : (
+                                <Check className="w-3 h-3" aria-hidden="true" />
+                              )}
+                              {finding.action === "clear" ? "Clear" : "Apply"}
                             </button>
                           )}
                         </div>
@@ -2574,7 +2549,6 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 <ExtractedFieldRow
                   key={field.fieldId}
                   field={field}
-                  pdfFileName={currentPdf.fileName}
                   isPicking={pickingFieldKey === field.key}
                   isSelected={selectedFieldKeys.has(field.key)}
                   isTaught={taughtKeys.has(field.key)}
@@ -2590,7 +2564,6 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   onHighlight={handleRowHighlight}
                   onDrawBox={handleRowDrawBox}
                   onPickToggle={handleStartPicking}
-                  onVerifyFieldOnline={handleRowVerifyOnline}
                   onApplySuggestion={handleRowApplySuggestion}
                   onDismissSuggestion={handleRowDismissSuggestion}
                 />

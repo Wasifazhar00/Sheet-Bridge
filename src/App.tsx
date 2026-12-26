@@ -2,18 +2,15 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   FileSpreadsheet,
   FileText,
-  Globe,
   Layers,
   ListChecks,
   Menu,
   Monitor,
   Printer,
   SlidersHorizontal,
-  WifiOff,
   X,
 } from "lucide-react";
 import { DEFAULT_TEMPLATES } from "./data/templates";
-import { useOnlineStatus } from "./hooks/useOnlineStatus";
 import type {
   ActivityLogEntry,
   AiAuditResult,
@@ -22,7 +19,9 @@ import type {
   AppView,
   AutoLearnCandidate,
   BatchQueueItem,
+  BrainAuditMemory,
   CustomSynonymEntry,
+  WorkbookAuditResult,
   ExtractedFieldValue,
   ExtractionResult,
   JointAccountMode,
@@ -65,6 +64,13 @@ import {
 } from "./utils/excelRequirementSync";
 import { resolveAccountPacketSheets } from "./utils/accountPacketRules";
 import {
+  auditWorkbookFillWithMiniBrain,
+  loadBrainMemory,
+  recordBlockedMapping,
+  removeBlockedMapping,
+  saveBrainMemory,
+} from "./utils/contextExpert";
+import {
   enrichPreviewSuggestions,
   offlineAuditRecord,
   offlineSmartExtract,
@@ -97,6 +103,7 @@ import {
 import { parseFlatPdf } from "./utils/pdfEngine";
 import { analyzeExcelWorkbook, reanalyzeWorkbookWithOptions } from "./utils/workbookAnalyzer";
 import {
+  clearAllSavedWorkspaceData,
   deleteWorkbookBuffer,
   loadActiveWorkbookId,
   loadWorkbookBuffer,
@@ -144,9 +151,6 @@ const MasterSheetView = lazy(() =>
 const FieldRulesView = lazy(() =>
   import("./components/FieldRulesView").then((m) => ({ default: m.FieldRulesView }))
 );
-const OnlineLookupView = lazy(() =>
-  import("./components/OnlineLookupView").then((m) => ({ default: m.OnlineLookupView }))
-);
 const PortableWindowsView = lazy(() =>
   import("./components/PortableWindowsView").then((m) => ({ default: m.PortableWindowsView }))
 );
@@ -158,7 +162,6 @@ const NAV_ITEMS: { id: AppView; label: string; icon: typeof FileText }[] = [
   { id: "forms", label: "Forms PDF", icon: Printer },
   { id: "sheet", label: "Master Sheet", icon: FileSpreadsheet },
   { id: "rules", label: "Rules & Memory", icon: SlidersHorizontal },
-  { id: "lookup", label: "Online Lookup", icon: Globe },
   { id: "portable", label: "Windows & Offline", icon: Monitor },
 ];
 
@@ -169,7 +172,6 @@ const VIEW_TITLES: Record<AppView, string> = {
   forms: "Export & Print Forms (PDF)",
   sheet: "Master Sheet",
   rules: "Rules & Memory",
-  lookup: "Online Lookup",
   portable: "Windows & Offline",
 };
 
@@ -186,8 +188,6 @@ function getPortableStateApi(): ElectronPortableStateApi | undefined {
 }
 
 export default function App() {
-  const isOnline = useOnlineStatus();
-
   const [view, setView] = useState<AppView>("extract");
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -269,19 +269,20 @@ export default function App() {
   const [workbookError, setWorkbookError] = useState<string | null>(null);
   const [workbookNotice, setWorkbookNotice] = useState<string | null>(null);
 
-  // Offline AI Mini Tools state (100% bundled, zero cloud calls)
+  // Offline Mini Brain state (100% bundled, zero internet)
   const [isAiReading, setIsAiReading] = useState(false);
   const [isAiAuditing, setIsAiAuditing] = useState(false);
   const [isAiMapping, setIsAiMapping] = useState(false);
   const [aiAuditResult, setAiAuditResult] = useState<AiAuditResult | null>(null);
+  const [brainMemory, setBrainMemory] = useState<BrainAuditMemory>(() => loadBrainMemory());
+  const [workbookAuditResult, setWorkbookAuditResult] = useState<WorkbookAuditResult | null>(null);
 
   // Active task progress bar state
   const [taskProgress, setTaskProgress] = useState<ProgressState | null>(null);
 
-  const [lookupSeed, setLookupSeed] = useState<{ query: string; context: string }>({
-    query: "",
-    context: "",
-  });
+  useEffect(() => {
+    saveBrainMemory(brainMemory);
+  }, [brainMemory]);
 
   useEffect(() => {
     initSemanticBrain().catch(() => {});
@@ -754,7 +755,15 @@ export default function App() {
         if (lastDoc && lastResult) {
           setCurrentPdf(lastDoc);
           setCurrentExtraction(lastResult);
-          setAiAuditResult(null);
+          const autoAudit = offlineAuditRecord(effectiveTemplate.name, lastResult.rowValues, {
+            packetType,
+            memory: brainMemory,
+          });
+          setAiAuditResult(
+            autoAudit.findings.some((f) => f.severity === "error" || f.severity === "warning")
+              ? autoAudit
+              : null
+          );
           setSelectedFieldKeys(
             computeAutoSelectedFieldKeys(
               lastResult.fields,
@@ -1253,13 +1262,16 @@ export default function App() {
     setIsAiAuditing(true);
     setLastError(null);
     try {
-      const audit = offlineAuditRecord(effectiveTemplate.name, currentExtraction.rowValues);
+      const audit = offlineAuditRecord(effectiveTemplate.name, currentExtraction.rowValues, {
+        packetType,
+        memory: brainMemory,
+      });
       setAiAuditResult(audit);
       setActivityLog((prev) =>
         appendActivity(
           prev,
           "ai-audit",
-          `Offline AI Check reviewed "${currentPdf.fileName}" (${audit.findings.length} ${
+          `Offline Mini Brain checked "${currentPdf.fileName}" (${audit.findings.length} ${
             audit.findings.length === 1 ? "finding" : "findings"
           })`,
           currentPdf.fileName
@@ -1279,21 +1291,33 @@ export default function App() {
         ? {
             ...prev,
             findings: prev.findings.filter(
-              (f) => !(f.fieldKey === fieldKey && f.suggestedValue === suggestedValue)
+              (f) =>
+                !(
+                  f.fieldKey === fieldKey &&
+                  (f.suggestedValue === suggestedValue || (f.action === "clear" && suggestedValue === ""))
+                )
             ),
           }
         : null
     );
-    setBatchNotice(`Applied offline AI suggestion for "${fieldKey}".`);
+    setBatchNotice(
+      suggestedValue
+        ? `Applied offline Mini Brain suggestion for "${fieldKey}".`
+        : `Cleared mistaken value in "${fieldKey}".`
+    );
   };
 
   const handleApplyAllAiSuggestions = () => {
     if (!currentExtraction || !aiAuditResult) return;
-    const fixes = aiAuditResult.findings.filter((f) => f.suggestedValue && f.fieldKey);
+    const fixes = aiAuditResult.findings.filter(
+      (f) => f.fieldKey && (f.suggestedValue || f.action === "clear")
+    );
     if (fixes.length === 0) return;
     const fixMap = new Map<string, string>();
     for (const f of fixes) {
-      if (!fixMap.has(f.fieldKey)) fixMap.set(f.fieldKey, f.suggestedValue);
+      if (!fixMap.has(f.fieldKey)) {
+        fixMap.set(f.fieldKey, f.action === "clear" ? "" : f.suggestedValue);
+      }
     }
     const nextFields = currentExtraction.fields.map((field) => {
       const nextVal = fixMap.get(field.key);
@@ -1352,7 +1376,7 @@ export default function App() {
     setCurrentExtraction(nextExtraction);
     syncActiveBatchItem(nextExtraction);
     setBatchNotice(
-      `Cleaned & formatted ${changedCount} ${changedCount === 1 ? "field" : "fields"} (CNIC, IBAN, dates, casing, addresses & Urdu spacing).`
+      `Cleaned & formatted ${changedCount} ${changedCount === 1 ? "field" : "fields"} (CNIC, dates, casing, addresses & Urdu spacing).`
     );
   };
 
@@ -1512,6 +1536,30 @@ export default function App() {
       }
       return remaining;
     });
+  };
+
+  const handleClearAllWorkspaceData = async () => {
+    const ids = workbookProfiles.map((p) => p.id);
+    await clearAllSavedWorkspaceData(ids);
+    setWorkbookProfiles([]);
+    setActiveWorkbookId(null);
+    setRows([]);
+    setRawLogs([]);
+    setBatchItems([]);
+    setActivityLog([]);
+    setLearnedRules([]);
+    setAutoLearnCandidates([]);
+    setCustomSynonyms([]);
+    setBoxLayoutProfiles([]);
+    setBrainMemory({ blockedMappings: [], valueRoles: [] });
+    setCurrentPdf(null);
+    setCurrentExtraction(null);
+    setCurrentBatchItemId(null);
+    setSelectedFieldKeys(new Set());
+    setAiAuditResult(null);
+    setWorkbookAuditResult(null);
+    setWorkbookError(null);
+    setWorkbookNotice("Workspace cleared. Ready for fresh uploads.");
   };
 
   const handleUpdateWorkbookProfile = (next: WorkbookProfile) => {
@@ -1681,6 +1729,7 @@ export default function App() {
           enableLabelValueCells: true,
           packetType,
           activeFormSheetNames: activePacketFormSheetNames,
+          blockedMappings: brainMemory.blockedMappings,
         },
         (p) => {
           setTaskProgress({
@@ -1692,6 +1741,19 @@ export default function App() {
             total: p.total,
           });
         }
+      );
+
+      // Run offline Mini Brain Excel & Form context audit on the actual written cells
+      setWorkbookAuditResult(
+        auditWorkbookFillWithMiniBrain({
+          profile: effectiveWorkbook,
+          extractedValues: currentExtraction.rowValues,
+          selectedFieldKeys,
+          writtenChanges: res.writtenChanges,
+          packetType,
+          activeFormSheetNames: activePacketFormSheetNames,
+          memory: brainMemory,
+        })
       );
 
       if (opts.keepUpdatingWorkbook) {
@@ -2253,6 +2315,7 @@ export default function App() {
             enableLabelValueCells: true,
             packetType,
             activeFormSheetNames: activePacketFormSheetNames,
+            blockedMappings: brainMemory.blockedMappings,
           },
           (p) => {
             const overall = Math.round(((i + p.percent / 100) / approved.length) * 98);
@@ -2399,12 +2462,57 @@ export default function App() {
     }
   };
 
-  const handleVerifyOnline = (query: string, context: string) => {
-    setLookupSeed({ query, context });
-    setView("lookup");
+  const handleAuditWorkbook = () => {
+    if (!effectiveWorkbook || !currentExtraction) return;
+    setWorkbookAuditResult(
+      auditWorkbookFillWithMiniBrain({
+        profile: effectiveWorkbook,
+        extractedValues: currentExtraction.rowValues,
+        selectedFieldKeys,
+        packetType,
+        activeFormSheetNames: activePacketFormSheetNames,
+        memory: brainMemory,
+      })
+    );
   };
 
-  // Windows desktop keyboard shortcuts: Ctrl+1..8 switch tabs, Ctrl+S exports Excel,
+  const handleLearnSkipMapping = (colHeader: string, fieldKey: string, reason: string) => {
+    const nextMemory = recordBlockedMapping(brainMemory, colHeader, fieldKey, reason);
+    setBrainMemory(nextMemory);
+    if (effectiveWorkbook) {
+      const nextProfile: WorkbookProfile = {
+        ...effectiveWorkbook,
+        sheets: effectiveWorkbook.sheets.map((s) =>
+          s.name !== effectiveWorkbook.masterSheetName
+            ? s
+            : {
+                ...s,
+                columns: s.columns.map((c) =>
+                  c.header === colHeader && c.mappedFieldKey === fieldKey
+                    ? { ...c, mappedFieldKey: "", confidence: 0 }
+                    : c
+                ),
+              }
+        ),
+      };
+      handleUpdateWorkbookProfile(nextProfile);
+      if (currentExtraction) {
+        setWorkbookAuditResult(
+          auditWorkbookFillWithMiniBrain({
+            profile: nextProfile,
+            extractedValues: currentExtraction.rowValues,
+            selectedFieldKeys,
+            packetType,
+            activeFormSheetNames: activePacketFormSheetNames,
+            memory: nextMemory,
+          })
+        );
+      }
+    }
+    setWorkbookNotice(`Learned rule: "${colHeader}" will never be filled from "${fieldKey}".`);
+  };
+
+  // Windows desktop keyboard shortcuts: Ctrl+1..7 switch tabs, Ctrl+S exports Excel,
   // Ctrl+Enter approves active form, Alt+Left/Right steps through batch queue
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (e: KeyboardEvent) => {
@@ -2503,7 +2611,7 @@ export default function App() {
           {NAV_ITEMS.map((item, navIdx) => {
             const Icon = item.icon;
             const active = view === item.id;
-            const showDivider = item.id === "lookup";
+            const showDivider = item.id === "portable";
             return (
               <div key={item.id}>
                 {showDivider && (
@@ -2570,14 +2678,9 @@ export default function App() {
                 />
               </div>
             </div>
-          ) : !isOnline ? (
-            <div className="flex items-center gap-2 text-[#92400E] font-medium">
-              <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Offline mode active</span>
-            </div>
           ) : (
             <p className="leading-snug">
-              Offline Mini AI · Ctrl+S Export
+              100% Offline Mini Brain · Ctrl+S Export
             </p>
           )}
         </div>
@@ -2668,7 +2771,6 @@ export default function App() {
               onCommitCurrentRow={handleCommitCurrentRow}
               onUpdateExistingRow={handleUpdateExistingRow}
               onOpenSheet={() => setView("sheet")}
-              onVerifyOnline={handleVerifyOnline}
               selectedFieldKeys={selectedFieldKeys}
               onChangeSelectedFieldKeys={setSelectedFieldKeys}
               activeWorkbookName={effectiveWorkbook?.fileName || null}
@@ -2770,6 +2872,16 @@ export default function App() {
               isAiMapping={isAiMapping}
               onAiMapColumns={handleAiMapColumns}
               canNativeExcelExport={hasNativeExcel}
+              workbookAuditResult={workbookAuditResult}
+              onAuditWorkbook={handleAuditWorkbook}
+              onDismissAudit={() => setWorkbookAuditResult(null)}
+              onLearnSkipMapping={handleLearnSkipMapping}
+              onClearExtractedField={(fieldKey) => {
+                handleUpdateFieldValue(fieldKey, "");
+                setWorkbookNotice(`Cleared mistaken value in "${fieldKey}".`);
+              }}
+              blockedMappingsCount={brainMemory.blockedMappings.length}
+              onClearAllData={handleClearAllWorkspaceData}
             />
           )}
 
@@ -2789,6 +2901,7 @@ export default function App() {
               focusRecordRequest={focusRecordRequest}
               onUpdateRecordField={handleUpdateFormRecordField}
               customSynonyms={customSynonyms}
+              blockedMappings={brainMemory.blockedMappings}
               onSelectProfile={(id) => setActiveWorkbookId(id)}
               onUploadWorkbook={handleUploadWorkbook}
               onDeleteProfile={handleDeleteWorkbook}
@@ -2847,13 +2960,10 @@ export default function App() {
               customSynonyms={customSynonyms}
               aiConfig={aiConfig}
               excelSyncedColCount={excelSyncedColCount}
-            />
-          )}
-
-          {view === "lookup" && (
-            <OnlineLookupView
-              initialQuery={lookupSeed.query}
-              initialContext={lookupSeed.context}
+              blockedMappings={brainMemory.blockedMappings}
+              onDeleteBlockedMapping={(id) =>
+                setBrainMemory((prev) => removeBlockedMapping(prev, id))
+              }
             />
           )}
 

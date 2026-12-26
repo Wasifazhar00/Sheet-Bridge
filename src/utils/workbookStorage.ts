@@ -210,3 +210,115 @@ export function saveActiveWorkbookId(id: string | null): void {
     // Ignore
   }
 }
+
+const CLEAN_START_FLAG_KEY = "sheetbridge_clean_start_v2";
+const WORKSPACE_STORAGE_KEYS = [
+  PROFILES_KEY,
+  ACTIVE_ID_KEY,
+  "sheetbridge_rows_v1",
+  "sheetbridge_rawlogs_v1",
+  "sheetbridge_batch_history_v1",
+  "sheetbridge_activity_log_v1",
+  "sheetbridge_box_layouts_v1",
+  "sheetbridge_learned_rules_v1",
+  "sheetbridge_auto_learn_candidates_v1",
+  "sheetbridge_custom_synonyms_v1",
+  "sheetbridge_brain_memory_v1",
+  "sheetbridge_packet_overrides_v1",
+];
+
+function wipeIndexedDbWorkbooks(): Promise<void> {
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.deleteDatabase(DB_NAME);
+      req.onsuccess = () => resolve();
+      req.onerror = () => resolve();
+      req.onblocked = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * Completely removes all previously saved Excel workbooks, rows, batch history,
+ * learned mappings, and cached buffers so the app starts 100% fresh for new uploads.
+ */
+export async function clearAllSavedWorkspaceData(existingProfileIds: string[] = []): Promise<void> {
+  const ids = new Set<string>(existingProfileIds);
+  try {
+    const rawProfiles = localStorage.getItem(PROFILES_KEY);
+    if (rawProfiles) {
+      const parsed = JSON.parse(rawProfiles);
+      if (Array.isArray(parsed)) {
+        for (const p of parsed) {
+          if (p && typeof p.id === "string") ids.add(p.id);
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed saved profiles
+  }
+
+  const desktop = getDesktopVaultApi();
+  if (desktop?.isElectron && typeof desktop.deleteWorkingCopy === "function") {
+    for (const id of ids) {
+      try {
+        await desktop.deleteWorkingCopy(id);
+      } catch {
+        // Continue clearing remaining copies
+      }
+    }
+  }
+
+  try {
+    for (const key of WORKSPACE_STORAGE_KEYS) {
+      localStorage.removeItem(key);
+    }
+    localStorage.setItem(CLEAN_START_FLAG_KEY, "1");
+  } catch {
+    // Ignore storage access errors
+  }
+
+  await wipeIndexedDbWorkbooks();
+}
+
+/**
+ * Runs once on upgrade so stale/cached workbooks from earlier versions are purged
+ * and the app opens clean with no pre-loaded Excel sheets or example rows.
+ * Subsequent fresh uploads persist normally.
+ */
+export function runOneTimeCleanStartIfNeeded(): boolean {
+  try {
+    if (localStorage.getItem(CLEAN_START_FLAG_KEY) === "1") return false;
+    const rawProfiles = localStorage.getItem(PROFILES_KEY);
+    const ids: string[] = [];
+    if (rawProfiles) {
+      try {
+        const parsed = JSON.parse(rawProfiles);
+        if (Array.isArray(parsed)) {
+          for (const p of parsed) {
+            if (p && typeof p.id === "string") ids.push(p.id);
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }
+    for (const key of WORKSPACE_STORAGE_KEYS) {
+      localStorage.removeItem(key);
+    }
+    localStorage.setItem(CLEAN_START_FLAG_KEY, "1");
+    void wipeIndexedDbWorkbooks();
+    const desktop = getDesktopVaultApi();
+    if (desktop?.isElectron && typeof desktop.deleteWorkingCopy === "function") {
+      for (const id of ids) {
+        void desktop.deleteWorkingCopy(id).catch(() => {});
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+

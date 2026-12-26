@@ -1,5 +1,7 @@
 import type { ExtractedFieldValue, FieldType, FieldValidationIssue, SheetTemplate } from "../types";
 
+import { convertUrduDigitsToAscii } from "./urduText";
+
 export interface ValidationContext {
   /** True when evaluating a minor/dependent record where applicant should be under 18. */
   isMinorMode?: boolean;
@@ -11,64 +13,172 @@ export interface ValidationContext {
   today?: Date;
 }
 
-/**
- * Validates Pakistani / international IBAN via ISO 13616 MOD-97 checksum.
- */
-export function isValidIbanMod97(raw: string): boolean {
-  const cleaned = raw.replace(/\s+/g, "").toUpperCase();
-  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(cleaned)) return false;
-  if (cleaned.startsWith("PK") && cleaned.length !== 24) return false;
+const MONTH_NAME_MAP: Record<string, number> = {
+  // English short & full
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+  // Urdu month names
+  "جنوری": 1,
+  "فروری": 2,
+  "مارچ": 3,
+  "اپریل": 4,
+  "مئی": 5,
+  "جون": 6,
+  "جولائی": 7,
+  "اگست": 8,
+  "ستمبر": 9,
+  "اکتوبر": 10,
+  "نومبر": 11,
+  "دسمبر": 12,
+};
 
-  const rearranged = cleaned.slice(4) + cleaned.slice(0, 4);
-  let remainder = 0;
-  for (let i = 0; i < rearranged.length; i++) {
-    const ch = rearranged.charCodeAt(i);
-    if (ch >= 48 && ch <= 57) {
-      remainder = (remainder * 10 + (ch - 48)) % 97;
-    } else if (ch >= 65 && ch <= 90) {
-      const val = ch - 55; // A=10 .. Z=35
-      remainder = (remainder * 100 + val) % 97;
-    } else {
-      return false;
-    }
+function expandTwoDigitYear(yy: number): number {
+  return yy < 50 ? 2000 + yy : 1900 + yy;
+}
+
+function buildVerifiedDate(year: number, month: number, day: number): Date | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+  if (year < 1900 || year > 2150) return null;
+  if (month < 1 || month > 12) return null;
+  if (day < 1 || day > 31) return null;
+  const dt = new Date(year, month - 1, day);
+  if (dt.getFullYear() === year && dt.getMonth() === month - 1 && dt.getDate() === day) {
+    return dt;
   }
-  return remainder === 1;
+  return null;
+}
+
+function parseMonthToken(token: string): number | null {
+  const clean = token.replace(/[.,۔]/g, "").trim().toLowerCase();
+  return MONTH_NAME_MAP[clean] ?? null;
 }
 
 function isLifetimeKeyword(raw: string): boolean {
   return /^(life\s*time|lifetime|n\/?a\s*-?\s*lifetime)$/i.test(raw.trim());
 }
 
+/**
+ * Parses virtually all real-world banking, Excel, international, Pakistani, and Urdu date formats:
+ * - YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD, YYYY MM DD, YYYYMMDD
+ * - DD-MM-YYYY, DD/MM/YYYY, DD.MM.YYYY, DD MM YYYY (also handles unambiguous MM/DD/YYYY when 2nd > 12)
+ * - 2-digit years (DD-MM-YY, DD/MM/YY, DD.MM.YY, DD-MMM-YY) with pivot < 50 => 20xx
+ * - Named months in English & Urdu: "23 Dec 2026", "23-December-2026", "Dec 23, 2026", "2026 Dec 23", "۲۳ دسمبر ۲۰۲۶"
+ * - Excel serial date numbers (e.g. 46014 -> 2025-12-23, epoch 1899-12-30)
+ * - Urdu/Arabic-Indic numerals (۰-۹, ٠-٩)
+ * Rejects impossible calendar dates such as 31-02-2026 or 29-02-2025.
+ */
 export function parseFlexibleDate(raw: string): Date | null {
-  const s = raw.trim().replace(/\s+/g, " ");
+  if (!raw) return null;
+  const s = convertUrduDigitsToAscii(String(raw))
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    .replace(/[\u2013\u2014]/g, "-")
+    .replace(/(\d{1,2})(?:st|nd|rd|th)\b/gi, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!s) return null;
 
-  // YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD
-  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
-  if (m) {
-    const y = Number(m[1]);
-    const mo = Number(m[2]);
-    const d = Number(m[3]);
-    const dt = new Date(y, mo - 1, d);
-    if (dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d) return dt;
-    return null;
+  // 1. Excel serial date number (e.g. 45000..80000; allow 1..80000 if strictly numeric without leading zero)
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const serial = Number(s);
+    if (serial >= 1 && serial <= 80000) {
+      const utcMs = Math.round((Math.floor(serial) - 25569) * 86400 * 1000);
+      const u = new Date(utcMs);
+      return buildVerifiedDate(u.getUTCFullYear(), u.getUTCMonth() + 1, u.getUTCDate());
+    }
   }
 
-  // DD-MM-YYYY, DD/MM/YYYY, DD.MM.YYYY
-  m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  // 2. Compact YYYYMMDD (8 digits)
+  let m = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (m) {
+    return buildVerifiedDate(Number(m[1]), Number(m[2]), Number(m[3]));
+  }
+
+  // 3. ISO-like YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD, YYYY MM DD
+  m = s.match(/^(\d{4})[-/. ](\d{1,2})[-/. ](\d{1,2})(?:[T\s].*)?$/);
+  if (m) {
+    const y = Number(m[1]);
+    const a = Number(m[2]);
+    const b = Number(m[3]);
+    return buildVerifiedDate(y, a, b) ?? (a > 12 && b <= 12 ? buildVerifiedDate(y, b, a) : null);
+  }
+
+  // 4. Numeric DD-MM-YYYY (or unambiguous MM/DD/YYYY when second slot > 12)
+  m = s.match(/^(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?)?$/i);
+  if (m) {
+    const first = Number(m[1]);
+    const second = Number(m[2]);
+    const y = Number(m[3]);
+    if (first <= 12 && second > 12) {
+      return buildVerifiedDate(y, first, second);
+    }
+    return buildVerifiedDate(y, second, first);
+  }
+
+  // 5. Numeric 2-digit year DD-MM-YY, DD/MM/YY, DD.MM.YY, DD MM YY
+  m = s.match(/^(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{2})$/);
+  if (m) {
+    const first = Number(m[1]);
+    const second = Number(m[2]);
+    const y = expandTwoDigitYear(Number(m[3]));
+    if (first <= 12 && second > 12) {
+      return buildVerifiedDate(y, first, second);
+    }
+    return buildVerifiedDate(y, second, first);
+  }
+
+  // 6. Day Month Year (English or Urdu): "23 Dec 2026", "23-December-2026", "23-Dec-26", "۲۳ دسمبر ۲۰۲۶"
+  m = s.match(/^(\d{1,2})[-/.,\s]+([A-Za-z\u0600-\u06FF.]+)[-/,.\s]+(\d{2,4})$/);
   if (m) {
     const d = Number(m[1]);
-    const mo = Number(m[2]);
-    const y = Number(m[3]);
-    const dt = new Date(y, mo - 1, d);
-    if (dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d) return dt;
-    return null;
+    const mo = parseMonthToken(m[2]);
+    if (mo) {
+      const yrRaw = Number(m[3]);
+      const y = m[3].length === 2 ? expandTwoDigitYear(yrRaw) : yrRaw;
+      return buildVerifiedDate(y, mo, d);
+    }
+  }
+
+  // 7. Month Day, Year: "Dec 23, 2026", "December 23 2026", "Dec 23 26"
+  m = s.match(/^([A-Za-z\u0600-\u06FF.]+)[-/,.\s]+(\d{1,2})[-/,.\s]+(\d{2,4})$/);
+  if (m) {
+    const mo = parseMonthToken(m[1]);
+    const d = Number(m[2]);
+    if (mo) {
+      const yrRaw = Number(m[3]);
+      const y = m[3].length === 2 ? expandTwoDigitYear(yrRaw) : yrRaw;
+      return buildVerifiedDate(y, mo, d);
+    }
+  }
+
+  // 8. Year Month Day: "2026 Dec 23", "2026-Dec-23"
+  m = s.match(/^(\d{4})[-/.,\s]+([A-Za-z\u0600-\u06FF.]+)[-/,.\s]+(\d{1,2})$/);
+  if (m) {
+    const y = Number(m[1]);
+    const mo = parseMonthToken(m[2]);
+    const d = Number(m[3]);
+    if (mo) {
+      return buildVerifiedDate(y, mo, d);
+    }
   }
 
   return null;
 }
 
-function formatDateDMY(dt: Date): string {
+export function isValidDateString(raw: string): boolean {
+  return parseFlexibleDate(raw) !== null;
+}
+
+export function formatDateDMY(dt: Date): string {
   const dd = String(dt.getDate()).padStart(2, "0");
   const mm = String(dt.getMonth() + 1).padStart(2, "0");
   const yyyy = dt.getFullYear();
@@ -124,9 +234,9 @@ function namesRoughlyMatch(a: string, b: string): boolean {
 }
 
 /**
- * Offline banking document validator: detects missing required fields, invalid CNIC/IBAN/mobile/email,
+ * Offline banking document validator: detects missing required fields, invalid CNIC/mobile/email,
  * expired or soon-expiring CNICs, exact minor age checks, low-confidence OCR/extraction results,
- * and cross-field conflicts (IBAN vs Account Number, CNIC Expiry vs Issue Date, Account Title vs Customer Name).
+ * and cross-field conflicts (CNIC Expiry vs Issue Date, Account Title vs Customer Name).
  */
 export function validateExtractedFields(
   fields: ExtractedFieldValue[],
@@ -210,22 +320,6 @@ export function validateExtractedFields(
       }
     }
 
-    // IBAN MOD-97 validation
-    if (f.key === "iban") {
-      const cleaned = val.replace(/\s+/g, "").toUpperCase();
-      if (!isValidIbanMod97(cleaned)) {
-        issues.push({
-          fieldKey: f.key,
-          fieldLabel: f.label,
-          severity: "error",
-          message:
-            cleaned.startsWith("PK") && cleaned.length !== 24
-              ? `PK IBAN must be 24 characters (found ${cleaned.length}).`
-              : "IBAN failed ISO 13616 MOD-97 checksum.",
-        });
-      }
-    }
-
     // Mobile / Phone check
     if (f.key === "mobile_no" || f.key === "next_of_kin_contact") {
       const digits = val.replace(/\D/g, "");
@@ -274,7 +368,7 @@ export function validateExtractedFields(
           fieldKey: f.key,
           fieldLabel: f.label,
           severity: "warning",
-          message: "Date format could not be verified (use DD-MM-YYYY).",
+          message: "Date format could not be verified — check day, month, and year.",
         });
       } else if (f.key === "date_of_birth") {
         if (parsed > today) {
@@ -332,18 +426,6 @@ export function validateExtractedFields(
         }
       }
     }
-  }
-
-  // Cross-field conflict: Account Number vs IBAN trailing digits
-  const accVal = byKey.get("account_number")?.value.replace(/\D/g, "") ?? "";
-  const ibanVal = byKey.get("iban")?.value.replace(/\s+/g, "").toUpperCase() ?? "";
-  if (accVal.length >= 6 && ibanVal.length === 24 && !ibanVal.endsWith(accVal)) {
-    issues.push({
-      fieldKey: "account_number",
-      fieldLabel: byKey.get("account_number")?.label || "Account Number",
-      severity: "error",
-      message: "Account Number does not match the end of the extracted IBAN.",
-    });
   }
 
   // Cross-field conflict: CNIC Issue Date vs Expiry Date
@@ -460,7 +542,6 @@ function isDateKey(fieldKey: string, fieldType?: FieldType): boolean {
  * Normalizes a single banking field value deterministically offline:
  * - Invisible OCR & Urdu glyph/punctuation cleanup
  * - CNIC / SNIC: XXXXX-XXXXXXX-X
- * - IBAN: uppercase, spaceless
  * - Mobile / Phone: Pakistani +92 / 0092 normalized to 03XXXXXXXXX
  * - Dates: standardized to DD-MM-YYYY (preserving LIFETIME)
  * - Names / Titles / Addresses: cleaned punctuation, collapsed spaces & uppercase pure-Latin text (Urdu preserved)
@@ -479,10 +560,6 @@ export function normalizeBankingFieldValue(
       return `${digits.slice(0, 5)}-${digits.slice(5, 12)}-${digits.slice(12)}`;
     }
     return cleaned;
-  }
-
-  if (fieldKey === "iban") {
-    return cleaned.replace(/\s+/g, "").toUpperCase();
   }
 
   if (fieldKey === "account_number") {
@@ -543,18 +620,15 @@ export function normalizeBankingFieldValue(
 }
 
 /**
- * Returns normalized duplicate-check tokens (Account#, IBAN, CNIC, Invoice#) for a record.
+ * Returns normalized duplicate-check tokens (Account#, CNIC, Invoice#) for a record.
  */
 export function getDuplicateSignatures(values: Record<string, string>): string[] {
-  const keys = ["account_number", "iban", "identity_no", "invoice_no"];
+  const keys = ["account_number", "identity_no", "invoice_no"];
   const sigs: string[] = [];
   for (const k of keys) {
     const raw = (values[k] ?? "").trim();
     if (!raw) continue;
-    const norm =
-      k === "iban"
-        ? raw.replace(/\s+/g, "").toUpperCase()
-        : raw.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+    const norm = raw.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
     if (norm.length >= 5) {
       sigs.push(`${k}:${norm}`);
     }

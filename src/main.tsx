@@ -2,7 +2,11 @@ import { createRoot } from "react-dom/client";
 import { registerSW } from "virtual:pwa-register";
 import App from "./App.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { runOneTimeCleanStartIfNeeded } from "./utils/workbookStorage";
 import "./index.css";
+
+// Purge stale pre-loaded workbooks/rows once on upgrade so the app opens clean for fresh uploads
+runOneTimeCleanStartIfNeeded();
 
 // Register service worker for web PWA offline caching only (Electron serves bundled local files directly)
 const isDesktopShell =

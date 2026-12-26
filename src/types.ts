@@ -1,6 +1,6 @@
 export type FieldType = "text" | "number" | "currency" | "date" | "email" | "phone";
 
-export type AppView = "extract" | "batch" | "workbook" | "forms" | "sheet" | "rules" | "lookup" | "portable";
+export type AppView = "extract" | "batch" | "workbook" | "forms" | "sheet" | "rules" | "portable";
 
 export type ApplicantRole =
   | "Primary Applicant"
@@ -288,16 +288,6 @@ export interface RawTextLogEntry {
   charCount: number;
 }
 
-export interface SearchCitation {
-  url: string;
-  title?: string;
-}
-
-export interface SearchLookupResponse {
-  answer: string;
-  sources: SearchCitation[];
-}
-
 export interface PortableBackup {
   app: "SheetBridge";
   version: 2 | 3;
@@ -544,11 +534,57 @@ export interface AiAuditFinding {
   title: string;
   detail: string;
   suggestedValue: string;
+  /** "clear" explicitly clears a mistakenly filled field via a 1-click button */
+  action?: "replace" | "clear";
 }
 
 export interface AiAuditResult {
   verdict: string;
   findings: AiAuditFinding[];
+}
+
+export interface BrainBlockedMapping {
+  id: string;
+  headerNorm: string;
+  headerLabel: string;
+  fieldKey: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface BrainValueRoleOverride {
+  valueNorm: string;
+  rawValue: string;
+  role: "person" | "business" | "city";
+  createdAt: string;
+}
+
+export interface BrainAuditMemory {
+  blockedMappings: BrainBlockedMapping[];
+  valueRoles: BrainValueRoleOverride[];
+}
+
+export interface WorkbookAuditFinding {
+  id: string;
+  severity: "error" | "warning" | "info";
+  category: "mapping" | "value-role" | "form-study" | "address" | "duplicate" | "memory";
+  title: string;
+  detail: string;
+  cellRef?: string;
+  colHeader?: string;
+  fieldKey?: string;
+  writtenValue?: string;
+  canSkipMapping?: boolean;
+  canClearField?: boolean;
+}
+
+export interface WorkbookAuditResult {
+  verdict: string;
+  checkedCells: number;
+  linkedFormSheets: number;
+  detectedPacketLabel?: string;
+  findings: WorkbookAuditFinding[];
+  auditedAt: string;
 }
 
 export interface AutoLearnCandidate {

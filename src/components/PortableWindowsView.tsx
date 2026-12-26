@@ -7,7 +7,6 @@ import {
   Monitor,
   Upload,
 } from "lucide-react";
-import { useOnlineStatus } from "../hooks/useOnlineStatus";
 import { usePWAInstall } from "../hooks/usePWAInstall";
 
 interface PortableWindowsViewProps {
@@ -25,7 +24,6 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
   onExportBackup,
   onImportBackup,
 }) => {
-  const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, install } = usePWAInstall();
   const importRef = useRef<HTMLInputElement>(null);
   const [swReady, setSwReady] = useState(false);
@@ -128,9 +126,9 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
         </h3>
         <div className="mt-4 grid grid-cols-2 md:grid-cols-4 gap-4 divide-y md:divide-y-0 md:divide-x divide-[#ECEFF4]">
           <div className="pt-2 md:pt-0">
-            <p className="text-xs text-[#64748B]">Connection</p>
-            <p className="mt-1 text-sm font-semibold text-[#0F172A]">
-              {isOnline ? "Online" : "Offline"}
+            <p className="text-xs text-[#64748B]">Mode</p>
+            <p className="mt-1 text-sm font-semibold text-[#106C43]">
+              100% Offline
             </p>
           </div>
           <div className="pt-2 md:pt-0 md:pl-4">

@@ -183,21 +183,18 @@ function createMainWindow() {
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
-      shell.openExternal(url);
-      return { action: "deny" };
-    }
-    if (/^(blob|data):/i.test(url)) {
+    if (/^blob:/i.test(url)) {
       return { action: "allow" };
     }
     return { action: "deny" };
   });
 
   win.webContents.on("will-navigate", (event, url) => {
-    if (/^https?:\/\//i.test(url) && !url.startsWith("http://localhost:3000")) {
-      event.preventDefault();
-      shell.openExternal(url);
-    }
+    const isAllowedLocal =
+      (isDev && url.startsWith("http://localhost:3000")) ||
+      url.startsWith(`${APP_PROTOCOL}://${APP_HOST}/`);
+    if (isAllowedLocal) return;
+    event.preventDefault();
   });
 
   win.webContents.on("did-fail-load", (_event, errorCode, _errorDescription, _validatedURL, isMainFrame) => {
@@ -255,9 +252,57 @@ if (!hasSingleInstanceLock) {
 
 // ---------- Portable Folder Vault & Native PDF/XLSX IPC ----------
 
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+function sanitizePacketSegment(raw, maxLen = 72) {
+  let cleaned = String(raw || "")
+    .replace(/\.\.+/g, "_")
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/g, "");
+  cleaned = cleaned.slice(0, maxLen).replace(/[. ]+$/g, "");
+  if (!cleaned) return "Packet";
+  const baseCheck = cleaned.split(".")[0];
+  if (WINDOWS_RESERVED_NAME_RE.test(baseCheck)) {
+    cleaned = `_${cleaned}`;
+  }
+  return cleaned;
+}
+
+function sanitizeSafeFileName(raw, requiredExt, fallbackStem = "SheetBridge_Output") {
+  const ext = requiredExt.startsWith(".") ? requiredExt : `.${requiredExt}`;
+  const rawStr = String(raw || "").trim();
+  const baseName = path.basename(rawStr.replace(/\\/g, "/"));
+  const withoutExt = baseName.toLowerCase().endsWith(ext.toLowerCase())
+    ? baseName.slice(0, -ext.length)
+    : baseName;
+  const safeStem = sanitizePacketSegment(withoutExt || fallbackStem, 110);
+  return `${safeStem}${ext}`;
+}
+
+function resolveInsideDir(baseDir, fileName) {
+  const safeName = sanitizePacketSegment(path.basename(String(fileName || "").replace(/\\/g, "/")), 120);
+  const resolvedBase = path.resolve(baseDir);
+  const fullPath = path.resolve(resolvedBase, safeName);
+  const baseWithSep = resolvedBase.endsWith(path.sep) ? resolvedBase : resolvedBase + path.sep;
+  if (!fullPath.startsWith(baseWithSep)) {
+    throw new Error("Invalid output file path.");
+  }
+  return fullPath;
+}
+
+function lockDownHiddenWindow(win) {
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event) => {
+    event.preventDefault();
+  });
+}
+
 function getMasterFilePath(id) {
-  const safeId = String(id || "workbook").replace(/[^a-zA-Z0-9._-]/g, "_");
-  return path.join(getPortableDirs().masterDir, `${safeId}.xlsx`);
+  const rawId = String(id || "workbook").replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.\.+/g, "_");
+  const safeName = sanitizeSafeFileName(rawId, ".xlsx", "workbook");
+  return resolveInsideDir(getPortableDirs().masterDir, safeName);
 }
 
 function getStateFilePath() {
@@ -305,10 +350,12 @@ function getLocalDateStamp() {
 
 ipcMain.handle("sheetbridge:save-backup", async (_event, payload) => {
   try {
-    const defaultName = String(
-      payload?.fileName || `SheetBridge_Backup_${getLocalDateStamp()}.json`
-    ).replace(/[\\/:*?"<>|]/g, "_");
-    const filePath = path.join(getPortableDirs().backupsDir, defaultName);
+    const defaultName = sanitizeSafeFileName(
+      payload?.fileName || `SheetBridge_Backup_${getLocalDateStamp()}.json`,
+      ".json",
+      `SheetBridge_Backup_${getLocalDateStamp()}`
+    );
+    const filePath = resolveInsideDir(getPortableDirs().backupsDir, defaultName);
     await fs.promises.writeFile(filePath, String(payload?.jsonText || "{}"), "utf8");
     return { saved: true, filePath };
   } catch (err) {
@@ -352,8 +399,8 @@ ipcMain.handle("sheetbridge:delete-working-copy", async (_event, id) => {
 
 ipcMain.handle("sheetbridge:save-output-xlsx", async (_event, payload) => {
   try {
-    const defaultName = String(payload?.fileName || "SheetBridge_Output.xlsx").replace(/[\\/:*?"<>|]/g, "_");
-    const defaultPath = path.join(getPortableDirs().exportsDir, defaultName);
+    const defaultName = sanitizeSafeFileName(payload?.fileName, ".xlsx", "SheetBridge_Output");
+    const defaultPath = resolveInsideDir(getPortableDirs().exportsDir, defaultName);
     const res = await dialog.showSaveDialog(mainWindow || undefined, {
       title: "Save Output Excel Workbook (Master File Untouched)",
       defaultPath,
@@ -393,6 +440,7 @@ async function renderHtmlJobsToPdfFiles(jobs = []) {
         sandbox: true,
       },
     });
+    lockDownHiddenWindow(printWin);
 
     const marginMap = { narrow: 0.3, normal: 0.5, wide: 0.78 };
     for (const job of jobs) {
@@ -446,6 +494,7 @@ ipcMain.handle("sheetbridge:print-html", async (_event, payload) => {
         sandbox: true,
       },
     });
+    lockDownHiddenWindow(printWin);
     await printWin.loadFile(tempHtml);
     const printed = await new Promise((resolve) => {
       printWin.webContents.print(
@@ -474,8 +523,8 @@ ipcMain.handle("sheetbridge:print-html", async (_event, payload) => {
 
 ipcMain.handle("sheetbridge:export-pdf", async (_event, payload) => {
   try {
-    const defaultName = String(payload?.fileName || "SheetBridge_Forms.pdf").replace(/[\\/:*?"<>|]/g, "_");
-    const defaultPath = path.join(getPortableDirs().exportsDir, defaultName);
+    const defaultName = sanitizeSafeFileName(payload?.fileName, ".pdf", "SheetBridge_Forms");
+    const defaultPath = resolveInsideDir(getPortableDirs().exportsDir, defaultName);
     const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
       title: "Export Forms to PDF",
       defaultPath,
@@ -571,8 +620,8 @@ ipcMain.handle("sheetbridge:check-excel-available", async () => {
 
 ipcMain.handle("sheetbridge:open-in-excel", async (_event, payload) => {
   try {
-    const safeName = String(payload?.fileName || "SheetBridge_Filled.xlsx").replace(/[\\/:*?"<>|]/g, "_");
-    const targetPath = path.join(getPortableDirs().exportsDir, safeName);
+    const safeName = sanitizeSafeFileName(payload?.fileName, ".xlsx", "SheetBridge_Filled");
+    const targetPath = resolveInsideDir(getPortableDirs().exportsDir, safeName);
     await fs.promises.writeFile(targetPath, Buffer.from(payload?.data || []));
     const err = await shell.openPath(targetPath);
     if (err) return { opened: false, error: err };
@@ -635,8 +684,12 @@ function runExcelPdfExportJobs(jobs, timeoutMs = 180000) {
     "            }",
     "            $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
     "          } else {",
-    "            $wb.Worksheets.Item([string[]]$valid).Select()",
-    "            $wb.ActiveSheet.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
+    "            try {",
+    "              $wb.Worksheets.Item([string[]]$valid).Select()",
+    "              $wb.ActiveSheet.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
+    "            } catch {",
+    "              $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
+    "            }",
     "          }",
     "        } else {",
     "          $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
@@ -723,9 +776,8 @@ ipcMain.handle("sheetbridge:export-pdf-native-excel", async (_event, payload) =>
 
   let tempXlsx = null;
   try {
-    const rawName = String(payload?.fileName || "SheetBridge_Forms.pdf").replace(/[\\/:*?"<>|]/g, "_");
-    const defaultName = rawName.toLowerCase().endsWith(".pdf") ? rawName : `${rawName}.pdf`;
-    const defaultPath = path.join(getPortableDirs().exportsDir, defaultName);
+    const defaultName = sanitizeSafeFileName(payload?.fileName, ".pdf", "SheetBridge_Forms");
+    const defaultPath = resolveInsideDir(getPortableDirs().exportsDir, defaultName);
     let targetPdfPath = defaultPath;
 
     if (payload?.autoSaveInExportsDir) {
@@ -733,7 +785,7 @@ ipcMain.handle("sheetbridge:export-pdf-native-excel", async (_event, payload) =>
         const stem = defaultName.replace(/\.pdf$/i, "");
         const now = new Date();
         const stamp = `${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
-        targetPdfPath = path.join(getPortableDirs().exportsDir, `${stem}_${stamp}.pdf`);
+        targetPdfPath = resolveInsideDir(getPortableDirs().exportsDir, `${stem}_${stamp}.pdf`);
       }
     } else {
       const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
@@ -812,11 +864,15 @@ ipcMain.handle("sheetbridge:export-batch-pdfs-native-excel", async (_event, payl
 
     for (let i = 0; i < jobsInput.length; i++) {
       const item = jobsInput[i] || {};
-      const safePdfName = String(item.fileName || `SheetBridge_Packet_${i + 1}.pdf`).replace(/[\\/:*?"<>|]/g, "_");
-      const safeXlsxName = String(item.xlsxFileName || safePdfName.replace(/\.pdf$/i, ".xlsx")).replace(/[\\/:*?"<>|]/g, "_");
-      const pdfPath = path.join(outDir, safePdfName.toLowerCase().endsWith(".pdf") ? safePdfName : `${safePdfName}.pdf`);
+      const safePdfName = sanitizeSafeFileName(item.fileName, ".pdf", `SheetBridge_Packet_${i + 1}`);
+      const safeXlsxName = sanitizeSafeFileName(
+        item.xlsxFileName || safePdfName.replace(/\.pdf$/i, ".xlsx"),
+        ".xlsx",
+        `SheetBridge_Packet_${i + 1}`
+      );
+      const pdfPath = resolveInsideDir(outDir, safePdfName);
       const xlsxPath = saveCopies
-        ? path.join(outDir, safeXlsxName.toLowerCase().endsWith(".xlsx") ? safeXlsxName : `${safeXlsxName}.xlsx`)
+        ? resolveInsideDir(outDir, safeXlsxName)
         : path.join(os.tmpdir(), `sheetbridge_batch_${process.pid}_${Date.now()}_${i}.xlsx`);
 
       await fs.promises.writeFile(xlsxPath, Buffer.from(item.data || []));
@@ -863,26 +919,6 @@ ipcMain.handle("sheetbridge:export-batch-pdfs-native-excel", async (_event, payl
     }
   }
 });
-
-function sanitizePacketSegment(raw, maxLen = 72) {
-  const cleaned = String(raw || "")
-    .replace(/\.\.+/g, "_")
-    .replace(/[<>:"/\\|?*\x00-\x1F]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/[. ]+$/g, "");
-  return cleaned.slice(0, maxLen).replace(/[. ]+$/g, "") || "Packet";
-}
-
-function resolveInsideDir(baseDir, fileName) {
-  const safeName = sanitizePacketSegment(fileName, 120);
-  const fullPath = path.resolve(baseDir, safeName);
-  const baseWithSep = path.resolve(baseDir) + path.sep;
-  if (!fullPath.startsWith(baseWithSep)) {
-    throw new Error("Invalid output file path.");
-  }
-  return fullPath;
-}
 
 ipcMain.handle("sheetbridge:export-full-packet-folder", async (_event, payload) => {
   try {

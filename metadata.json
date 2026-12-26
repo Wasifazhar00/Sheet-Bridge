@@ -1,6 +1,6 @@
 {
   "name": "SheetBridge",
-  "description": "Offline-first portable PDF text extractor that maps fields from flat PDFs straight into Excel master sheets, with optional online search lookup.",
+  "description": "100% offline portable PDF text extractor and intelligent Excel form assistant for English, Urdu, and bilingual documents.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

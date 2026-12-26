@@ -81,6 +81,65 @@ function getRowMergesMap(ws: XLSX.WorkSheet): Map<number, XLSX.Range[]> {
   return map;
 }
 
+export interface WorksheetMergeSpan {
+  startRow: number; // 1-based
+  endRow: number;   // 1-based
+  startCol: number; // 0-based
+  endCol: number;   // 0-based
+}
+
+export interface WorksheetMergeIndex {
+  spans: WorksheetMergeSpan[];
+  getSpan(row1: number, col0: number): WorksheetMergeSpan | null;
+}
+
+/**
+ * Returns true when a cell contains solely a visual delimiter separating a label from its value cell.
+ */
+export function isSeparatorOnlyText(raw: string): boolean {
+  const s = raw.trim();
+  return s.length > 0 && s.length <= 3 && /^[:：=\-–—|]+$/.test(s);
+}
+
+/**
+ * Parses `<mergeCells>` from raw worksheet XML into a fast row/col lookup index.
+ */
+export function parseWorksheetMergesFromXml(sheetXml: string): WorksheetMergeIndex {
+  const spans: WorksheetMergeSpan[] = [];
+  const byRow = new Map<number, WorksheetMergeSpan[]>();
+  const mergeRe = /<mergeCell\b[^>]*\bref="([A-Z]+)(\d+):([A-Z]+)(\d+)"[^>]*\/?>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = mergeRe.exec(sheetXml)) !== null) {
+    const startCol = colLettersToIndex(m[1].toUpperCase());
+    const startRow = parseInt(m[2], 10);
+    const endCol = colLettersToIndex(m[3].toUpperCase());
+    const endRow = parseInt(m[4], 10);
+    if (endRow - startRow > 250) continue;
+    const span: WorksheetMergeSpan = { startRow, endRow, startCol, endCol };
+    spans.push(span);
+    for (let r = startRow; r <= endRow; r++) {
+      let arr = byRow.get(r);
+      if (!arr) {
+        arr = [];
+        byRow.set(r, arr);
+      }
+      arr.push(span);
+    }
+  }
+  return {
+    spans,
+    getSpan(row1: number, col0: number): WorksheetMergeSpan | null {
+      const list = byRow.get(row1);
+      if (!list) return null;
+      for (let i = 0; i < list.length; i++) {
+        const sp = list[i];
+        if (col0 >= sp.startCol && col0 <= sp.endCol) return sp;
+      }
+      return null;
+    },
+  };
+}
+
 /**
  * Extracts exact sheet name -> zip XML path mapping from xl/workbook.xml + xl/_rels/workbook.xml.rels
  */
@@ -275,8 +334,115 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   if (/(e[\s-]*remit|remittance|remitter)/i.test(low) && !/(remit|remittance|remitter)/.test(fk)) {
     score -= 95;
   }
-  // Account Title vs Customer Name
+  // Account Title vs Customer Name (and Job Title vs Account Title!)
   if (/(account\s*title|title\s*of|^title$)/.test(low) && fk === "name_as_per_cnic") score -= 65;
+  if (/\bjob\s*title\b/.test(low) && (fk === "title_of_account" || fk === "name_as_per_cnic")) score -= 95;
+  if (/\bjob\s*title\b/.test(low) && fk === "designation") score += 22;
+
+  // Product / Scheme / Account Type vs Customer Name / Title / Business
+  if (/\b(product(\s*name)?|scheme|account\s*type|a\/?c\s*type)\b/.test(low) && (fk === "name_as_per_cnic" || fk === "title_of_account" || fk === "business_name" || fk === "employer_name")) {
+    score -= 95;
+  }
+
+  // Bank / Branch / Officer / Manager / Verifier vs Customer personal & address fields
+  const isBankOrBranchLabel = /\b(bank\s*name|bank\s*address|branch(\s*name|\s*code|\s*address|\s*adress)?|br\.?\s*(code|name))\b/.test(low);
+  if (
+    isBankOrBranchLabel &&
+    (fk === "name_as_per_cnic" ||
+      fk === "title_of_account" ||
+      fk === "full_name" ||
+      fk === "father_husband_name" ||
+      fk === "mother_name" ||
+      fk === "identity_no" ||
+      fk === "present_address" ||
+      fk === "permanent_address" ||
+      fk === "present_city" ||
+      fk === "permanent_city")
+  ) {
+    score -= 95;
+  }
+  const isStaffOfficerLabel = /\b(opening\s*officer|account\s*opening\s*officer|relationship\s*manager|branch\s*manager|prepared\s*by|checked\s*by|verified\s*by|approved\s*by|authorized\s*signatory|officer\s*name)\b/.test(low);
+  if (
+    isStaffOfficerLabel &&
+    (fk === "name_as_per_cnic" ||
+      fk === "title_of_account" ||
+      fk === "full_name" ||
+      fk === "father_husband_name" ||
+      fk === "mother_name" ||
+      fk === "next_of_kin_name")
+  ) {
+    score -= 95;
+  }
+
+  // Place of Birth vs Date of Birth vs Present City vs CNIC
+  const isPobLabel = /\b(place\s+of\s+birth|birth\s*place|birth\s*city|pob|city\s+of\s+birth)\b/.test(low);
+  if (isPobLabel && (fk === "date_of_birth" || fk === "present_city" || fk === "permanent_city" || fk === "identity_no" || fk === "present_address")) {
+    score -= 90;
+  }
+  if (isPobLabel && fk === "place_of_birth") score += 20;
+
+  // CNIC / Identity No (without issue/expiry/date/name) vs City / Place / Dates / Account# / CIF
+  const isBareCnic =
+    /\b(cnic|snic|nicop|poc|national\s*id|identity\s*(no|number|card)|id\s*card|shanakhti)\b/.test(low) &&
+    !/(issue|expiry|expired|valid|date|doi|doe|name|title|copy|status|type|kin|nominee|nok|father|mother|husband|provider|guardian|branch)/.test(low);
+  if (
+    isBareCnic &&
+    (fk === "present_city" ||
+      fk === "permanent_city" ||
+      fk === "place_of_birth" ||
+      fk === "cnic_issue_date" ||
+      fk === "cnic_expiry_date" ||
+      fk === "date_of_birth" ||
+      fk === "opening_date" ||
+      fk === "name_as_per_cnic" ||
+      fk === "title_of_account" ||
+      fk === "account_number" ||
+      fk === "cif_no" ||
+      fk === "mobile_no" ||
+      fk === "email_address")
+  ) {
+    score -= 95;
+  }
+  if (isBareCnic && fk === "identity_no") score += 20;
+
+  // City / District / Tehsil / Town vs CNIC / Address / Name / Title / POB
+  const isCityOnlyLabel =
+    /\b(city|district|tehsil|town|shehar|distt)\b/.test(low) &&
+    !/(address|adress|birth|pob|place\s+of\s+birth|street|house|mohallah|plot|road|sector|branch|bank)/.test(low);
+  if (
+    isCityOnlyLabel &&
+    (fk === "identity_no" ||
+      fk === "present_address" ||
+      fk === "permanent_address" ||
+      fk === "business_address" ||
+      fk === "name_as_per_cnic" ||
+      fk === "title_of_account" ||
+      fk === "place_of_birth" ||
+      fk === "account_number" ||
+      fk === "mobile_no" ||
+      fk === "email_address")
+  ) {
+    score -= 95;
+  }
+
+  // Account Number vs CIF vs CNIC vs Mobile
+  if (/\bcif\b/.test(low) && (fk === "account_number" || fk === "identity_no" || fk === "mobile_no")) score -= 85;
+  if (/\b(account|acct|acc|a\/?c)\s*(no|num|number|#)\b/.test(low) && (fk === "cif_no" || fk === "identity_no" || fk === "mobile_no")) {
+    score -= 85;
+  }
+
+  // Income / Salary / Turnover vs Source of Income / Name / Address
+  if (/\b(monthly\s*income|annual\s*income|salary|gross\s*income|turnover)\b/.test(low) && !/source/.test(low) && (fk === "source_of_income" || fk === "occupation" || fk === "name_as_per_cnic" || fk === "title_of_account")) {
+    score -= 80;
+  }
+  if (/\bsource\s+of\s+(income|funds?)\b/.test(low) && (fk === "monthly_income" || fk === "name_as_per_cnic" || fk === "title_of_account")) {
+    score -= 85;
+  }
+
+  // Marital Status / Gender / Religion / Nationality / Zakat / FATCA / PEP isolated from Names, Titles, CNIC, Address
+  if (/\b(marital\s*status|gender|sex|religion|nationality|zakat|fatca|pep)\b/.test(low) && (fk === "name_as_per_cnic" || fk === "title_of_account" || fk === "identity_no" || fk === "present_address" || fk === "permanent_address" || fk === "present_city")) {
+    score -= 95;
+  }
 
   return score;
 }
@@ -482,27 +648,48 @@ function detectVerticalKeyValueSheet(
     // Skip full-width merged title banner rows
     if (endCol - c >= 2) continue;
 
-    const valueCol = endCol + 1;
-    if (valueCol > maxC + 2) continue;
-    const valueAddr = XLSX.utils.encode_cell({ r, c: valueCol });
-    const valCell = ws[valueAddr] as XLSX.CellObject | undefined;
-    const valText =
+    let valueCol = endCol + 1;
+    if (valueCol > maxC + 3) continue;
+    let valueAddr = XLSX.utils.encode_cell({ r, c: valueCol });
+    let valCell = ws[valueAddr] as XLSX.CellObject | undefined;
+    let valText =
       valCell && !valCell.f && valCell.v !== undefined && valCell.v !== null
         ? String(valCell.w ?? valCell.v).trim()
         : "";
+
+    // If the immediate right cell is a pure separator (":", "=", "-"), step right once to the actual value cell
+    if (valCell && !valCell.f && isSeparatorOnlyText(valText)) {
+      valueCol = endCol + 2;
+      if (valueCol > maxC + 3) continue;
+      valueAddr = XLSX.utils.encode_cell({ r, c: valueCol });
+      valCell = ws[valueAddr] as XLSX.CellObject | undefined;
+      valText =
+        valCell && !valCell.f && valCell.v !== undefined && valCell.v !== null
+          ? String(valCell.w ?? valCell.v).trim()
+          : "";
+    }
+
     const isFormulaVal = Boolean(valCell?.f);
 
-    // Value cell should NOT look like a trailing-colon label of its own
-    if (valText && /[:：]\s*$/.test(valText)) continue;
+    // Value cell should NOT look like a trailing-colon label, separator, OR another banking label
+    // (prevents e.g. "Place of Birth | CNIC" from picking the "CNIC" label cell as a value slot!)
+    if (valText && (/[:：]\s*$/.test(valText) || isSeparatorOnlyText(valText))) continue;
 
     const hasColon = /[:：]\s*$/.test(rawText);
     const hasHintWord =
-      /\b(name|cnic|nic|account|title|address|adress|father|mother|husband|business|source|fund|funds|provider|relation|capacity|branch|mobile|phone|email|dob|birth|gender|city|district|tehsil|iban|cif|occupation|salary|income|designation|employer|nominee|kin|religion|marital|nationality|passport|ntn)\b/i.test(
+      /\b(name|cnic|nic|account|title|address|adress|father|mother|husband|business|source|fund|funds|provider|relation|capacity|branch|mobile|phone|email|dob|birth|gender|city|district|tehsil|cif|occupation|salary|income|designation|employer|nominee|kin|religion|marital|nationality|passport|ntn)\b/i.test(
         rawText
       );
     const suggestion = suggestFieldKeyForLabel(rawText, template, customSynonyms);
     const looksLikeLabel = suggestion.confidence >= 64 || hasColon || hasHintWord;
     if (!looksLikeLabel) continue;
+
+    if (!isFormulaVal && valText && valText.length >= 2 && valText.length <= 42) {
+      const valAsLabel = suggestFieldKeyForLabel(valText, template, customSynonyms);
+      if (valAsLabel.fieldKey && valAsLabel.confidence >= 80 && valAsLabel.fieldKey !== suggestion.fieldKey) {
+        continue;
+      }
+    }
 
     let stats = colStats.get(c);
     if (!stats) {
@@ -541,7 +728,7 @@ function detectVerticalKeyValueSheet(
 
   const validCols: CandidateColStats[] = [];
   for (const cand of colStats.values()) {
-    if (cand.distinctLabels.size >= 4 && cand.distinctMapped.size >= 2) {
+    if (cand.distinctLabels.size >= 3 && cand.distinctMapped.size >= 2) {
       validCols.push(cand);
     }
   }
@@ -563,8 +750,10 @@ function detectVerticalKeyValueSheet(
     if (reservedValueCols.has(cand.col)) continue;
     if (chosenCols.some((ch) => cand.col === ch.col + 1)) continue;
     chosenCols.push(cand);
+    for (const item of cand.items) {
+      if (typeof item.valueColIndex === "number") reservedValueCols.add(item.valueColIndex);
+    }
     reservedValueCols.add(cand.col + 1);
-    if (chosenCols.length >= 2) break;
   }
 
   const columns = chosenCols.flatMap((ch) => ch.items);
@@ -577,7 +766,9 @@ function detectVerticalKeyValueSheet(
     distinctAll.add(col.header.toLowerCase());
     if (col.mappedFieldKey) distinctMappedAll.add(col.mappedFieldKey);
   }
-  const isVertical = distinctAll.size >= 5 && distinctMappedAll.size >= 3;
+  const isVertical =
+    (distinctAll.size >= 5 && distinctMappedAll.size >= 3) ||
+    (multiRowFilledCols < 2 && distinctAll.size >= 3 && distinctMappedAll.size >= 2);
 
   return {
     isVertical,
@@ -794,19 +985,27 @@ function extractFormSlots(
     const suggestion = suggestFieldKeyForLabel(rawText, template, customSynonyms);
     if (!suggestion.fieldKey || suggestion.confidence < 72) continue;
 
-    // Target value cell is immediately after the merged span of this label cell
-    const targetCol = findMergeEndCol(r, c) + 1;
+    // Target value cell is immediately after the merged span of this label cell (skipping separator-only cell)
+    let targetCol = findMergeEndCol(r, c) + 1;
     if (targetCol > maxC + 4) continue;
-    const targetAddr = XLSX.utils.encode_cell({ r, c: targetCol });
+    let targetAddr = XLSX.utils.encode_cell({ r, c: targetCol });
+    let targetCell = ws[targetAddr];
+    let currentValue = targetCell?.v !== undefined && targetCell?.v !== null ? String(targetCell.v).trim() : "";
+    if (!targetCell?.f && isSeparatorOnlyText(currentValue)) {
+      targetCol += 1;
+      if (targetCol > maxC + 4) continue;
+      targetAddr = XLSX.utils.encode_cell({ r, c: targetCol });
+      targetCell = ws[targetAddr];
+      currentValue = targetCell?.v !== undefined && targetCell?.v !== null ? String(targetCell.v).trim() : "";
+    }
     if (seenAddr.has(targetAddr)) continue;
 
-    const targetCell = ws[targetAddr];
     const hasFormula = Boolean(targetCell?.f);
     const formula = targetCell?.f ? String(targetCell.f) : undefined;
-    const currentValue = targetCell?.v !== undefined && targetCell?.v !== null ? String(targetCell.v).trim() : "";
 
-    // Don't pick another text label as a value cell
+    // Don't pick another text label or separator as a value cell
     if (!hasFormula && currentValue) {
+      if (/[:：]\s*$/.test(currentValue) || isSeparatorOnlyText(currentValue)) continue;
       const nextMatch = suggestFieldKeyForLabel(currentValue, template, customSynonyms);
       if (nextMatch.confidence >= 84 && nextMatch.fieldKey !== suggestion.fieldKey) {
         continue;
@@ -834,7 +1033,7 @@ function extractFormSlots(
 }
 
 function chooseDefaultMatchColumn(columns: WorkbookColumnInfo[]): string {
-  const priority = ["account_number", "iban", "identity_no", "cif_no"];
+  const priority = ["account_number", "identity_no", "cif_no"];
   for (const key of priority) {
     const col = columns.find((c) => c.mappedFieldKey === key && !c.isFormulaColumn);
     if (col) return col.header;

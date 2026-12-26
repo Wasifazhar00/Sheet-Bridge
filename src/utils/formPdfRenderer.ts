@@ -1510,8 +1510,12 @@ export function buildPrintableDocumentHtml(
 
       const imagesHtml = (page.images || [])
         .map((img) => {
+          const dataUrl = String(img.dataUrl || "").trim();
+          if (!/^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/=\s]+$/i.test(dataUrl)) {
+            return "";
+          }
           const rect = computeImageOffsetRect(img, page);
-          return `<img src="${img.dataUrl}" alt="" class="sheet-drawing" style="left:${rect.leftPct.toFixed(2)}%;top:${rect.topPx}px;width:${rect.widthPx}px;height:${rect.heightPx}px;" />`;
+          return `<img src="${escapeHtml(dataUrl)}" alt="" class="sheet-drawing" style="left:${rect.leftPct.toFixed(2)}%;top:${rect.topPx}px;width:${rect.widthPx}px;height:${rect.heightPx}px;" />`;
         })
         .join("");
 

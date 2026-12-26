@@ -5,6 +5,7 @@ import type {
   FieldType,
 } from "../types";
 import { normalizeForMatching } from "./urduText";
+import { parseFlexibleDate } from "./validation";
 
 const CUSTOM_SYNONYMS_KEY = "sheetbridge_custom_synonyms_v1";
 const AI_CONFIG_KEY = "sheetbridge_ai_tools_config_v1";
@@ -142,16 +143,16 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
     "place of birth", "pob", "birth place", "birthplace", "city of birth", "jagah paidaish", "جائے پیدائش",
   ],
   cnic_issue_date: [
-    "cnic issue date", "issue date", "date of issue", "issued on", "issuance date", "اجراء کی تاریخ",
+    "cnic issue date", "issue date", "date of issue", "issued on", "issuance date", "doi", "id issue date", "اجراء کی تاریخ",
   ],
   cnic_expiry_date: [
     "cnic expiry date", "expiry date", "date of expiry", "valid till", "valid upto", "valid until",
-    "exp date", "expiration date", "میعاد ختم",
+    "exp date", "expiration date", "doe", "id expiry date", "میعاد ختم",
   ],
   mobile_no: [
     "mobile", "mobile no", "mobile number", "mob", "mob no", "cell", "cell no", "cell number",
     "phone", "phone no", "phone number", "contact", "contact no", "contact number",
-    "tel", "telephone", "rabta number", "موبائل", "فون نمبر",
+    "tel", "telephone", "whatsapp", "whatsapp no", "rabta number", "موبائل", "فون نمبر",
   ],
   email_address: [
     "email", "e-mail", "email address", "email id", "mail id", "ای میل",
@@ -163,7 +164,7 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
   permanent_address: [
     "permanent address", "perm address", "home address", "native address", "mustaqil pata", "مستقل پتہ",
   ],
-  present_city: ["present city", "current city", "city", "town", "municipality", "shehar", "شہر"],
+  present_city: ["present city", "current city", "city", "town", "municipality", "district", "tehsil", "shehar", "شہر", "ضلع", "تحصیل"],
   permanent_city: ["permanent city", "perm city", "home city"],
   gender: ["gender", "sex", "jins", "جنس"],
   religion: ["religion", "faith", "creed", "mazhab", "مذہب"],
@@ -172,21 +173,21 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
   residence_status: ["residence status", "residency", "resident status", "residential status", "رہائشی حیثیت"],
   occupation: ["occupation", "occ", "profession", "job", "employment type", "vocation", "pesha", "پیشہ"],
   employer_name: [
-    "employer name", "employer", "company name", "company", "organization", "org name", "workplace", "آجر کا نام",
+    "employer name", "employer", "company name", "company", "organization", "org name", "workplace", "office name", "آجر کا نام",
   ],
-  designation: ["designation", "desig", "rank", "post", "job title", "position", "عہدہ"],
-  department: ["department", "dept", "division", "محکمہ"],
+  designation: ["designation", "desig", "rank", "post", "job title", "position", "grade", "role", "عہدہ"],
+  department: ["department", "dept", "division", "section", "محکمہ"],
   monthly_income: [
     "monthly income", "income", "salary", "monthly salary", "gross income", "annual income",
-    "remuneration", "emoluments", "earnings", "mahana amadni", "tankhwa", "آمدنی",
+    "estimated income", "expected turnover", "remuneration", "emoluments", "earnings", "mahana amadni", "tankhwa", "آمدنی",
   ],
-  account_type: ["account type", "type of account", "product", "product name", "scheme", "acc type", "اکاؤنٹ کی قسم"],
+  account_type: ["account type", "type of account", "product", "product name", "scheme", "acc type", "a/c type", "اکاؤنٹ کی قسم"],
   currency: ["currency", "ccy", "curr", "account currency", "کرنسی"],
-  opening_date: ["opening date", "account opening date", "date of opening", "a/c opening date", "date op", "تاریخ"],
+  opening_date: ["opening date", "account opening date", "date of opening", "a/c opening date", "date op", "form date", "application date", "تاریخ"],
   branch: ["branch", "branch name", "branch code", "br code", "br name", "برانچ"],
-  opening_officer: ["opening officer", "account opening officer", "officer", "officer name", "prepared by"],
+  opening_officer: ["opening officer", "account opening officer", "officer", "officer name", "prepared by", "verified by", "checked by"],
   zakat_exempted: ["zakat", "zkt", "zakat exempt", "zakat exempted", "cz 50", "cz50", "زکوٰۃ"],
-  next_of_kin_name: ["next of kin", "nok", "nok name", "nominee", "nominee name", "kin name", "waris ka naam"],
+  next_of_kin_name: ["next of kin", "nok", "nok name", "nominee", "nominee name", "kin name", "emergency contact name", "waris ka naam"],
   next_of_kin_cnic: ["next of kin cnic", "nok cnic", "nominee cnic", "nok id"],
   next_of_kin_relation: ["next of kin relation", "nok relation", "nominee relation", "relationship", "waris se rishta"],
   next_of_kin_contact: ["next of kin contact", "nok contact", "nok mobile", "nominee contact", "nominee mobile"],
@@ -223,6 +224,15 @@ const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["business", "company", "firm", "shop", "employer", "organization", "org"], ["title", "father", "mother", "kin", "nominee"]],
   [["operating", "instruction", "instructions", "mandate", "marital"], ["designation", "desig", "rank", "post", "job"]],
   [["provider", "beneficial"], ["father", "mother", "kin", "nominee", "branch", "employer"]],
+  [["job", "designation", "desig", "post", "rank", "position"], ["account", "ac", "acc", "acct"]],
+  [["place", "city", "town", "tehsil", "district"], ["date", "dob", "issue", "expiry", "expired", "valid"]],
+  [["product", "scheme", "category"], ["customer", "applicant", "holder", "father", "mother", "kin", "nominee"]],
+  [["branch", "bank", "br"], ["customer", "applicant", "holder", "father", "mother", "present", "permanent", "residential", "home"]],
+  [["officer", "manager", "prepared", "checked", "verified", "approved"], ["customer", "applicant", "holder", "father", "mother", "title"]],
+  [["business", "company", "firm", "shop", "employer", "office"], ["present", "permanent", "home", "residential"]],
+  [["source", "funds", "income", "salary", "turnover"], ["cnic", "nic", "identity", "address", "city", "title", "father", "mother"]],
+  [["father", "husband", "guardian", "mother", "walid", "walida", "shohar"], ["account", "title", "branch", "cnic"]],
+  [["landline", "ptcl", "fax"], ["email", "mail", "cnic", "address"]],
 ];
 
 let loadedPack: SemanticPackJson | null = null;
@@ -344,8 +354,6 @@ const normalizeBasicCache = new Map<string, string>();
 const canonicalizeCache = new Map<string, CanonicalPhraseResult>();
 const embedPhraseCache = new Map<string, Float64Array | null>();
 const fieldEvalPlanCache = new Map<string, FieldEvalPlan>();
-const EMPTY_SYNONYMS: CustomSynonymEntry[] = [];
-let semanticScoreCache = new WeakMap<CustomSynonymEntry[], Map<string, SemanticMatchResult>>();
 const customSynonymIndexCache = new WeakMap<
   CustomSynonymEntry[],
   Map<string, { norm: string; phrase: string; targetLabel: string }[]>
@@ -374,7 +382,6 @@ function hydratePack(pack: SemanticPackJson, sizeBytes: number): void {
   canonicalizeCache.clear();
   embedPhraseCache.clear();
   fieldEvalPlanCache.clear();
-  semanticScoreCache = new WeakMap<CustomSynonymEntry[], Map<string, SemanticMatchResult>>();
   if (pack.gazetteer?.cities?.length) citySet = new Set(pack.gazetteer.cities);
   if (pack.gazetteer?.banks?.length) bankSet = new Set(pack.gazetteer.banks);
   if (pack.gazetteer?.occupations?.length) occupationSet = new Set(pack.gazetteer.occupations);
@@ -1034,39 +1041,6 @@ function scoreCanonicalLabelPair(
   return { score: 0, mechanism: "none", reason: "" };
 }
 
-export function scoreSemanticLabelPair(
-  pdfLabel: string,
-  targetCandidate: string,
-  targetKey?: string,
-  customSynonyms: CustomSynonymEntry[] = [],
-  mode: AiMiniToolsConfig["matchingMode"] = "balanced"
-): SemanticMatchResult {
-  const synCacheArr = customSynonyms.length === 0 ? EMPTY_SYNONYMS : customSynonyms;
-  let pairCache = semanticScoreCache.get(synCacheArr);
-  if (!pairCache) {
-    pairCache = new Map();
-    semanticScoreCache.set(synCacheArr, pairCache);
-  }
-  const hasSlash = pdfLabel.includes(" / ");
-  const cacheKey = `${mode}\0${targetKey ?? ""}\0${hasSlash ? "1" : "0"}\0${pdfLabel}\0${targetCandidate}`;
-  const cachedScore = lruGet(pairCache, cacheKey);
-  if (cachedScore !== undefined) return cachedScore;
-
-  const res = scoreCanonicalLabelPair(
-    pdfLabel,
-    canonicalizePhrase(pdfLabel),
-    hasSlash,
-    targetCandidate,
-    canonicalizePhrase(targetCandidate),
-    targetKey,
-    customSynonyms,
-    mode,
-    false
-  );
-  lruSet(pairCache, cacheKey, res);
-  return res;
-}
-
 function getFieldEvalPlan(
   fieldKey: string,
   fieldLabel: string,
@@ -1171,7 +1145,6 @@ export function explainFieldToLabel(
 
 export type DetectedEntityKind =
   | "cnic"
-  | "iban"
   | "mobile"
   | "email"
   | "date"
@@ -1191,13 +1164,9 @@ export function classifyValueEntity(raw: string): DetectedEntityKind {
   const lower = v.toLowerCase();
 
   if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v)) return "email";
-  if (/^PK\d{2}[A-Z]{4}\d{16}$/i.test(v.replace(/\s+/g, ""))) return "iban";
   if (/^\d{5}-\d{7}-\d$/.test(v) || /^\d{13}$/.test(v)) return "cnic";
   if (/^(?:\+92|0092|0)3\d{2}[-\s]?\d{7}$/.test(v)) return "mobile";
-  if (
-    /^\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}$/.test(v) ||
-    /^\d{1,2}[-\/.]\d{1,2}[-\/.]\d{4}$/.test(v)
-  ) {
+  if (!/^\d{1,4}$/.test(v) && parseFlexibleDate(v)) {
     return "date";
   }
   if (/^(male|female|transgender|m|f)$/i.test(v)) return "gender";
@@ -1275,23 +1244,6 @@ export function suggestOcrDigitRepair(
     }
   }
 
-  if (fieldKey === "iban") {
-    const compact = v.replace(/\s+/g, "").toUpperCase();
-    if (compact.length >= 22 && compact.startsWith("PK")) {
-      const fixedTail =
-        compact.slice(0, 2) +
-        fixDigitsOnly(compact.slice(2, 4)) +
-        compact.slice(4, 8) +
-        fixDigitsOnly(compact.slice(8));
-      if (fixedTail !== v && /^PK\d{2}[A-Z]{4}\d{16}$/.test(fixedTail)) {
-        return {
-          repaired: fixedTail,
-          reason: `Cleaned IBAN spacing & OCR digit confusion (${fixedTail})`,
-        };
-      }
-    }
-  }
-
   if (fieldKey === "mobile_no" || fieldKey === "next_of_kin_contact" || fieldType === "phone") {
     const fixed = fixDigitsOnly(v).replace(/[\s\-()]/g, "");
     let normalized = fixed;
@@ -1306,12 +1258,10 @@ export function suggestOcrDigitRepair(
   }
 
   if (fieldType === "date") {
+    // Do not corrupt valid named-month, Excel serial, or Urdu dates
+    if (parseFlexibleDate(v)) return null;
     const fixed = fixDigitsOnly(v).replace(/\./g, "/");
-    if (
-      fixed !== v &&
-      (/^\d{1,2}[-\/]\d{1,2}[-\/]\d{2,4}$/.test(fixed) ||
-        /^\d{4}[-\/]\d{1,2}[-\/]\d{1,2}$/.test(fixed))
-    ) {
+    if (fixed !== v && parseFlexibleDate(fixed)) {
       return {
         repaired: fixed,
         reason: `Repaired OCR characters inside date (${fixed})`,

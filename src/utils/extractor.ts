@@ -32,7 +32,7 @@ import {
 } from "./urduText";
 
 const DATE_REGEX =
-  /\b(\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}|\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4})\b/i;
+  /\b(\d{4}[-\/. ]\d{1,2}[-\/. ]\d{1,2}|\d{1,2}[-\/. ]\d{1,2}[-\/. ]\d{2,4}|\d{1,2}[-\/.,\s]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\/,.\s]+\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\/,.\s]+\d{1,2}[-\/,.\s]+\d{2,4}|[\d۰-۹]{1,2}\s+(?:جنوری|فروری|مارچ|اپریل|مئی|جون|جولائی|اگست|ستمبر|اکتوبر|نومبر|دسمبر)\s+[\d۰-۹]{2,4})\b/i;
 
 const CURRENCY_REGEX =
   /(?:USD|EUR|GBP|CAD|AUD|INR|PKR|Rs\.?|روپے|AED|SAR|SGD|JPY|CHF|[$€£¥₹])?\s*(-?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})|-?\d+(?:\.\d{1,2}))/;
@@ -40,7 +40,6 @@ const CURRENCY_REGEX =
 const EMAIL_REGEX = /\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/;
 const PHONE_REGEX = /(\+?\d[\d\s().\-]{7,}\d)/;
 const CNIC_REGEX = /\b\d{5}-\d{7}-\d\b/;
-const IBAN_REGEX = /\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b/;
 const NUMBER_REGEX = /(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)/;
 
 function escapeRegExp(str: string): string {
@@ -120,7 +119,6 @@ function scoreValuePlausibility(value: string, rule: FieldRule): number {
   if (rule.type === "date" && DATE_REGEX.test(v)) return 14;
   if (rule.type === "email" && EMAIL_REGEX.test(v)) return 16;
   if (rule.type === "phone" && PHONE_REGEX.test(v) && !CNIC_REGEX.test(v)) return 14;
-  if (rule.key.includes("iban") && IBAN_REGEX.test(v)) return 18;
   if ((rule.key.includes("cnic") || rule.key.includes("identity")) && CNIC_REGEX.test(v)) return 18;
   if (rule.type === "currency" && /\d/.test(v)) return 8;
   if (rule.type === "number" && /^\d[\d,.\s]*$/.test(v)) return 8;
@@ -556,26 +554,6 @@ function tryHeuristicMatch(rule: FieldRule, lines: PdfLine[]): ExtractedFieldVal
           page: line.page,
           column: line.column,
           confidence: 65,
-        };
-      }
-    }
-  }
-
-  if (rule.key === "iban" || rule.key.toLowerCase().includes("iban")) {
-    for (const line of lines) {
-      const m = line.text.replace(/\s+/g, "").match(/PK\d{2}[A-Z]{4}\d{16}/i);
-      if (m) {
-        return {
-          fieldId: rule.id,
-          key: rule.key,
-          label: rule.label,
-          type: rule.type,
-          value: m[0].toUpperCase(),
-          source: "heuristic",
-          matchedLine: line.text,
-          page: line.page,
-          column: line.column,
-          confidence: 75,
         };
       }
     }

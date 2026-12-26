@@ -3,6 +3,7 @@ import type {
   AiAuditResult,
   AiFieldSuggestion,
   AiMiniToolsConfig,
+  BrainAuditMemory,
   CustomSynonymEntry,
   ExtractedFieldValue,
   LearnedRule,
@@ -10,6 +11,8 @@ import type {
   SheetTemplate,
   WorkbookColumnInfo,
 } from "../types";
+import type { AccountPacketType } from "./accountPacketRules";
+import { auditContextMisplacements } from "./contextExpert";
 import {
   classifyValueEntity,
   DEFAULT_AI_TOOLS_CONFIG,
@@ -17,7 +20,7 @@ import {
   suggestOcrDigitRepair,
 } from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
-import { isValidIbanMod97 } from "./validation";
+import { parseFlexibleDate } from "./validation";
 
 export interface OfflineAiReadItem {
   key: string;
@@ -246,9 +249,6 @@ export const FIELD_ALIASES: Record<string, string[]> = {
     "account number", "account no", "acct no", "acc no", "a c no", "ac no", "acc#", "a c#",
     "bank account", "acnt no", "account id", "اکاؤنٹ نمبر", "کھاتہ نمبر",
   ],
-  iban: [
-    "iban", "iban no", "iban number", "international bank account number", "بین الاقوامی اکاؤنٹ نمبر",
-  ],
   cif_no: [
     "cif", "cif no", "cif number", "customer id", "cust id", "client id", "customer no", "سی آئی ایف",
   ],
@@ -321,33 +321,6 @@ export const FIELD_ALIASES: Record<string, string[]> = {
   opening_officer: ["opening officer", "account opening officer", "officer", "ao", "prepared by", "officer name"],
 };
 
-const PK_BANK_CODES: Record<string, string> = {
-  NBPA: "National Bank of Pakistan (NBP)",
-  HABB: "Habib Bank Limited (HBL)",
-  MUCB: "MCB Bank",
-  UNIL: "United Bank Limited (UBL)",
-  MEZN: "Meezan Bank",
-  ALFH: "Bank Alfalah",
-  ABPA: "Allied Bank Limited (ABL)",
-  BAHL: "Bank Al Habib",
-  FAYS: "Faysal Bank",
-  JSBL: "JS Bank",
-  BKIP: "BankIslami",
-  ASCM: "Askari Bank",
-  SCBL: "Standard Chartered Pakistan",
-  SIND: "Sindh Bank",
-  SAUD: "Silkbank",
-  SUMB: "Summit Bank",
-  SONE: "Soneri Bank",
-  MCIB: "MCB Islamic",
-  BOKH: "Bank of Khyber",
-  BPUN: "Bank of Punjab (BOP)",
-  NAYA: "NayaPay",
-  SADA: "SadaPay",
-  TMFB: "Easypaisa / Telenor Microfinance",
-  JCMA: "JazzCash / Mobilink Microfinance",
-};
-
 const MALE_NAMES = new Set([
   "muhammad", "mohammad", "mohammed", "m", "md", "ahmad", "ahmed", "ali", "fahad", "raza",
   "usman", "umar", "omer", "hassan", "hussain", "bilal", "zain", "saad", "kamran", "asad",
@@ -396,7 +369,6 @@ const COMMON_SPACING_FIXES: [RegExp, string][] = [
   [/\bINDIVI\s+DUAL\b/gi, "INDIVIDUAL"],
   [/\bGUAR\s+DIAN\b/gi, "GUARDIAN"],
   [/\bPEMA\s+NENT\b/gi, "PERMANENT"],
-  [/\bI\s+BAN\b/gi, "IBAN"],
   [/\s{2,}/g, " "],
 ];
 
@@ -408,29 +380,12 @@ function applySpacingCleanup(raw: string): string {
   return out.replace(/\s+,/g, ",").trim();
 }
 
-function parseFlexibleDate(raw: string): Date | null {
-  const s = raw.trim();
-  if (!s) return null;
-  let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
-  if (m) {
-    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-    if (dt.getFullYear() === Number(m[1]) && dt.getMonth() === Number(m[2]) - 1) return dt;
-  }
-  m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-  if (m) {
-    const dt = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
-    if (dt.getFullYear() === Number(m[3]) && dt.getMonth() === Number(m[2]) - 1) return dt;
-  }
-  return null;
-}
-
 function detectValueShape(samples: string[]): { fieldKey: string; confidence: number } | null {
   const clean = samples.map((s) => s.trim()).filter(Boolean);
   if (clean.length === 0) return null;
 
   const hits = (re: RegExp) => clean.filter((s) => re.test(s)).length;
 
-  if (hits(/^PK\d{2}[A-Z]{4}\d{16}$/i) > 0) return { fieldKey: "iban", confidence: 98 };
   if (hits(/^\d{5}-\d{7}-\d$/) > 0) return { fieldKey: "identity_no", confidence: 96 };
   if (hits(/^(?:\+92|0092|0)3\d{2}[-\s]?\d{7}$/) > 0) return { fieldKey: "mobile_no", confidence: 95 };
   if (hits(/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/) > 0) return { fieldKey: "email_address", confidence: 96 };
@@ -489,7 +444,6 @@ function scoreFieldForLabel(
 function matchesValueType(value: string, fieldKey: string, fieldType: string): boolean {
   const v = value.trim();
   if (!v) return false;
-  if (fieldKey === "iban") return /^PK\d{2}[A-Z]{4}\d{16}$/i.test(v.replace(/\s+/g, ""));
   if (fieldKey === "identity_no" || fieldKey === "next_of_kin_cnic") {
     return v.replace(/\D/g, "").length === 13;
   }
@@ -507,7 +461,6 @@ function contradictsFieldType(value: string, fieldKey: string, fieldType: string
   if (!v) return true;
   if (fieldType === "date") return !parseFlexibleDate(v);
   if (fieldType === "email") return !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
-  if (fieldKey === "iban") return !/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/i.test(v.replace(/\s+/g, ""));
   if (fieldKey === "identity_no" || fieldKey === "next_of_kin_cnic") {
     return v.replace(/\D/g, "").length !== 13;
   }
@@ -708,18 +661,10 @@ export function offlineSmartExtract(
       continue;
     }
 
-    // Strict fallback shape scan only for globally unambiguous formats (IBAN & Email)
+    // Strict fallback shape scan only for unambiguous email format
     if (!existing?.value.trim() && !hasExplicitBlankCell) {
       let shapeMatch: { text: string; page: number; lineText: string } | null = null;
-      if (rule.key === "iban") {
-        for (const line of doc.lines) {
-          const m = line.text.replace(/\s+/g, "").match(/PK\d{2}[A-Z]{4}\d{16}/i);
-          if (m) {
-            shapeMatch = { text: m[0].toUpperCase(), page: line.page, lineText: line.text };
-            break;
-          }
-        }
-      } else if (rule.key === "email_address") {
+      if (rule.key === "email_address") {
         for (const line of doc.lines) {
           const m = line.text.match(/\b[^\s@]+@[^\s@]+\.[^\s@]{2,}\b/);
           if (m) {
@@ -833,7 +778,6 @@ export function runValueContextRescue(
       const entity = classifyValueEntity(pair.value);
       let entityBonus = 0;
       if ((rule.key.includes("cnic") || rule.key.includes("identity")) && entity === "cnic") entityBonus = 22;
-      else if (rule.key === "iban" && entity === "iban") entityBonus = 25;
       else if (rule.type === "phone" && entity === "mobile") entityBonus = 20;
       else if (rule.key.includes("city") && entity === "city") entityBonus = 22;
       else if (rule.key === "occupation" && entity === "occupation") entityBonus = 20;
@@ -963,18 +907,18 @@ export function enrichPreviewSuggestions(
 
 export function offlineAuditRecord(
   _templateName: string,
-  values: Record<string, string>
+  values: Record<string, string>,
+  opts?: { packetType?: AccountPacketType; memory?: BrainAuditMemory }
 ): AiAuditResult {
-  const findings: AiAuditFinding[] = [];
+  const findings: AiAuditFinding[] = [
+    ...auditContextMisplacements(values, opts),
+  ];
   const val = (k: string) => (values[k] ?? "").trim();
 
   const title = val("title_of_account") || val("name_as_per_cnic");
   const gender = val("gender").toUpperCase();
   const cnic = val("identity_no");
   const cnicDigits = cnic.replace(/\D/g, "");
-  const ibanRaw = val("iban");
-  const ibanClean = ibanRaw.replace(/\s+/g, "").toUpperCase();
-  const accNo = val("account_number").replace(/\D/g, "");
   const mobile = val("mobile_no");
   const debitName = val("name_on_debit_card");
   const religion = val("religion").toLowerCase();
@@ -1071,48 +1015,7 @@ export function offlineAuditRecord(
     }
   }
 
-  // F. IBAN format, MOD-97 checksum & bank identification
-  if (ibanRaw) {
-    if (ibanRaw !== ibanClean && isValidIbanMod97(ibanClean)) {
-      findings.push({
-        fieldKey: "iban",
-        severity: "warning",
-        title: "IBAN has extra spaces or lowercase",
-        detail: "Remove spaces and use uppercase for core banking upload.",
-        suggestedValue: ibanClean,
-      });
-    } else if (!isValidIbanMod97(ibanClean)) {
-      findings.push({
-        fieldKey: "iban",
-        severity: "error",
-        title: "Invalid IBAN checksum",
-        detail: `"${ibanRaw}" failed ISO 13616 MOD-97 verification. Recheck digits on form.`,
-        suggestedValue: "",
-      });
-    } else if (ibanClean.startsWith("PK")) {
-      const bankCode = ibanClean.slice(4, 8);
-      const bankName = PK_BANK_CODES[bankCode];
-      if (accNo.length >= 6 && !ibanClean.endsWith(accNo)) {
-        findings.push({
-          fieldKey: "account_number",
-          severity: "error",
-          title: "Account # disagrees with IBAN",
-          detail: `Account "${accNo}" does not match the end of IBAN "${ibanClean}".`,
-          suggestedValue: "",
-        });
-      } else if (bankName) {
-        findings.push({
-          fieldKey: "iban",
-          severity: "info",
-          title: `Verified ${bankCode} IBAN`,
-          detail: `Checksum passed for ${bankName}.`,
-          suggestedValue: "",
-        });
-      }
-    }
-  }
-
-  // G. Debit card name vs Account Title
+  // F. Debit card name vs Account Title
   if (title && debitName && normalizeText(title) !== normalizeText(debitName)) {
     findings.push({
       fieldKey: "name_on_debit_card",
@@ -1172,20 +1075,20 @@ export function offlineAuditRecord(
     });
   }
 
-  // Keep top 8 highest-priority findings (errors -> warnings -> info)
+  // Keep top 12 highest-priority findings (errors -> warnings -> info)
   const rank = { error: 0, warning: 1, info: 2 };
-  const sorted = findings.sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, 8);
+  const sorted = findings.sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, 12);
 
   const errCount = sorted.filter((f) => f.severity === "error").length;
   const warnCount = sorted.filter((f) => f.severity === "warning").length;
 
-  let verdict = "Looks clean — no discrepancies found by offline AI checks.";
+  let verdict = "Looks clean — no context or data discrepancies found by offline Mini Brain.";
   if (errCount > 0) {
     verdict = `Found ${errCount} critical ${errCount === 1 ? "issue" : "issues"}${
       warnCount > 0 ? ` and ${warnCount} review item${warnCount === 1 ? "" : "s"}` : ""
-    } to check before approval.`;
+    } to check before filling Excel.`;
   } else if (warnCount > 0) {
-    verdict = `Found ${warnCount} item${warnCount === 1 ? "" : "s"} worth a quick human review before approval.`;
+    verdict = `Found ${warnCount} item${warnCount === 1 ? "" : "s"} worth a quick human review before filling Excel.`;
   }
 
   return { verdict, findings: sorted };

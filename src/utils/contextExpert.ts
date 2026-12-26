@@ -1,0 +1,901 @@
+import type {
+  AiAuditFinding,
+  BrainAuditMemory,
+  BrainBlockedMapping,
+  WorkbookAuditFinding,
+  WorkbookAuditResult,
+  WorkbookProfile,
+} from "../types";
+import {
+  ACCOUNT_PACKET_LABELS,
+  detectAccountPacketType,
+  detectProviderIsBusiness,
+  type AccountPacketType,
+} from "./accountPacketRules";
+import { classifyValueEntity } from "./semanticBrain";
+import { normalizeForMatching } from "./urduText";
+import { parseFlexibleDate } from "./validation";
+import type { CellWriteAudit } from "./workbookSurgicalFill";
+
+const BRAIN_MEMORY_KEY = "sheetbridge_brain_memory_v1";
+
+export type BankingValueRole =
+  | "business"
+  | "person"
+  | "city"
+  | "status"
+  | "category"
+  | "cnic"
+  | "mobile"
+  | "email"
+  | "date"
+  | "address"
+  | "numeric"
+  | "unknown";
+
+export interface ClassifiedBankingValue {
+  role: BankingValueRole;
+  confidence: number;
+  cue?: string;
+}
+
+function normText(raw: string): string {
+  return normalizeForMatching(raw)
+    .toLowerCase()
+    .replace(/[\s\u00A0]+/g, " ")
+    .trim();
+}
+
+function normHeader(raw: string): string {
+  return normText(raw)
+    .replace(/[:?()\[\]{}/\\.,;_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// ---------- Persistent Offline Context-Learning Memory ----------
+
+export function loadBrainMemory(): BrainAuditMemory {
+  try {
+    const raw = localStorage.getItem(BRAIN_MEMORY_KEY);
+    if (!raw) return { blockedMappings: [], valueRoles: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      blockedMappings: Array.isArray(parsed?.blockedMappings) ? parsed.blockedMappings : [],
+      valueRoles: Array.isArray(parsed?.valueRoles) ? parsed.valueRoles : [],
+    };
+  } catch {
+    return { blockedMappings: [], valueRoles: [] };
+  }
+}
+
+export function saveBrainMemory(memory: BrainAuditMemory): void {
+  try {
+    localStorage.setItem(BRAIN_MEMORY_KEY, JSON.stringify(memory));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function recordBlockedMapping(
+  memory: BrainAuditMemory,
+  headerLabel: string,
+  fieldKey: string,
+  reason: string
+): BrainAuditMemory {
+  const headerNorm = normHeader(headerLabel);
+  if (!headerNorm || !fieldKey) return memory;
+  const exists = memory.blockedMappings.some(
+    (m) => m.headerNorm === headerNorm && m.fieldKey === fieldKey
+  );
+  if (exists) return memory;
+  const entry: BrainBlockedMapping = {
+    id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    headerNorm,
+    headerLabel: headerLabel.trim(),
+    fieldKey,
+    reason,
+    createdAt: new Date().toISOString(),
+  };
+  return {
+    ...memory,
+    blockedMappings: [entry, ...memory.blockedMappings].slice(0, 200),
+  };
+}
+
+export function isMappingBlockedByMemory(
+  headerLabel: string,
+  fieldKey: string,
+  blockedMappings?: BrainBlockedMapping[]
+): BrainBlockedMapping | null {
+  if (!blockedMappings || blockedMappings.length === 0 || !fieldKey) return null;
+  const hn = normHeader(headerLabel);
+  if (!hn) return null;
+  return (
+    blockedMappings.find((m) => m.headerNorm === hn && m.fieldKey === fieldKey) || null
+  );
+}
+
+export function removeBlockedMapping(
+  memory: BrainAuditMemory,
+  id: string
+): BrainAuditMemory {
+  return {
+    ...memory,
+    blockedMappings: memory.blockedMappings.filter((m) => m.id !== id),
+  };
+}
+
+export function getValueRoleOverride(
+  rawValue: string,
+  memory?: BrainAuditMemory
+): "person" | "business" | "city" | null {
+  if (!memory || memory.valueRoles.length === 0) return null;
+  const vn = normText(rawValue);
+  if (!vn) return null;
+  const hit = memory.valueRoles.find((r) => r.valueNorm === vn);
+  return hit ? hit.role : null;
+}
+
+// ---------- Deep Offline Entity & Role Classifier (English + Urdu) ----------
+
+const BUSINESS_EN_RE =
+  /\b(traders?|trading|enterprises?|mart|super\s*store|general\s*store|departmental\s*store|store|medical|pharmacy|chemist|clinic|hospital|labs?|diagnostics?|autos?|motors?|workshop|garage|electronics?|mobiles?|telecom|communications?|hardware|sanitary|cement|steel|iron|tiles?|marbles?|granite|garments?|cloth|fabrics?|textiles?|tailors?|boutique|salon|parlour|parlor|bakery|bakers|sweets?|hotel|restaurant|cafe|catering|caterers|travels?|tours?|logistics|transport|goods|cargo|courier|agenc(?:y|ies)|brothers|bros\.?|&\s*sons|\bsons\b|associates?|consultants?|services?|solutions?|technolog(?:y|ies)|tech|builders?|developers?|real\s*estate|propert(?:y|ies)|construction|contractors?|engineering|industr(?:y|ies)|factory|mills?|flour|dairy|farms?|poultry|feeds?|seeds?|pesticides?|fertilizer|solar|energy|printers?|press|stationery|books?|optics?|jewel(?:l)?ers?|corp(?:oration)?|pvt\.?|ltd\.?|limited|llc|inc\.?|distributors?|distribution|wholesale|retail|furniture|plastics?|packaging|school|academy|college|institute|trust|foundation|ngo|m\/s)\b/i;
+
+const BUSINESS_UR_RE =
+  /(ٹریڈرز|ٹریڈنگ|انٹرپرائزز|سٹور|اسٹور|میڈیکل|فارمیسی|کلینک|ہسپتال|فوڈز|آٹوز|ورکشاپ|کپڑا|گارمنٹس|ٹیکسٹائل|بلڈرز|ایسوسی\s*ایٹس|سروسز|ایجنسی|برادرز|اینڈ\s*سنز|پرائیویٹ|لمیٹڈ|پراپرٹیز|فرنیچر|ٹیلیکام|کمیونیکیشن|شاپ|ہوٹل|بیکری|ملز|فیکٹری|ڈسٹری\s*بیوٹر|انڈسٹریز|ایجوکیشن|اکیڈمی|ٹرسٹ|کنسٹرکشن|انجینئرنگ|ٹرانسپورٹ|الیکٹرانکس|ماربل|ٹائلز|سینٹری|ہارڈویئر|سولر)/;
+
+const PK_CITIES_EXTRA = new Set([
+  "layyah", "chowk azam", "karor", "karor lal esan", "fatehpur", "chaubara",
+  "multan", "lahore", "karachi", "islamabad", "rawalpindi", "faisalabad",
+  "peshawar", "quetta", "hyderabad", "sukkur", "larkana", "nawabshah",
+  "bahawalpur", "rahim yar khan", "sadiqabad", "khanpur", "liaquatpur",
+  "muzaffargarh", "kot addu", "alipur", "jatoi", "dera ghazi khan", "dg khan",
+  "taunsa", "rajanpur", "jampur", "bhakkar", "mianwali", "sargodha", "khushab",
+  "jhang", "chiniot", "toba tek singh", "sahiwal", "okara", "pakpattan",
+  "vehari", "lodhran", "khanewal", "gujranwala", "gujrat", "sialkot", "narowal",
+  "hafizabad", "mandi bahauddin", "sheikhupura", "kasur", "nankana sahib",
+  "attock", "chakwal", "jhelum", "abbottabad", "mansehra", "haripur", "mardan",
+  "swabi", "nowshera", "charsadda", "kohat", "bannu", "dera ismail khan",
+  "swat", "mingora", "dir", "chitral", "mirpur", "muzaffarabad", "gilgit",
+  "skardu", "gwadar", "turbat", "khuzdar", "zhob", "sibi", "jacobabad",
+  "shikarpur", "khairpur", "dadu", "thatta", "badin", "sanghar", "mirpurkhas",
+  "umerkot", "tharparkar", "nankana", "burewala", "arifwala", "gojra", "kamalia",
+  "لیہ", "چوک اعظم", "ملتان", "لاہور", "کراچی", "اسلام آباد", "راولپنڈی",
+  "فیصل آباد", "پشاور", "کوئٹہ", "حیدرآباد", "بہاولپور", "ساہیوال", "سرگودھا",
+]);
+
+const STATUS_WORDS_RE =
+  /^(single|joint|either\s*or\s*survivor|eos|self|sole|married|unmarried|divorced|widowed|male|female|other|muslim|christian|hindu|sikh|parsi|non[\s-]*muslim|pakistani|resident|non[\s-]*resident|yes|no|n\/a|na|nil|none|true|false|approved|pending|individual|personal|اکاؤنٹ|واحد|شادی\s*شدہ|غیر\s*شادی\s*شدہ|مرد|عورت|مسلمان|پاکستانی|جی\s*ہاں|نہیں)$/i;
+
+const ACCOUNT_CATEGORY_RE =
+  /^(?:nbp\s+)?(asaan|assan|asan|current|saving|savings|pls|home\s*remittance|e[\s-]*remittance|salary|salaried|business|basic\s*banking|digital|student|minor|pension|corporate)(\s+(current|saving|savings|account|a\/?c|bank|pls))*\s*$/i;
+
+const ADDRESS_CUE_RE =
+  /\b(ward|colony|mohallah|mohalla|street|st\.?|house|h\.?\s*no|chak|po|p\/o|post\s*office|tehsil|teh\.?|distt?\.?|district|road|rd\.?|block|blk|sector|phase|plaza|flat|floor|shop\s*no|near|opp|village|mouza|basti|town|scheme|city|گلی|محلہ|مکان|چک|تحصیل|ضلع|روڈ|کالونی|بستی|موضع)\b/i;
+
+const NON_BUSINESS_OCCUPATION_RE =
+  /(salaried|salary|govt|government|civil\s*servant|pension|pensioner|retired|student|house\s*wife|housewife|unemploy|dependent|minor|employee|teacher|clerk|constable|police|army|nurse|doctor)/i;
+
+const PERSON_NAME_SAFE_RE =
+  /^[\p{L}\s.'-]{3,55}$/u;
+
+export function classifyBankingValue(
+  rawValue: string,
+  memory?: BrainAuditMemory
+): ClassifiedBankingValue {
+  const clean = rawValue.replace(/\s+/g, " ").trim();
+  if (!clean) return { role: "unknown", confidence: 0 };
+
+  const override = getValueRoleOverride(clean, memory);
+  if (override) return { role: override, confidence: 100, cue: "learned override" };
+
+  if (/^\d{5}-\d{7}-\d$/.test(clean)) return { role: "cnic", confidence: 98 };
+  if (/^(?:\+92|0092|0)3\d{2}[-\s]?\d{7}$/.test(clean)) return { role: "mobile", confidence: 96 };
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) return { role: "email", confidence: 97 };
+  if (!/^\d{1,4}$/.test(clean) && parseFlexibleDate(clean)) return { role: "date", confidence: 94 };
+  if (/^(?:rs\.?|pkr|upto)?\s*[\d,.]+\s*(?:\/(?:year|month|yr|mo))?$/i.test(clean)) {
+    return { role: "numeric", confidence: 90 };
+  }
+
+  if (STATUS_WORDS_RE.test(clean)) {
+    return { role: "status", confidence: 96, cue: clean };
+  }
+  if (ACCOUNT_CATEGORY_RE.test(clean)) {
+    return { role: "category", confidence: 93, cue: clean };
+  }
+
+  const lower = normText(clean);
+  if (PK_CITIES_EXTRA.has(lower)) {
+    return { role: "city", confidence: 95, cue: clean };
+  }
+
+  const semEntity = classifyValueEntity(clean);
+  if (semEntity === "city" && clean.split(/\s+/).length <= 3) {
+    return { role: "city", confidence: 90, cue: clean };
+  }
+
+  const enBiz = clean.match(BUSINESS_EN_RE);
+  if (enBiz) {
+    return { role: "business", confidence: 92, cue: enBiz[0] };
+  }
+  const urBiz = clean.match(BUSINESS_UR_RE);
+  if (urBiz) {
+    return { role: "business", confidence: 92, cue: urBiz[0] };
+  }
+
+  const words = clean.split(/\s+/);
+  if (ADDRESS_CUE_RE.test(clean) && words.length >= 3) {
+    return { role: "address", confidence: 88 };
+  }
+
+  if (PERSON_NAME_SAFE_RE.test(clean) && words.length >= 1 && words.length <= 5) {
+    return { role: "person", confidence: words.length >= 2 ? 78 : 55 };
+  }
+
+  return { role: "unknown", confidence: 0 };
+}
+
+function isNonBusinessApplicant(values: Record<string, string>): boolean {
+  const hay = [
+    values.occupation || "",
+    values.source_of_income || "",
+    values.source_of_funds || "",
+    values.employment_status || "",
+    values.customer_type || "",
+    values.nature_of_business || "",
+  ]
+    .join(" ")
+    .toLowerCase();
+  if (!hay.trim()) return false;
+  if (detectProviderIsBusiness(values)) return false;
+  return NON_BUSINESS_OCCUPATION_RE.test(hay);
+}
+
+// ---------- Deep Context Misplacement Audit (Pre-Fill) ----------
+
+export function auditContextMisplacements(
+  values: Record<string, string>,
+  opts?: {
+    packetType?: AccountPacketType;
+    memory?: BrainAuditMemory;
+  }
+): AiAuditFinding[] {
+  const findings: AiAuditFinding[] = [];
+  const val = (k: string) => (values[k] ?? "").trim();
+  const memory = opts?.memory;
+
+  const title = val("title_of_account");
+  const cnicName = val("name_as_per_cnic");
+  const applicantName = cnicName || title;
+  const fatherName = val("father_husband_name");
+  const bizName = val("business_name") || val("name_of_business");
+  const bizKey = val("business_name") ? "business_name" : "name_of_business";
+  const employer = val("employer_name");
+  const designation = val("designation");
+  const occupation = val("occupation");
+  const nokName = val("next_of_kin_name");
+  const nokCnic = val("next_of_kin_cnic");
+  const nokContact = val("next_of_kin_contact");
+  const cnic = val("identity_no");
+  const mobile = val("mobile_no");
+  const presentCity = val("present_city");
+  const presentAddr = val("present_address");
+  const nonBusiness = isNonBusinessApplicant(values);
+  const detectedPacket = opts?.packetType || detectAccountPacketType(values, false);
+
+  const pushUnique = (f: AiAuditFinding) => {
+    const exists = findings.some((x) => x.fieldKey === f.fieldKey && x.title === f.title);
+    if (!exists) findings.push(f);
+  };
+
+  // 1. Business name mistakenly entered in Customer Name (CNIC)
+  if (cnicName) {
+    const cls = classifyBankingValue(cnicName, memory);
+    if (cls.role === "business") {
+      pushUnique({
+        fieldKey: "name_as_per_cnic",
+        severity: "error",
+        title: "Business name inside CNIC Name",
+        detail: `"${cnicName}" looks like a business/shop name (matched "${cls.cue}"), not an individual legal name as printed on CNIC.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    } else if (cls.role === "city" || cls.role === "status" || cls.role === "category") {
+      pushUnique({
+        fieldKey: "name_as_per_cnic",
+        severity: "error",
+        title: `Wrong value type in CNIC Name (${cls.role})`,
+        detail: `"${cnicName}" looks like a ${cls.role} value instead of the applicant's legal name.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    }
+  }
+
+  // 2. Business name / City / Status / Category inside Title of Account
+  if (title) {
+    const cls = classifyBankingValue(title, memory);
+    if (cls.role === "city" || cls.role === "status" || cls.role === "category") {
+      pushUnique({
+        fieldKey: "title_of_account",
+        severity: "error",
+        title: `Wrong value type in Account Title (${cls.role})`,
+        detail: `"${title}" looks like a ${cls.role} value instead of an Account Title.`,
+        suggestedValue: cnicName || "",
+        action: cnicName ? "replace" : "clear",
+      });
+    } else if (cls.role === "business" && (nonBusiness || detectedPacket === "asaan" || detectedPacket === "salaried")) {
+      pushUnique({
+        fieldKey: "title_of_account",
+        severity: "warning",
+        title: "Business name in personal Account Title",
+        detail: `"${title}" looks like a business/shop name (matched "${cls.cue}"), but this looks like an ${ACCOUNT_PACKET_LABELS[detectedPacket]} / non-business profile. Verify Title vs Business Name.`,
+        suggestedValue: cnicName || "",
+        action: cnicName ? "replace" : "clear",
+      });
+    }
+  }
+
+  // 3. Applicant's personal name mistakenly copied into Business Name / Employer Name
+  if (bizName) {
+    const cls = classifyBankingValue(bizName, memory);
+    if (nonBusiness && applicantName && normText(bizName) === normText(applicantName)) {
+      pushUnique({
+        fieldKey: bizKey,
+        severity: "error",
+        title: "Customer name copied into Business Name",
+        detail: `"${bizName}" matches the applicant's personal name, while occupation/source is non-business/salaried. Business Name should be blank.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    } else if (nonBusiness && cls.role === "person") {
+      pushUnique({
+        fieldKey: bizKey,
+        severity: "warning",
+        title: "Business Name filled on salaried/personal account",
+        detail: `"${bizName}" is entered as Business Name on a non-business profile. Clear it unless the customer owns a business.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    } else if (cls.role === "city" || cls.role === "status" || cls.role === "category") {
+      pushUnique({
+        fieldKey: bizKey,
+        severity: "error",
+        title: `Wrong value in Business Name (${cls.role})`,
+        detail: `"${bizName}" looks like a ${cls.role} value, not a business name.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    }
+  }
+
+  if (employer) {
+    const cls = classifyBankingValue(employer, memory);
+    if (applicantName && normText(employer) === normText(applicantName)) {
+      pushUnique({
+        fieldKey: "employer_name",
+        severity: "error",
+        title: "Applicant name entered as Employer",
+        detail: `"${employer}" is the applicant's own name — leave Employer Name blank if not stated on the PDF.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    } else if (cls.role === "city" || cls.role === "status" || cls.role === "category") {
+      pushUnique({
+        fieldKey: "employer_name",
+        severity: "error",
+        title: `Wrong value in Employer Name (${cls.role})`,
+        detail: `"${employer}" looks like a ${cls.role} value instead of an employer/organization name.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    }
+  }
+
+  // 4. Father/Husband Name checks (city, status, business, or duplicated applicant name)
+  if (fatherName) {
+    const cls = classifyBankingValue(fatherName, memory);
+    if (cls.role === "city" || cls.role === "status" || cls.role === "category" || cls.role === "business") {
+      pushUnique({
+        fieldKey: "father_husband_name",
+        severity: "error",
+        title: `Wrong value in Father/Husband Name (${cls.role})`,
+        detail: `"${fatherName}" looks like a ${cls.role} value${cls.cue ? ` ("${cls.cue}")` : ""}, not a father or husband's name.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    } else if (applicantName && normText(fatherName) === normText(applicantName)) {
+      pushUnique({
+        fieldKey: "father_husband_name",
+        severity: "warning",
+        title: "Father/Husband Name equals Applicant Name",
+        detail: `Both fields say "${fatherName}". Confirm the PDF was not read into the wrong slot.`,
+        suggestedValue: "",
+      });
+    }
+  }
+
+  // 5. Designation & Occupation contamination (e.g. "Single", "LAYYAH", "Current Account")
+  if (designation) {
+    const cls = classifyBankingValue(designation, memory);
+    if (cls.role === "status" || cls.role === "city" || cls.role === "category") {
+      pushUnique({
+        fieldKey: "designation",
+        severity: "error",
+        title: `Invalid Designation (${cls.role} word)`,
+        detail: `"${designation}" is a ${cls.role} term (often leaked from Operating Instructions or Marital Status). Leave blank if PDF has no designation.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    } else if (applicantName && normText(designation) === normText(applicantName)) {
+      pushUnique({
+        fieldKey: "designation",
+        severity: "error",
+        title: "Applicant name leaked into Designation",
+        detail: `"${designation}" matches the applicant's name instead of a job title.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    }
+  }
+
+  if (occupation) {
+    const cls = classifyBankingValue(occupation, memory);
+    if (cls.role === "status" || cls.role === "city") {
+      pushUnique({
+        fieldKey: "occupation",
+        severity: "error",
+        title: `Invalid Occupation (${cls.role} word)`,
+        detail: `"${occupation}" looks like a ${cls.role} word rather than an occupation.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    }
+  }
+
+  // 6. Next of Kin checks (cannot equal applicant name/CNIC; no city/status/business)
+  if (nokName) {
+    const cls = classifyBankingValue(nokName, memory);
+    if (applicantName && normText(nokName) === normText(applicantName)) {
+      pushUnique({
+        fieldKey: "next_of_kin_name",
+        severity: "error",
+        title: "Next of Kin equals Applicant Name",
+        detail: `Nominee/Next of Kin cannot be the applicant themselves ("${nokName}"). Leave empty if not provided.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    } else if (cls.role === "city" || cls.role === "status" || cls.role === "category" || cls.role === "business") {
+      pushUnique({
+        fieldKey: "next_of_kin_name",
+        severity: "error",
+        title: `Wrong value in Next of Kin (${cls.role})`,
+        detail: `"${nokName}" looks like a ${cls.role} value rather than a person's name.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    }
+  }
+
+  if (nokCnic && cnic && nokCnic.replace(/\D/g, "") === cnic.replace(/\D/g, "") && cnic.replace(/\D/g, "").length === 13) {
+    pushUnique({
+      fieldKey: "next_of_kin_cnic",
+      severity: "error",
+      title: "Next of Kin CNIC equals Applicant CNIC",
+      detail: `Nominee CNIC "${nokCnic}" is identical to the applicant's own CNIC.`,
+      suggestedValue: "",
+      action: "clear",
+    });
+  }
+
+  if (nokContact && mobile) {
+    const d1 = nokContact.replace(/\D/g, "").slice(-10);
+    const d2 = mobile.replace(/\D/g, "").slice(-10);
+    if (d1.length === 10 && d1 === d2) {
+      pushUnique({
+        fieldKey: "next_of_kin_contact",
+        severity: "warning",
+        title: "Nominee phone matches Applicant mobile",
+        detail: `Both use "${mobile}". Confirm whether a separate nominee contact exists on the PDF.`,
+        suggestedValue: "",
+      });
+    }
+  }
+
+  // 7. City vs Full Address confusion
+  if (presentCity && (ADDRESS_CUE_RE.test(presentCity) || presentCity.split(/\s+/).length >= 5)) {
+    pushUnique({
+      fieldKey: "present_city",
+      severity: "warning",
+      title: "Full address placed in City field",
+      detail: `"${presentCity.slice(0, 48)}${presentCity.length > 48 ? "…" : ""}" looks like a street/colony address rather than a city name.`,
+      suggestedValue: "",
+    });
+  }
+
+  if (presentAddr && presentAddr.split(/\s+/).length <= 2 && classifyBankingValue(presentAddr, memory).role === "city") {
+    pushUnique({
+      fieldKey: "present_address",
+      severity: "warning",
+      title: "Address contains only a city name",
+      detail: `"${presentAddr}" looks truncated — check the PDF for the full house/ward/colony address.`,
+      suggestedValue: "",
+    });
+  }
+
+  return findings;
+}
+
+// ---------- Excel Workbook Context & Form-Study Auditor ----------
+
+function isHeaderBusinessName(normH: string): boolean {
+  return (
+    /\b(business|company|firm|shop|store|enterprise|employer)\b/i.test(normH) &&
+    !/\b(address|adress|nature|type|phone|contact|email|income|sector|group)\b/i.test(normH)
+  );
+}
+
+function isHeaderPersonName(normH: string): boolean {
+  return (
+    (/\b(customer\s*name|applicant\s*name|holder\s*name|name\s*as\s*per\s*cnic|full\s*name)\b/i.test(normH) ||
+      /^name$/.test(normH)) &&
+    !/(father|husband|mother|kin|nominee|branch|bank|employer|company|business|firm|shop|provider|title|officer|manager)/i.test(normH)
+  );
+}
+
+function isHeaderAccountTitle(normH: string): boolean {
+  return /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title)\b|^title$/i.test(normH);
+}
+
+function isHeaderFather(normH: string): boolean {
+  return /\b(father|husband|s\s*\/\s*o|d\s*\/\s*o|w\s*\/\s*o)\b/i.test(normH);
+}
+
+function isHeaderDesignation(normH: string): boolean {
+  return /\b(designation|desig|rank|post|job\s*title)\b/i.test(normH);
+}
+
+function isHeaderCnic(normH: string): boolean {
+  return /\b(cnic|nic|snic|nicop|identity\s*no|identity\s*number)\b/i.test(normH);
+}
+
+export function auditWorkbookFillWithMiniBrain(params: {
+  profile: WorkbookProfile;
+  extractedValues: Record<string, string>;
+  selectedFieldKeys?: Set<string>;
+  writtenChanges?: CellWriteAudit[];
+  packetType?: AccountPacketType;
+  activeFormSheetNames?: Set<string> | null;
+  memory?: BrainAuditMemory;
+}): WorkbookAuditResult {
+  const {
+    profile,
+    extractedValues,
+    selectedFieldKeys,
+    writtenChanges,
+    packetType,
+    activeFormSheetNames,
+    memory,
+  } = params;
+
+  const findings: WorkbookAuditFinding[] = [];
+  const masterSheet = profile.sheets.find((s) => s.name === profile.masterSheetName);
+  const linkedFormSheets = profile.sheets.filter(
+    (s) => s.name !== profile.masterSheetName && (s.linkedToMaster || s.formulaLinkCount > 0)
+  ).length;
+  const detectedPacket = detectAccountPacketType(extractedValues, false);
+  const nonBusiness = isNonBusinessApplicant(extractedValues);
+  const applicantName = (
+    extractedValues.name_as_per_cnic ||
+    extractedValues.title_of_account ||
+    ""
+  ).trim();
+
+  const seenIds = new Set<string>();
+  const add = (f: WorkbookAuditFinding) => {
+    if (seenIds.has(f.id)) return;
+    seenIds.add(f.id);
+    findings.push(f);
+  };
+
+  // 1. Audit columns & headers against mapped field keys and preview/written values
+  const colsToAudit = masterSheet ? masterSheet.columns.filter((c) => !c.isFormulaColumn) : [];
+  let checkedCells = 0;
+
+  // Map written values by cellRef/header for post-fill accuracy
+  const writtenByHeader = new Map<string, CellWriteAudit>();
+  if (writtenChanges && writtenChanges.length > 0) {
+    for (const wc of writtenChanges) {
+      writtenByHeader.set(normHeader(wc.matchedLabel), wc);
+    }
+  }
+
+  for (const col of colsToAudit) {
+    const fieldKey = col.mappedFieldKey;
+    if (!fieldKey) continue;
+    if (selectedFieldKeys && !selectedFieldKeys.has(fieldKey)) continue;
+
+    const hn = normHeader(col.header);
+    const written = writtenByHeader.get(hn);
+    const value = (written ? written.newValue : extractedValues[fieldKey] ?? "").trim();
+    const cellRef = written?.cellRef || col.valueCellAddress || col.letter;
+    checkedCells += 1;
+
+    // 1a. Blocked by learned Mini Brain memory
+    const blocked = isMappingBlockedByMemory(col.header, fieldKey, memory?.blockedMappings);
+    if (blocked) {
+      add({
+        id: `mem-${hn}-${fieldKey}`,
+        severity: "error",
+        category: "memory",
+        title: `Blocked by learned rule`,
+        detail: `You previously taught SheetBridge not to fill "${col.header}" from "${fieldKey}".`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canSkipMapping: true,
+      });
+    }
+
+    // 1b. Header vs mapped field semantic contradiction
+    if (
+      isHeaderBusinessName(hn) &&
+      (fieldKey === "name_as_per_cnic" || fieldKey === "title_of_account" || fieldKey === "father_husband_name")
+    ) {
+      add({
+        id: `map-biz-${hn}`,
+        severity: "error",
+        category: "mapping",
+        title: `Personal field mapped to business column`,
+        detail: `Excel header "${col.header}" expects a business/employer name, but is mapped to "${fieldKey}".`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canSkipMapping: true,
+      });
+    } else if (
+      isHeaderPersonName(hn) &&
+      (fieldKey === "business_name" || fieldKey === "employer_name" || fieldKey === "present_city")
+    ) {
+      add({
+        id: `map-person-${hn}`,
+        severity: "error",
+        category: "mapping",
+        title: `Wrong field mapped to Customer Name`,
+        detail: `Excel header "${col.header}" expects the customer's legal name, but is mapped to "${fieldKey}".`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canSkipMapping: true,
+      });
+    } else if (
+      isHeaderAccountTitle(hn) &&
+      (fieldKey === "father_husband_name" || fieldKey === "present_city" || fieldKey === "identity_no")
+    ) {
+      add({
+        id: `map-title-${hn}`,
+        severity: "error",
+        category: "mapping",
+        title: `Wrong field mapped to Account Title`,
+        detail: `Excel header "${col.header}" expects Account Title, but is mapped to "${fieldKey}".`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canSkipMapping: true,
+      });
+    } else if (
+      isHeaderFather(hn) &&
+      (fieldKey === "title_of_account" || fieldKey === "name_as_per_cnic" || fieldKey === "present_city")
+    ) {
+      add({
+        id: `map-father-${hn}`,
+        severity: "error",
+        category: "mapping",
+        title: `Wrong field mapped to Father/Husband Name`,
+        detail: `Excel header "${col.header}" expects Father/Husband Name, but is mapped to "${fieldKey}".`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canSkipMapping: true,
+      });
+    }
+
+    if (!value) continue;
+
+    // 1c. Written/preview value role vs Excel column header role
+    const cls = classifyBankingValue(value, memory);
+
+    if (isHeaderBusinessName(hn)) {
+      if (nonBusiness && applicantName && normText(value) === normText(applicantName)) {
+        add({
+          id: `val-biz-self-${hn}`,
+          severity: "error",
+          category: "value-role",
+          title: `Applicant name entered in "${col.header}"`,
+          detail: `"${value}" matches the customer's personal name on a salaried/non-business account. Clear this cell or skip the mapping.`,
+          cellRef,
+          colHeader: col.header,
+          fieldKey,
+          writtenValue: value,
+          canClearField: true,
+          canSkipMapping: true,
+        });
+      } else if (cls.role === "city" || cls.role === "status" || cls.role === "category") {
+        add({
+          id: `val-biz-bad-${hn}`,
+          severity: "error",
+          category: "value-role",
+          title: `Wrong value type in "${col.header}"`,
+          detail: `"${value}" looks like a ${cls.role} value instead of a business/employer name.`,
+          cellRef,
+          colHeader: col.header,
+          fieldKey,
+          writtenValue: value,
+          canClearField: true,
+        });
+      }
+    }
+
+    if (isHeaderPersonName(hn) || isHeaderAccountTitle(hn)) {
+      if (cls.role === "business" && (isHeaderPersonName(hn) || nonBusiness || detectedPacket === "asaan" || detectedPacket === "salaried")) {
+        add({
+          id: `val-biz-in-name-${hn}`,
+          severity: isHeaderPersonName(hn) ? "error" : "warning",
+          category: "value-role",
+          title: `Business name inside "${col.header}"`,
+          detail: `"${value}" looks like a business/shop name (matched "${cls.cue}"). Verify whether this belongs in the Business Name column instead.`,
+          cellRef,
+          colHeader: col.header,
+          fieldKey,
+          writtenValue: value,
+          canClearField: isHeaderPersonName(hn),
+        });
+      } else if (cls.role === "city" || cls.role === "status" || cls.role === "category") {
+        add({
+          id: `val-bad-name-${hn}`,
+          severity: "error",
+          category: "value-role",
+          title: `Wrong value in "${col.header}" (${cls.role})`,
+          detail: `"${value}" looks like a ${cls.role} value instead of a customer name/title.`,
+          cellRef,
+          colHeader: col.header,
+          fieldKey,
+          writtenValue: value,
+          canClearField: true,
+        });
+      }
+    }
+
+    if (isHeaderFather(hn) && (cls.role === "city" || cls.role === "status" || cls.role === "business")) {
+      add({
+        id: `val-bad-father-${hn}`,
+        severity: "error",
+        category: "value-role",
+        title: `Wrong value in "${col.header}" (${cls.role})`,
+        detail: `"${value}" looks like a ${cls.role} value instead of a father/husband name.`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canClearField: true,
+      });
+    }
+
+    if (isHeaderDesignation(hn) && (cls.role === "status" || cls.role === "city" || cls.role === "category")) {
+      add({
+        id: `val-bad-desig-${hn}`,
+        severity: "error",
+        category: "value-role",
+        title: `Invalid Designation in "${col.header}"`,
+        detail: `"${value}" is a ${cls.role} term (likely from Operating Instructions or Marital Status).`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canClearField: true,
+      });
+    }
+
+    if (isHeaderCnic(hn) && cls.role !== "cnic" && value.replace(/\D/g, "").length !== 13) {
+      add({
+        id: `val-bad-cnic-${hn}`,
+        severity: "error",
+        category: "value-role",
+        title: `Non-CNIC value in "${col.header}"`,
+        detail: `"${value}" does not have 13 digits expected for a CNIC field.`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+      });
+    }
+  }
+
+  // 2. Form-Study & Account Packet Consistency Check
+  if (packetType && detectedPacket !== packetType && Object.values(extractedValues).some((v) => v.trim())) {
+    const hasExplicitType = Boolean(
+      (extractedValues.account_type || "").trim() || (extractedValues.occupation || "").trim()
+    );
+    if (hasExplicitType) {
+      add({
+        id: `form-packet-mismatch`,
+        severity: "warning",
+        category: "form-study",
+        title: `Account packet type may mismatch data`,
+        detail: `Extracted data reads like "${ACCOUNT_PACKET_LABELS[detectedPacket]}", while "${ACCOUNT_PACKET_LABELS[packetType]}" is selected.`,
+      });
+    }
+  }
+
+  if (activeFormSheetNames && activeFormSheetNames.size > 0 && packetType) {
+    const names = Array.from(activeFormSheetNames);
+    if (packetType !== "remittance") {
+      const remit = names.filter((n) => /(remit|remittance|e[\s-]*remit)/i.test(n));
+      if (remit.length > 0) {
+        add({
+          id: `form-remit-extra`,
+          severity: "warning",
+          category: "form-study",
+          title: `Remittance form selected on ${ACCOUNT_PACKET_LABELS[packetType]}`,
+          detail: `"${remit.join(", ")}" is normally used only for Home Remittance accounts.`,
+        });
+      }
+    }
+    if (packetType === "salaried" || packetType === "asaan") {
+      const visit = names.filter((n) => /(visit\s*report|business\s*visit)/i.test(n));
+      if (visit.length > 0) {
+        add({
+          id: `form-visit-extra`,
+          severity: "warning",
+          category: "form-study",
+          title: `Business Visit Report selected on ${ACCOUNT_PACKET_LABELS[packetType]}`,
+          detail: `"${visit.join(", ")}" is normally required only for Business / Self-Employed accounts.`,
+        });
+      }
+    }
+  }
+
+  // 3. Long Address check when Address Line 1 / Line 2 exist
+  const hasLine2Col = colsToAudit.some((c) => /\b(address|adress)\s*line\s*2\b/i.test(c.header));
+  const rawAddr = (extractedValues.present_address || "").trim();
+  if (rawAddr.length > 52 && !hasLine2Col) {
+    add({
+      id: `addr-long-single`,
+      severity: "info",
+      category: "address",
+      title: `Long address in single cell`,
+      detail: `Present Address is ${rawAddr.length} characters and this sheet has no Address Line 2 column — Excel text wrap will handle display.`,
+      fieldKey: "present_address",
+      writtenValue: rawAddr,
+    });
+  }
+
+  const rank = { error: 0, warning: 1, info: 2 };
+  const sorted = findings.sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, 12);
+  const errCount = sorted.filter((f) => f.severity === "error").length;
+  const warnCount = sorted.filter((f) => f.severity === "warning").length;
+
+  let verdict = `Checked ${checkedCells} Excel ${checkedCells === 1 ? "cell" : "cells"} · ${linkedFormSheets} linked form ${linkedFormSheets === 1 ? "sheet" : "sheets"} protected read-only — no context errors found.`;
+  if (errCount > 0) {
+    verdict = `Mini Brain flagged ${errCount} ${errCount === 1 ? "error" : "errors"}${
+      warnCount > 0 ? ` and ${warnCount} review ${warnCount === 1 ? "item" : "items"}` : ""
+    } across ${checkedCells} Excel ${checkedCells === 1 ? "cell" : "cells"}.`;
+  } else if (warnCount > 0) {
+    verdict = `Mini Brain flagged ${warnCount} review ${warnCount === 1 ? "item" : "items"} across ${checkedCells} Excel ${checkedCells === 1 ? "cell" : "cells"}.`;
+  }
+
+  return {
+    verdict,
+    checkedCells,
+    linkedFormSheets,
+    detectedPacketLabel: ACCOUNT_PACKET_LABELS[detectedPacket],
+    findings: sorted,
+    auditedAt: new Date().toISOString(),
+  };
+}

@@ -46,18 +46,6 @@ async function getSharedOcrWorker(): Promise<Worker> {
   return sharedWorkerPromise;
 }
 
-export async function terminateOfflineOcrWorker(): Promise<void> {
-  if (!sharedWorkerPromise) return;
-  try {
-    const worker = await sharedWorkerPromise;
-    await worker.terminate();
-  } catch {
-    // Ignore cleanup errors
-  } finally {
-    sharedWorkerPromise = null;
-  }
-}
-
 /**
  * Enhances scanned PDF page contrast in pure grayscale so light paper texture
  * becomes crisp white (#FFFFFF) and faint English/Urdu strokes remain sharp.

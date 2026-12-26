@@ -42,7 +42,6 @@ export interface JointPacketRecordInput {
 const SHARED_ACCOUNT_KEYS = new Set([
   "title_of_account",
   "account_number",
-  "iban",
   "account_type",
   "currency",
   "opening_date",

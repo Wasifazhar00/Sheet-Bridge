@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { GraduationCap, Plus, RotateCcw, Trash2 } from "lucide-react";
 import type {
   AiMiniToolsConfig,
+  BrainBlockedMapping,
   CustomSynonymEntry,
   FieldRule,
   FieldType,
@@ -27,6 +28,8 @@ interface FieldRulesViewProps {
   customSynonyms?: CustomSynonymEntry[];
   aiConfig?: AiMiniToolsConfig;
   excelSyncedColCount?: number;
+  blockedMappings?: BrainBlockedMapping[];
+  onDeleteBlockedMapping?: (id: string) => void;
 }
 
 const FIELD_TYPES: { value: FieldType; label: string }[] = [
@@ -53,6 +56,8 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
   customSynonyms = [],
   aiConfig,
   excelSyncedColCount = 0,
+  blockedMappings = [],
+  onDeleteBlockedMapping,
 }) => {
   const [tab, setTab] = useState<"rules" | "learned">("rules");
 
@@ -184,6 +189,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
       </div>
 
       {tab === "learned" ? (
+        <div className="space-y-5">
         <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[#ECEFF4] flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -262,6 +268,57 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
               </table>
             </div>
           )}
+        </div>
+
+        {blockedMappings.length > 0 && (
+          <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#ECEFF4]">
+              <h3 className="text-sm font-semibold text-[#0F172A]">
+                Mini Brain blocked Excel mappings
+              </h3>
+              <p className="text-xs text-[#64748B]">
+                SheetBridge will never fill these Excel columns from the blocked PDF fields.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#FAFBFD] border-b border-[#E2E6EC] text-[#475569]">
+                    <th className="px-4 py-2.5 text-left font-semibold">Excel Header</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">Blocked PDF Field</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">Reason</th>
+                    <th className="w-16 px-3 py-2.5 text-center font-semibold">Remove</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#ECEFF4]">
+                  {blockedMappings.map((bm) => (
+                    <tr key={bm.id} className="hover:bg-[#FAFBFD]">
+                      <td className="px-4 py-2.5 font-medium text-[#0F172A]">
+                        {bm.headerLabel}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-[#B91C1C]">
+                        {bm.fieldKey}
+                      </td>
+                      <td className="px-4 py-2.5 text-[#64748B]">
+                        {bm.reason}
+                      </td>
+                      <td className="px-3 py-2.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() => onDeleteBlockedMapping?.(bm.id)}
+                          aria-label={`Remove blocked mapping for ${bm.headerLabel}`}
+                          className="p-1 text-[#94A3B8] hover:text-[#DC2626] transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
         </div>
       ) : (
         <>

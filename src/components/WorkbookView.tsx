@@ -17,6 +17,7 @@ import {
 import type {
   ExtractionResult,
   SheetTemplate,
+  WorkbookAuditResult,
   WorkbookProfile,
 } from "../types";
 
@@ -46,6 +47,13 @@ interface WorkbookViewProps {
   isAiMapping: boolean;
   onAiMapColumns: () => void;
   canNativeExcelExport?: boolean;
+  workbookAuditResult?: WorkbookAuditResult | null;
+  onAuditWorkbook?: () => void;
+  onDismissAudit?: () => void;
+  onLearnSkipMapping?: (colHeader: string, fieldKey: string, reason: string) => void;
+  onClearExtractedField?: (fieldKey: string) => void;
+  blockedMappingsCount?: number;
+  onClearAllData?: () => void;
 }
 
 export const WorkbookView: React.FC<WorkbookViewProps> = ({
@@ -70,6 +78,13 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
   isAiMapping,
   onAiMapColumns,
   canNativeExcelExport = false,
+  workbookAuditResult = null,
+  onAuditWorkbook,
+  onDismissAudit,
+  onLearnSkipMapping,
+  onClearExtractedField,
+  blockedMappingsCount = 0,
+  onClearAllData,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -77,6 +92,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
   const [keepUpdatingWorkbook, setKeepUpdatingWorkbook] = useState(true);
   const [autoExportExcelPdf, setAutoExportExcelPdf] = useState(false);
   const [expandedFormSheet, setExpandedFormSheet] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   const masterSheet = useMemo(
     () => activeProfile?.sheets.find((s) => s.name === activeProfile.masterSheetName) || null,
@@ -220,6 +236,39 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                 Preview forms &amp; PDF
               </button>
             )}
+            {onClearAllData && (profiles.length > 0 || confirmClearAll) && (
+              confirmClearAll ? (
+                <div className="inline-flex items-center gap-1.5 px-2 py-1 bg-[#FEF2F2] border border-[#FECACA] rounded-md">
+                  <span className="text-[11px] font-medium text-[#991B1B]">Clear all?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmClearAll(false);
+                      onClearAllData();
+                    }}
+                    className="px-2 py-0.5 text-[11px] font-semibold text-white bg-[#DC2626] rounded hover:bg-[#B91C1C]"
+                  >
+                    Yes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(false)}
+                    className="px-1.5 py-0.5 text-[11px] text-[#64748B] hover:text-[#0F172A]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(true)}
+                  title="Remove all saved workbooks, rows, and history to start completely fresh"
+                  className="px-2.5 py-2 text-xs font-medium text-[#64748B] hover:text-[#DC2626] bg-white hover:bg-[#FEF2F2] border border-[#D4DAE3] hover:border-[#FECACA] rounded-md transition-colors whitespace-nowrap"
+                >
+                  Clear all
+                </button>
+              )
+            )}
           </div>
         </div>
       </div>
@@ -352,6 +401,108 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
             </div>
           </div>
 
+          {workbookAuditResult && (
+            <div className="bg-white border border-[#CBD5E1] rounded-lg p-4 space-y-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  <Sparkles className="w-4 h-4 text-[#106C43] mt-0.5 shrink-0" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                      <span className="font-semibold text-[#0F172A]">
+                        Mini Brain Excel &amp; Form Audit
+                      </span>
+                      {workbookAuditResult.detectedPacketLabel && (
+                        <span className="text-[#64748B]">
+                          · Profile: {workbookAuditResult.detectedPacketLabel}
+                        </span>
+                      )}
+                      {blockedMappingsCount > 0 && (
+                        <span className="text-[#106C43] font-medium">
+                          · {blockedMappingsCount} learned rule{blockedMappingsCount === 1 ? "" : "s"} active
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#475569] mt-0.5">
+                      {workbookAuditResult.verdict}
+                    </p>
+                  </div>
+                </div>
+                {onDismissAudit && (
+                  <button
+                    type="button"
+                    onClick={onDismissAudit}
+                    aria-label="Dismiss Excel audit"
+                    className="p-1 text-[#64748B] hover:text-[#0F172A] rounded"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
+              {workbookAuditResult.findings.length > 0 && (
+                <div className="divide-y divide-[#ECEFF4] border-t border-[#ECEFF4] pt-1 max-h-[240px] overflow-auto">
+                  {workbookAuditResult.findings.map((f) => {
+                    const sevColor =
+                      f.severity === "error"
+                        ? "text-[#B91C1C]"
+                        : f.severity === "warning"
+                        ? "text-[#B45309]"
+                        : "text-[#106C43]";
+                    const sevLabel =
+                      f.severity === "error"
+                        ? "Error"
+                        : f.severity === "warning"
+                        ? "Review"
+                        : "Info";
+                    return (
+                      <div
+                        key={f.id}
+                        className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className={`font-semibold uppercase tracking-wide text-[10px] ${sevColor}`}>
+                              [{sevLabel}]
+                            </span>
+                            <span className="font-semibold text-[#0F172A]">{f.title}</span>
+                            {f.cellRef && (
+                              <span className="font-mono text-[11px] text-[#64748B]">
+                                ({f.cellRef})
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[#475569] leading-snug">{f.detail}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {f.canClearField && f.fieldKey && onClearExtractedField && (
+                            <button
+                              type="button"
+                              onClick={() => onClearExtractedField(f.fieldKey!)}
+                              className="px-2.5 py-1 text-[11px] font-medium text-[#9A3412] bg-[#FFF7ED] border border-[#FED7AA] rounded hover:bg-[#FFEDD5] whitespace-nowrap"
+                            >
+                              Clear value
+                            </button>
+                          )}
+                          {f.canSkipMapping && f.colHeader && f.fieldKey && onLearnSkipMapping && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onLearnSkipMapping(f.colHeader!, f.fieldKey!, f.title)
+                              }
+                              className="px-2.5 py-1 text-[11px] font-medium text-[#106C43] bg-[#ECFDF3] border border-[#BBF7D0] rounded hover:bg-[#D1FAE5] whitespace-nowrap"
+                            >
+                              Learn &amp; skip
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
             {/* Master Data Sheet Column Mapping */}
             <div className="xl:col-span-8 bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
@@ -399,12 +550,25 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                     type="button"
                     onClick={onAiMapColumns}
                     disabled={isAiMapping || isStudying}
-                    title="Use embedded offline Mini AI to match abbreviations, Urdu headers, and sample cell values (zero internet)"
+                    title="Use embedded offline Mini AI to match abbreviations, Urdu headers, and sample cell values"
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F8FAFC] whitespace-nowrap disabled:opacity-50"
                   >
                     <Sparkles className="w-3 h-3 text-[#106C43]" aria-hidden="true" />
                     {isAiMapping ? "Studying..." : "AI Study Columns"}
                   </button>
+
+                  {onAuditWorkbook && (
+                    <button
+                      type="button"
+                      onClick={onAuditWorkbook}
+                      disabled={isStudying || isAiMapping || !currentExtraction}
+                      title="Check mapped Excel columns, value types, and linked form sheets for mistakes"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#106C43] bg-[#ECFDF3] border border-[#BBF7D0] rounded-md hover:bg-[#D1FAE5] whitespace-nowrap disabled:opacity-50"
+                    >
+                      <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                      Audit Fill
+                    </button>
+                  )}
 
                   <button
                     type="button"

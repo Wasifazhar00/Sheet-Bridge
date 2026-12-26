@@ -26,6 +26,7 @@ import {
 import type {
   ApplicantRole,
   BatchQueueItem,
+  BrainBlockedMapping,
   CustomSynonymEntry,
   ExtractionResult,
   FormPrintConfig,
@@ -112,6 +113,7 @@ interface FormsPdfViewProps {
   onClearAllApplicants?: () => void;
   selectedFieldKeys?: Set<string>;
   activeFormSheetNames?: Set<string> | null;
+  blockedMappings?: BrainBlockedMapping[];
 }
 
 interface ElectronDesktopApi {
@@ -329,6 +331,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   onClearAllApplicants,
   selectedFieldKeys,
   activeFormSheetNames,
+  blockedMappings,
 }) => {
   const uploadRef = useRef<HTMLInputElement>(null);
   const [workbookBuffer, setWorkbookBuffer] = useState<ArrayBuffer | null>(null);
@@ -1099,6 +1102,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       enableLabelValueCells: true,
       packetType,
       activeFormSheetNames: packetSheets,
+      blockedMappings,
     });
     return { buffer: filled.buffer, sheetNames };
   };

@@ -106,16 +106,6 @@ export function normalizeForMatching(raw: string): string {
 }
 
 /**
- * Returns true if a string contains a reversed Urdu pair like "12345 : انوائس نمبر"
- * (common when PDF generators output RTL glyphs left-to-right).
- */
-export function looksLikeReversedUrduLine(text: string): boolean {
-  if (!hasUrdu(text)) return false;
-  // Matches: <value without urdu or short> : <urdu label>
-  return /^[^\u0600-\u06FF]{1,40}\s*[:\-]\s*[\u0600-\u06FF]/.test(text.trim());
-}
-
-/**
  * Strips leading/trailing opposite-script labels that sometimes cling to values in tight forms.
  */
 export function cleanBilingualEdge(value: string): string {

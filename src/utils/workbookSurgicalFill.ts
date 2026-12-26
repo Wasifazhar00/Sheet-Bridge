@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 import type {
   AnalyzedSheetInfo,
+  BrainBlockedMapping,
   CustomSynonymEntry,
   ProgressCallback,
   SheetTemplate,
@@ -8,8 +9,15 @@ import type {
 } from "../types";
 import { columnIndexToLetter } from "./excelEngine";
 import type { AccountPacketType } from "./accountPacketRules";
+import { classifyBankingValue, isMappingBlockedByMemory } from "./contextExpert";
 import { explainFieldToLabel } from "./semanticBrain";
-import { applyAntiSwapPenalty } from "./workbookAnalyzer";
+import { normalizeForMatching } from "./urduText";
+import { parseFlexibleDate } from "./validation";
+import {
+  applyAntiSwapPenalty,
+  isSeparatorOnlyText,
+  parseWorksheetMergesFromXml,
+} from "./workbookAnalyzer";
 
 function escapeXml(value: string): string {
   return value
@@ -491,20 +499,69 @@ function matchLabelToFieldSafe(
   if (cached !== undefined) return cached;
 
   let best: { fieldKey: string; confidence: number; reason: string } | null = null;
+  const normClean = normalizeForMatching(cleanLabel)
+    .replace(/[^a-z0-9\u0600-\u06ff\s/]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 
-  for (const field of template.fields) {
-    const res = explainFieldToLabel(
-      field.key,
-      field.label,
-      field.anchors,
-      cleanLabel,
-      customSynonyms,
-      "balanced"
-    );
-    const score = applyAntiSwapPenalty(cleanLabel, field.key, res.score);
+  // Strategy 1: Exact normalized match (EN/UR) against field label, key, anchors, or custom synonyms
+  if (normClean) {
+    for (const syn of customSynonyms) {
+      const normPhrase = normalizeForMatching(syn.phrase)
+        .replace(/[^a-z0-9\u0600-\u06ff\s/]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (normPhrase && normPhrase === normClean) {
+        const hit = {
+          fieldKey: syn.targetKey,
+          confidence: applyAntiSwapPenalty(cleanLabel, syn.targetKey, 99),
+          reason: `Learned synonym exact match "${syn.phrase}"`,
+        };
+        if (hit.confidence >= 80 && hit.confidence > (best?.confidence ?? 0)) {
+          best = hit;
+        }
+      }
+    }
+    if (!best) {
+      for (const field of template.fields) {
+        const candidates = [field.label, field.key.replace(/_/g, " "), ...field.anchors];
+        for (const cand of candidates) {
+          const normCand = normalizeForMatching(cand)
+            .replace(/[^a-z0-9\u0600-\u06ff\s/]/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+          if (normCand && normCand === normClean) {
+            const score = applyAntiSwapPenalty(cleanLabel, field.key, 99);
+            if (score > (best?.confidence ?? 0)) {
+              best = {
+                fieldKey: field.key,
+                confidence: score,
+                reason: `Exact label match "${cand}"`,
+              };
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
 
-    if (score > (best?.confidence ?? 0)) {
-      best = { fieldKey: field.key, confidence: score, reason: res.reason };
+  // Strategy 2: Offline Semantic Brain scoring with strict anti-swap penalties
+  if (!best || best.confidence < 95) {
+    for (const field of template.fields) {
+      const res = explainFieldToLabel(
+        field.key,
+        field.label,
+        field.anchors,
+        cleanLabel,
+        customSynonyms,
+        "balanced"
+      );
+      const score = applyAntiSwapPenalty(cleanLabel, field.key, res.score);
+
+      if (score > (best?.confidence ?? 0)) {
+        best = { fieldKey: field.key, confidence: score, reason: res.reason };
+      }
     }
   }
 
@@ -574,6 +631,8 @@ export interface SurgicalFillOptions {
   packetType?: AccountPacketType;
   /** Active form sheet names selected for the current packet; columns linked exclusively to inactive forms are skipped. */
   activeFormSheetNames?: Set<string> | null;
+  /** Optional learned blocked header <-> fieldKey mappings taught via the Mini Brain Excel Audit. */
+  blockedMappings?: BrainBlockedMapping[];
 }
 
 export interface SurgicalFillResult {
@@ -748,10 +807,160 @@ function getFieldWriteSlotToken(header: string, fieldKey: string): string {
   return fieldKey;
 }
 
+function isNonPresentAddressHeader(norm: string): boolean {
+  return /\b(business|company|firm|shop|office|work|employer|permanent|perm|native|branch|bank|registered)\b/i.test(
+    norm
+  );
+}
+
+function isBankUseOrFooterBanner(text: string, rowNum?: number): boolean {
+  const s = text.replace(/\s+/g, " ").trim();
+  if (!s || s.length < 6 || s.length > 140) return false;
+  if (
+    /\b(for\s+bank(\s*['’]s?)?\s+use\s+only|bank\s+use\s+only|office\s+use\s+only|declaration|undertaking|terms\s*(?:&|and)\s*conditions|specimen\s+signature|authorized\s+signator(?:y|ies)|verification\s+by\s+branch|i\/we\s+hereby\s+declare)\b/i.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  // Treat "Note:" as a footer block only when it appears below the upper form header zone
+  if (rowNum !== undefined && rowNum >= 6 && /^note\s*:/i.test(s)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Hard write-time compatibility gate: ensures an extracted value genuinely matches
+ * the meaning & entity type of the target Excel slot (e.g., never write city "LAYYAH"
+ * into a CNIC cell, never write a street address into City/Email, never write a business
+ * name into personal Name-as-per-CNIC).
+ */
+function isValueCompatibleWithField(fieldKey: string, header: string, rawValue: string): boolean {
+  const val = rawValue.trim();
+  if (!val) return true;
+  const fk = fieldKey.toLowerCase();
+  const norm = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+  const cls = classifyBankingValue(val);
+
+  // CNIC / Identity slots: MUST carry 13 digits (never treat "name_as_per_cnic" as a CNIC number!)
+  if (
+    fk === "identity_no" ||
+    fk === "next_of_kin_cnic" ||
+    (fk.endsWith("_cnic") && !fk.includes("name"))
+  ) {
+    const digits = val.replace(/\D/g, "");
+    return digits.length === 13;
+  }
+
+  // Date slots: MUST parse as a verified date (or LIFETIME for CNIC expiry)
+  if (
+    fk === "date_of_birth" ||
+    fk === "cnic_issue_date" ||
+    fk === "cnic_expiry_date" ||
+    fk === "opening_date" ||
+    fk.endsWith("_date")
+  ) {
+    if (fk === "cnic_expiry_date" && /^(life\s*time|lifetime)$/i.test(val)) return true;
+    return parseFlexibleDate(val) !== null;
+  }
+
+  // Email slot: MUST look like an email address
+  if (fk === "email_address" || fk.endsWith("_email")) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(val);
+  }
+
+  // Mobile / Phone slot: MUST be numeric phone length and NOT a CNIC
+  if (fk === "mobile_no" || fk === "next_of_kin_contact" || fk.endsWith("_mobile") || fk.endsWith("_phone")) {
+    const digits = val.replace(/\D/g, "");
+    if (/^\d{5}-\d{7}-\d$/.test(val)) return false;
+    return digits.length >= 7 && digits.length <= 15;
+  }
+
+  // Gender slot
+  if (fk === "gender") {
+    return /^(male|female|m|f|transgender|other|مرد|عورت)$/i.test(val);
+  }
+
+  // Currency slot
+  if (fk === "currency") {
+    return /^[A-Z]{3,4}$/i.test(val) || /^(rs\.?|rupees?)$/i.test(val);
+  }
+
+  // City / Place of Birth slots: reject CNICs, dates, emails, phones, pure numbers, or full street addresses
+  if (fk === "present_city" || fk === "permanent_city" || fk === "place_of_birth") {
+    if (cls.role === "cnic" || cls.role === "date" || cls.role === "email" || cls.role === "mobile") return false;
+    if (/^\d[\d\s\-.,]*$/.test(val)) return false;
+    if (val.length > 38 && /\b(house|plot|street|st\.?|mohallah|colony|road|ave|sector|phase|block)\b/i.test(val)) {
+      return false;
+    }
+    return true;
+  }
+
+  // Account Number / CIF slots: reject cities, emails, dates, and street addresses
+  if (fk === "account_number" || fk === "cif_no") {
+    if (cls.role === "city" || cls.role === "email" || cls.role === "date" || cls.role === "status" || cls.role === "category") {
+      return false;
+    }
+    if (!/\d/.test(val)) return false;
+    return true;
+  }
+
+  // Address slots: reject bare CNICs, emails, phones, dates, and single-word city-only strings
+  if (fk === "present_address" || fk === "permanent_address" || fk === "business_address" || fk === "employer_address") {
+    if (cls.role === "cnic" || cls.role === "email" || cls.role === "mobile" || cls.role === "date") return false;
+    if (cls.role === "city" && !/\s/.test(val)) return false;
+    return true;
+  }
+
+  // Protected person / title / business / employer / designation slots
+  const isProtectedTextSlot =
+    fk === "designation" ||
+    fk === "name_as_per_cnic" ||
+    fk === "full_name" ||
+    fk === "title_of_account" ||
+    fk === "father_husband_name" ||
+    fk === "mother_name" ||
+    fk === "business_name" ||
+    fk === "name_of_business" ||
+    fk === "employer_name" ||
+    fk === "next_of_kin_name";
+  if (isProtectedTextSlot) {
+    if (
+      cls.role === "city" ||
+      cls.role === "status" ||
+      cls.role === "category" ||
+      cls.role === "cnic" ||
+      cls.role === "email" ||
+      cls.role === "mobile" ||
+      cls.role === "date"
+    ) {
+      return false;
+    }
+    if (/^\d[\d\s\-.,]*$/.test(val)) return false;
+    if (
+      (fk === "name_as_per_cnic" || fk === "full_name" || fk === "father_husband_name" || fk === "mother_name") &&
+      cls.role === "business"
+    ) {
+      return false;
+    }
+    if (
+      /\b(business|company|firm|shop|store|enterprise|employer)\b/i.test(norm) &&
+      (fk === "title_of_account" || fk === "name_as_per_cnic" || fk === "full_name")
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 function resolveEffectiveColumnKey(col: AnalyzedSheetInfo["columns"][number]): string {
   if (col.mappedFieldKey) return col.mappedFieldKey;
   const norm = col.header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
-  if (/\b(address|adress)\s*line\s*(1|2)\b/.test(norm)) return "present_address";
+  if (/\b(address|adress)\s*line\s*(1|2)\b/.test(norm) && !isNonPresentAddressHeader(norm)) {
+    return "present_address";
+  }
   return "";
 }
 
@@ -847,11 +1056,14 @@ export async function fillWorkbookSurgically(
   ): string {
     const norm = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
 
-    // Fix C: Clean newlines & split Address Line 1 / Line 2 when workbook uses two address cells
+    // Fix C: Clean newlines & split Address Line 1 / Line 2 ONLY for present/residential/unqualified address cells
+    // (never hijack Business Address, Permanent Address, Office Address, or Branch Address!)
+    const isForeignAddress = isNonPresentAddressHeader(norm);
     const isAddrLine1 =
-      /\b(address|adress)\s*line\s*1\b/i.test(norm) || fieldKey === "present_address_1";
+      (!isForeignAddress && /\b(address|adress)\s*line\s*1\b/i.test(norm)) ||
+      fieldKey === "present_address_1";
     const isAddrLine2 =
-      /\b(address|adress)\s*line\s*2\b/i.test(norm) ||
+      (!isForeignAddress && /\b(address|adress)\s*line\s*2\b/i.test(norm)) ||
       fieldKey === "present_address_2" ||
       fieldKey === "excel_address_line_2";
     if (isAddrLine1 || isAddrLine2) {
@@ -873,6 +1085,11 @@ export async function fillWorkbookSurgically(
       return line2;
     }
 
+    // Learned Mini Brain block rule: operator taught SheetBridge never to map this header -> fieldKey
+    if (isMappingBlockedByMemory(header, fieldKey, opts.blockedMappings)) {
+      return "";
+    }
+
     // Final hard anti-swap safety gate before writing ANY value to Excel
     if (applyAntiSwapPenalty(header, fieldKey, 100) < 60) {
       return "";
@@ -892,26 +1109,31 @@ export async function fillWorkbookSurgically(
     }
 
     // Fix B: Strict separation — Account Title vs Customer Name (NEVER cross-fill)
+    // Note: "Job Title" maps to designation, NOT title_of_account!
     const isAccountTitle =
+      !/\bjob\s+title\b/i.test(norm) &&
       /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title)\b|^title$/i.test(
         norm
       );
     if (isAccountTitle) {
-      return (values.title_of_account ?? "").trim();
+      const titleVal = (values.title_of_account ?? "").trim();
+      return isValueCompatibleWithField("title_of_account", header, titleVal) ? titleVal : "";
     }
     const isIndividualName =
       (/\b(customer\s+name|applicant\s+name|account\s+holder\s+name|holder\s+name|name\s+as\s+per\s+cnic|full\s+name)\b/i.test(
         norm
       ) ||
         /^name\s*[:\-]?$/i.test(norm)) &&
-      !/(father|husband|mother|kin|nominee|branch|bank|employer|company|business|firm|shop|provider|title|officer|manager)/i.test(
+      !/(father|husband|mother|kin|nominee|branch|bank|employer|company|business|firm|shop|provider|title|officer|manager|product|scheme)/i.test(
         norm
       );
     if (isIndividualName) {
       if (values.name_as_per_cnic?.trim()) {
-        return values.name_as_per_cnic.trim();
+        const nameVal = values.name_as_per_cnic.trim();
+        return isValueCompatibleWithField("name_as_per_cnic", header, nameVal) ? nameVal : "";
       }
-      return fieldKey !== "title_of_account" ? (values[fieldKey] ?? "").trim() : "";
+      const fallback = fieldKey !== "title_of_account" ? (values[fieldKey] ?? "").trim() : "";
+      return isValueCompatibleWithField(fieldKey, header, fallback) ? fallback : "";
     }
 
     let val = (values[fieldKey] ?? "").trim();
@@ -919,13 +1141,8 @@ export async function fillWorkbookSurgically(
       val = cleanAddressText(val);
     }
 
-    // Never write Operating Instructions / Marital Status words into a Designation cell
-    if (
-      fieldKey === "designation" &&
-      /^(single|joint|either\s*or\s*survivor|eos|married|divorced|widowed|current\s*account|saving\s*account|yes|no|male|female|muslim)$/i.test(
-        val
-      )
-    ) {
+    // Hard write-time entity & type compatibility check (blocks e.g. city "LAYYAH" into CNIC/Name/Date slots)
+    if (val && !isValueCompatibleWithField(fieldKey, header, val)) {
       return "";
     }
     return val;
@@ -990,6 +1207,49 @@ export async function fillWorkbookSurgically(
           });
         }
         continue;
+      }
+
+      // Hard label-protection guard: NEVER overwrite a cell whose existing text is a banking label!
+      // (E.g. stops a misaligned saved profile from overwriting "CNIC" with "LAYYAH".)
+      if (prev && prev.value.trim() !== "") {
+        const prevTxt = prev.value.trim();
+        const prevLooksLikeLabel =
+          isSeparatorOnlyText(prevTxt) ||
+          /[:：=]\s*$/.test(prevTxt) ||
+          (template &&
+            prevTxt.length <= 42 &&
+            (() => {
+              const pCls = classifyBankingValue(prevTxt);
+              if (
+                pCls.role === "cnic" ||
+                pCls.role === "date" ||
+                pCls.role === "email" ||
+                pCls.role === "mobile" ||
+                pCls.role === "city" ||
+                pCls.role === "status" ||
+                pCls.role === "category" ||
+                pCls.role === "numeric"
+              ) {
+                return false;
+              }
+              const hit = matchLabelToFieldSafe(prevTxt, template, customSynonyms);
+              return Boolean(hit && hit.confidence >= 84);
+            })());
+        if (prevLooksLikeLabel) {
+          skippedCells.push({
+            sheetName: masterSheet.name,
+            cellRef,
+            layoutKind: "row-label-value-pair",
+            matchedLabel: col.header,
+            fieldKey: col.mappedFieldKey || "",
+            previousValue: prev.value,
+            newValue: "",
+            matchConfidence: col.confidence || 100,
+            matchReason: `Vertical KV label "${col.header}"`,
+            skippedReason: `Protected label cell ("${prevTxt}")`,
+          });
+          continue;
+        }
       }
 
       const effectiveKey = resolveEffectiveColumnKey(col);
@@ -1351,6 +1611,89 @@ export async function fillWorkbookSurgically(
       if (cells.length > 0) rowCellsMap.set(rNum, cells);
     }
 
+    // Parse worksheet merges so we NEVER write inside a label's own merge or another label's merge!
+    const sheetMerges = parseWorksheetMergesFromXml(masterXml);
+
+    // Pre-scan all label cells across the ENTIRE sheet and hard-lock them read-only in knownLabelRefs.
+    // This guarantees NO value write can ever overwrite another label cell or a cell inside a merged label.
+    const knownLabelRefs = new Set<string>();
+    const markSpanAsProtectedLabel = (rNum: number, col: number, ref: string) => {
+      knownLabelRefs.add(ref);
+      const span = sheetMerges.getSpan(rNum, col);
+      if (span && span.endRow - span.startRow <= 3) {
+        for (let rr = span.startRow; rr <= span.endRow; rr++) {
+          for (let cc = span.startCol; cc <= span.endCol; cc++) {
+            knownLabelRefs.add(`${columnIndexToLetter(cc)}${rr}`);
+          }
+        }
+      }
+    };
+    for (const [rNum, cells] of rowCellsMap.entries()) {
+      for (const sc of cells) {
+        if (sc.isFormula || !sc.text) continue;
+        // Don't lock a cell that Step 1 explicitly registered as a value slot (unless it's a Step 1 label cell)
+        if (verticalProtectedRefs.has(sc.ref) && !writtenCellRefs.has(sc.ref)) continue;
+        const trimmed = sc.text.trim();
+        if (!trimmed) continue;
+        const inline = parseInlineLabelValueCell(trimmed);
+        if (inline && inline.value !== "") continue; // Inline "Label: Value" cells are handled specifically in Step 2a
+        if (isSeparatorOnlyText(trimmed)) {
+          knownLabelRefs.add(sc.ref);
+          continue;
+        }
+        const endsWithColon = /[:：=]\s*$/.test(trimmed);
+        const labelCore = endsWithColon ? trimmed.replace(/[:：=]\s*$/, "").trim() : trimmed;
+        if (endsWithColon && labelCore.length >= 2) {
+          markSpanAsProtectedLabel(rNum, sc.col, sc.ref);
+          continue;
+        }
+        const maybeLabel = matchLabelToFieldSafe(labelCore, template, customSynonyms);
+        if (maybeLabel && maybeLabel.confidence >= 84) {
+          markSpanAsProtectedLabel(rNum, sc.col, sc.ref);
+        }
+      }
+    }
+
+    // Strict same-row value cell resolver:
+    // 1. Starts strictly right of the label cell's merge span (never inside the merge, never above/below).
+    // 2. Steps right once if the immediate cell is a pure visual separator (":", "：", "-", "=", "|").
+    // 3. Rejects if the resolved cell is a protected label, inside another label's merge, or holds another label.
+    const resolveSameRowValueTarget = (
+      rNum: number,
+      labelCol: number,
+      matchedFieldKey: string,
+      byCol: Map<number, ScannedCell>
+    ): { col: number; ref: string; existing?: ScannedCell } | null => {
+      const labelSpan = sheetMerges.getSpan(rNum, labelCol);
+      let candidateCol = (labelSpan && labelSpan.startRow === rNum ? labelSpan.endCol : labelCol) + 1;
+      const firstAdj = byCol.get(candidateCol);
+      if (firstAdj && !firstAdj.isFormula && isSeparatorOnlyText(firstAdj.text)) {
+        candidateCol += 1;
+      }
+
+      const candidateRef = `${columnIndexToLetter(candidateCol)}${rNum}`;
+      // Never write over a known label cell or separator or a cell inside another label's merge
+      if (knownLabelRefs.has(candidateRef)) return null;
+      const candSpan = sheetMerges.getSpan(rNum, candidateCol);
+      if (candSpan) {
+        const anchorRef = `${columnIndexToLetter(candSpan.startCol)}${candSpan.startRow}`;
+        // Reject merges that start on a different row or start on a known label cell
+        if (candSpan.startRow !== rNum || knownLabelRefs.has(anchorRef)) return null;
+      }
+
+      const existing = byCol.get(candidateCol);
+      if (existing && !existing.isFormula && existing.text.trim() !== "") {
+        const exText = existing.text.trim();
+        if (isSeparatorOnlyText(exText) || /[:：=]\s*$/.test(exText)) return null;
+        if (parseInlineLabelValueCell(exText)) return null;
+        const adjHit = matchLabelToFieldSafe(exText, template, customSynonyms);
+        if (adjHit && adjHit.confidence >= 84 && adjHit.fieldKey !== matchedFieldKey) {
+          return null;
+        }
+      }
+      return { col: candidateCol, ref: candidateRef, existing };
+    };
+
     const pendingWrites: {
       cellRef: string;
       col: number;
@@ -1359,8 +1702,20 @@ export async function fillWorkbookSurgically(
       audit: CellWriteAudit;
     }[] = [];
 
+    // Track when a row starts a bottom "FOR BANK USE ONLY" / "DECLARATION" / "SPECIMEN SIGNATURE" block
+    // so Step 2a and Step 2b never paste stray values into disclaimers or bank-use footers.
+    let firstFooterRow = Number.POSITIVE_INFINITY;
+    for (const [rNum, cells] of rowCellsMap.entries()) {
+      for (const sc of cells) {
+        if (!sc.isFormula && isBankUseOrFooterBanner(sc.text, rNum)) {
+          if (rNum < firstFooterRow) firstFooterRow = rNum;
+        }
+      }
+    }
+
     // 2a) Inline "Label: Value" cells anywhere in the Data sheet (only for fields not already mapped/written in Step 1!)
     for (const [rNum, cells] of rowCellsMap.entries()) {
+      if (rNum >= firstFooterRow) continue;
       const byCol = new Map(cells.map((c) => [c.col, c]));
       for (const sc of cells) {
         if (sc.isFormula || !sc.text) continue;
@@ -1369,19 +1724,17 @@ export async function fillWorkbookSurgically(
         const inline = parseInlineLabelValueCell(sc.text);
         if (!inline) continue;
 
-        // If cell ends with a bare colon ("Father Name:") and the adjacent cell is a value cell
-        // (not another label/inline cell), let step 2b fill the adjacent cell cleanly instead of mutating the label!
+        // If cell ends with a bare colon ("Father Name:") and has a valid same-row value slot to its right,
+        // let Step 2b fill that value cell cleanly instead of mutating the label!
         if (inline.value === "") {
-          const adj = byCol.get(sc.col + 1);
-          const adjIsAnotherLabel =
-            adj?.text &&
-            (Boolean(parseInlineLabelValueCell(adj.text)) || /[:：=]\s*$/.test(adj.text.trim()));
-          if (!adjIsAnotherLabel) continue;
+          const rightSlot = resolveSameRowValueTarget(rNum, sc.col, "", byCol);
+          if (rightSlot) continue;
         }
 
         const hit = matchLabelToFieldSafe(inline.label, template, customSynonyms);
         if (!hit) continue;
         if (writtenFieldKeys.has(hit.fieldKey) || step1MappedFieldKeys.has(hit.fieldKey)) continue;
+        if (isMappingBlockedByMemory(inline.label, hit.fieldKey, opts.blockedMappings)) continue;
 
         const isRemit = Boolean(packetType && packetType !== "remittance" && isRemittanceLabel(inline.label, hit.fieldKey));
         const rawIncoming = isRemit
@@ -1447,11 +1800,14 @@ export async function fillWorkbookSurgically(
       }
     }
 
-    // 2b) Multiple horizontal "Label | Value" pairs on the same row (e.g. A2=Name | B2=Val | C2=CNIC | D2=Val)
-    // Skip entirely for Vertical KV sheets (all label/value addresses are already mapped cleanly in Step 1).
-    if (!isVerticalKv) for (const [rNum, cells] of rowCellsMap.entries()) {
-      if (masterSheet.columns.length >= 3 && rNum === profile.headerRow) continue;
-      // Avoid overwriting historical rows in a multi-row table unless explicitly targeted or row has >= 2 explicit ":" label strips
+    // 2b) Multi-strategy "Label | Value" locator across ALL rows, columns, and sections.
+    // Runs on simple Col A -> Col B sheets, multi-section scattered forms, AND extra unmapped sections
+    // inside Vertical KV sheets (skipping cells already mapped/written in Step 1).
+    for (const [rNum, cells] of rowCellsMap.entries()) {
+      if (rNum >= firstFooterRow) continue;
+      if (masterSheet.columns.length >= 3 && !isVerticalKv && rNum === profile.headerRow) continue;
+      // Avoid overwriting historical rows in a multi-row horizontal table unless explicitly targeted
+      // or row clearly looks like a form strip with >= 2 colon labels.
       if (isHorizTable && rNum > profile.headerRow && rNum !== targetRow) {
         const colonCount = cells.filter((c) => /[:：]\s*$/.test(c.text.trim()) && !parseInlineLabelValueCell(c.text)?.value).length;
         if (colonCount < 2) continue;
@@ -1464,35 +1820,38 @@ export async function fillWorkbookSurgically(
         if (reservedValueCellsByRow.get(rNum)?.has(sc.col)) continue;
 
         const trimmed = sc.text.trim();
+        if (isSeparatorOnlyText(trimmed)) continue;
         // If it already contains "Label: Value" with a non-empty value, handled in 2a
         const maybeInline = parseInlineLabelValueCell(trimmed);
         const endsWithColon = /[:：=]\s*$/.test(trimmed);
         if (maybeInline && maybeInline.value !== "") continue;
 
-        // Require either a trailing colon OR strong label match + non-header row context
+        // Avoid treating a horizontal table header cell as a row-pair label
         if (!endsWithColon && !isVerticalKv && mappedCols.length > 0 && rNum === profile.headerRow) continue;
 
         const labelText = endsWithColon ? trimmed.replace(/[:：=]\s*$/, "").trim() : trimmed;
         const hit = matchLabelToFieldSafe(labelText, template, customSynonyms);
         if (!hit || hit.confidence < (endsWithColon ? 76 : 86)) continue;
         if (writtenFieldKeys.has(hit.fieldKey) || step1MappedFieldKeys.has(hit.fieldKey)) continue;
+        if (isMappingBlockedByMemory(labelText, hit.fieldKey, opts.blockedMappings)) continue;
         if (packetType && packetType !== "remittance" && isRemittanceLabel(labelText, hit.fieldKey)) continue;
+
+        const target = resolveSameRowValueTarget(rNum, sc.col, hit.fieldKey, byCol);
+        if (!target) continue;
+        const { col: targetCol, ref: targetRef, existing: adj } = target;
+        if (writtenCellRefs.has(targetRef) || verticalProtectedRefs.has(targetRef)) continue;
 
         const rawIncoming = resolveIncomingValueForHeader(labelText, hit.fieldKey, extractedValues);
         const isCheckedByUser = !selectedFieldKeys || selectedFieldKeys.has(hit.fieldKey);
         if (!isCheckedByUser && rawIncoming !== "") continue;
 
         const incomingVal = isCheckedByUser ? rawIncoming : "";
-        const targetCol = sc.col + 1;
-        const targetRef = `${columnIndexToLetter(targetCol)}${rNum}`;
-        if (writtenCellRefs.has(targetRef) || verticalProtectedRefs.has(targetRef)) continue;
         reserveValueCell(rNum, targetCol);
 
-        const adj = byCol.get(targetCol);
         if (!incomingVal) {
+          const onTarget = resolvedMode === "update" && (isVerticalKv || rNum === targetRow);
           if (
-            resolvedMode === "update" &&
-            rNum === targetRow &&
+            onTarget &&
             adj &&
             !adj.isFormula &&
             adj.text.trim() !== "" &&
@@ -1533,15 +1892,6 @@ export async function fillWorkbookSurgically(
             skippedReason: "Protected formula cell",
           });
           continue;
-        }
-
-        // Guard: don't overwrite an adjacent cell that is clearly another field's label
-        if (adj?.text) {
-          const adjHit = matchLabelToFieldSafe(adj.text, template, customSynonyms);
-          if (adjHit && adjHit.confidence >= 88 && adjHit.fieldKey !== hit.fieldKey) {
-            continue;
-          }
-          if (parseInlineLabelValueCell(adj.text)) continue;
         }
 
         writtenFieldKeys.add(hit.fieldKey);
@@ -1615,7 +1965,9 @@ export async function fillWorkbookSurgically(
       const enabledSlots = sheet.formSlots.filter((sl) => {
         if (!sl.enabled || sl.hasFormula || !sl.suggestedFieldKey) return false;
         if (selectedFieldKeys && !selectedFieldKeys.has(sl.suggestedFieldKey)) return false;
-        return Boolean((extractedValues[sl.suggestedFieldKey] ?? "").trim());
+        const val = (extractedValues[sl.suggestedFieldKey] ?? "").trim();
+        if (!val) return false;
+        return isValueCompatibleWithField(sl.suggestedFieldKey, sl.labelText, val);
       });
       if (enabledSlots.length === 0) continue;
 
