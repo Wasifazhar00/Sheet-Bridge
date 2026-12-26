@@ -12,6 +12,7 @@ import {
   Lock,
   Pencil,
   Printer,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Trash2,
@@ -125,10 +126,15 @@ interface ElectronDesktopApi {
     preferCSSPageSize?: boolean;
   }) => Promise<{ saved: boolean; filePath?: string; canceled?: boolean; error?: string }>;
   checkExcelAvailable?: () => Promise<{ available: boolean }>;
+  previewPdfNativeExcel?: (payload: {
+    data: Uint8Array;
+    sheetNames: string[];
+  }) => Promise<{ ok: boolean; pdfBytes?: Uint8Array | ArrayBuffer; error?: string }>;
   exportPdfNativeExcel?: (payload: {
     data: Uint8Array;
     fileName: string;
     sheetNames: string[];
+    autoSaveInExportsDir?: boolean;
   }) => Promise<{ saved: boolean; filePath?: string; canceled?: boolean; error?: string }>;
   exportBatchPdfsNativeExcel?: (payload: {
     jobs: { data: Uint8Array; fileName: string; xlsxFileName: string; sheetNames: string[] }[];
@@ -179,78 +185,115 @@ interface PreviewPageFrameProps {
   zoom: number;
 }
 
-const PreviewPageFrame: React.FC<PreviewPageFrameProps> = ({
-  page,
-  config,
-  workbookName,
-  zoom,
-}) => {
-  const iframeRef = useRef<HTMLIFrameElement>(null);
-  const ps = config.useExcelPrintSetup !== false ? page.printSetup : undefined;
-  const effectivePaper = ps?.paperSize || config.paperSize;
-  const effectiveOrientation = ps?.orientation || config.orientation;
-  const paperDims = useMemo(
-    () => getPaperDimensionsPx(effectivePaper, effectiveOrientation),
-    [effectivePaper, effectiveOrientation]
-  );
-  const [contentHeightPx, setContentHeightPx] = useState<number>(
-    paperDims.minHeightPx + 32
-  );
+const PreviewPageFrame: React.FC<PreviewPageFrameProps> = React.memo(
+  ({ page, config, workbookName, zoom }) => {
+    const containerRef = useRef<HTMLDivElement>(null);
+    const iframeRef = useRef<HTMLIFrameElement>(null);
+    const ps = config.useExcelPrintSetup !== false ? page.printSetup : undefined;
+    const effectivePaper = ps?.paperSize || config.paperSize;
+    const effectiveOrientation = ps?.orientation || config.orientation;
+    const paperDims = useMemo(
+      () => getPaperDimensionsPx(effectivePaper, effectiveOrientation),
+      [effectivePaper, effectiveOrientation]
+    );
+    const [contentHeightPx, setContentHeightPx] = useState<number>(
+      paperDims.minHeightPx + 32
+    );
+    const [isNearViewport, setIsNearViewport] = useState<boolean>(
+      () => typeof IntersectionObserver === "undefined"
+    );
 
-  const previewHtml = useMemo(
-    () =>
-      buildPrintableDocumentHtml([page], config, workbookName, {
+    useEffect(() => {
+      const el = containerRef.current;
+      if (!el || typeof IntersectionObserver === "undefined") {
+        setIsNearViewport(true);
+        return;
+      }
+      const observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              setIsNearViewport(true);
+            } else {
+              setIsNearViewport(false);
+            }
+          }
+        },
+        { rootMargin: "600px 0px" }
+      );
+      observer.observe(el);
+      return () => observer.disconnect();
+    }, [page.id]);
+
+    const previewHtml = useMemo(() => {
+      if (!isNearViewport) return "";
+      return buildPrintableDocumentHtml([page], config, workbookName, {
         previewMode: true,
-      }),
-    [page, config, workbookName]
-  );
+      });
+    }, [isNearViewport, page, config, workbookName]);
 
-  const measureHeight = () => {
-    try {
-      const doc = iframeRef.current?.contentDocument;
-      if (!doc) return;
-      const bodyH = doc.body?.scrollHeight || 0;
-      const docH = doc.documentElement?.scrollHeight || 0;
-      const measured = Math.max(paperDims.minHeightPx + 24, bodyH, docH);
-      setContentHeightPx(measured);
-    } catch {
+    const measureHeight = () => {
+      try {
+        const doc = iframeRef.current?.contentDocument;
+        if (!doc) return;
+        const bodyH = doc.body?.scrollHeight || 0;
+        const docH = doc.documentElement?.scrollHeight || 0;
+        const measured = Math.max(paperDims.minHeightPx + 24, bodyH, docH);
+        setContentHeightPx(measured);
+      } catch {
+        setContentHeightPx(paperDims.minHeightPx + 32);
+      }
+    };
+
+    useEffect(() => {
       setContentHeightPx(paperDims.minHeightPx + 32);
-    }
-  };
+    }, [paperDims.minHeightPx]);
 
-  useEffect(() => {
-    setContentHeightPx(paperDims.minHeightPx + 32);
-  }, [paperDims.minHeightPx]);
+    const scale = zoom / 100;
+    const naturalFrameW = paperDims.widthPx + 32;
 
-  const scale = zoom / 100;
-  const naturalFrameW = paperDims.widthPx + 32;
-
-  return (
-    <div
-      className="mx-auto relative"
-      style={{
-        width: `${Math.round(naturalFrameW * scale)}px`,
-        height: `${Math.round(contentHeightPx * scale)}px`,
-      }}
-    >
-      <iframe
-        ref={iframeRef}
-        title={`Preview page ${page.pageNumber} — ${page.sheetName}`}
-        srcDoc={previewHtml}
-        sandbox="allow-same-origin"
-        onLoad={measureHeight}
-        scrolling="no"
-        className="border-0 bg-transparent block origin-top-left"
+    return (
+      <div
+        ref={containerRef}
+        className="mx-auto relative"
         style={{
-          width: `${naturalFrameW}px`,
-          height: `${contentHeightPx}px`,
-          transform: scale === 1 ? undefined : `scale(${scale})`,
-          transformOrigin: "top left",
+          width: `${Math.round(naturalFrameW * scale)}px`,
+          height: `${Math.round(contentHeightPx * scale)}px`,
         }}
-      />
-    </div>
-  );
-};
+      >
+        {isNearViewport ? (
+          <iframe
+            ref={iframeRef}
+            title={`Preview page ${page.pageNumber} — ${page.sheetName}`}
+            srcDoc={previewHtml}
+            sandbox="allow-same-origin"
+            onLoad={measureHeight}
+            scrolling="no"
+            className="border-0 bg-transparent block origin-top-left"
+            style={{
+              width: `${naturalFrameW}px`,
+              height: `${contentHeightPx}px`,
+              transform: scale === 1 ? undefined : `scale(${scale})`,
+              transformOrigin: "top left",
+            }}
+          />
+        ) : (
+          <div
+            className="bg-white border border-[#E2E6EC] rounded-sm shadow-sm flex items-center justify-center text-xs text-[#94A3B8] origin-top-left"
+            style={{
+              width: `${naturalFrameW}px`,
+              height: `${contentHeightPx}px`,
+              transform: scale === 1 ? undefined : `scale(${scale})`,
+              transformOrigin: "top left",
+            }}
+          >
+            Page {page.pageNumber} · {page.sheetName}
+          </div>
+        )}
+      </div>
+    );
+  }
+);
 
 export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   profiles,
@@ -314,6 +357,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const [isDraggingXlsx, setIsDraggingXlsx] = useState(false);
   const [hasNativeExcel, setHasNativeExcel] = useState(false);
   const [pdfEngine, setPdfEngine] = useState<"builtin" | "excel">("builtin");
+  const [previewMode, setPreviewMode] = useState<"html" | "excel">("html");
+  const [nativePreviewUrl, setNativePreviewUrl] = useState<string | null>(null);
+  const [nativePreviewDirty, setNativePreviewDirty] = useState(false);
+  const [isGeneratingNativePreview, setIsGeneratingNativePreview] = useState(false);
+  const [lastPdfEngineUsed, setLastPdfEngineUsed] = useState<"excel" | "builtin" | null>(null);
+  const nativePreviewUrlRef = useRef<string | null>(null);
   const [config, setConfig] = useState<FormPrintConfig>(DEFAULT_CONFIG);
 
   // Smart Account-Type Form Packet rules state (enabled by default so Account Type auto-selects matching forms!)
@@ -360,6 +409,35 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       })
       .catch(() => setHasNativeExcel(false));
   }, [desktopApi?.isElectron]);
+
+  const updateNativePreviewUrl = (nextUrl: string | null) => {
+    if (nativePreviewUrlRef.current && nativePreviewUrlRef.current !== nextUrl) {
+      URL.revokeObjectURL(nativePreviewUrlRef.current);
+    }
+    nativePreviewUrlRef.current = nextUrl;
+    setNativePreviewUrl(nextUrl);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (nativePreviewUrlRef.current) {
+        URL.revokeObjectURL(nativePreviewUrlRef.current);
+        nativePreviewUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    updateNativePreviewUrl(null);
+    setNativePreviewDirty(false);
+    setPreviewMode("html");
+  }, [activeProfile?.id, workbookBuffer]);
+
+  useEffect(() => {
+    if (nativePreviewUrlRef.current) {
+      setNativePreviewDirty(true);
+    }
+  }, [selectedSheets, selectedRecordIds, excludedPageIds, targetRowInput, currentExtraction, packetType]);
 
   // Build available applicant records / files list (Current PDF, Batch Queue, Master Sheet rows)
   const availableRecords = useMemo<PrintableApplicantRecord[]>(() => {
@@ -763,31 +841,58 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     return map;
   }, [rawPreviewPages]);
 
-  // Live filtered preview pages respecting one-click per-form, per-field Keep/Skip toggles
+  // Live filtered preview pages respecting one-click per-form, per-field Keep/Skip toggles (transformed in-memory without re-unzipping workbook)
   const allPages = useMemo(() => {
     const hasAnyExcluded = Object.values(excludedFieldsBySheet).some((s) => s.size > 0);
     if (!hasAnyExcluded) return rawPreviewPages;
-    if (!activeProfile || !workbookBuffer || selectedSheets.size === 0) return [];
-    const orderedNames = activeProfile.sheets
-      .map((s) => s.name)
-      .filter((name) => selectedSheets.has(name));
-    try {
-      return renderWorkbookFormsPreview({
-        profile: activeProfile,
-        sourceBuffer: workbookBuffer,
-        selectedSheetNames: orderedNames,
-        sheetNamesByRecordId,
-        records: activeRecords,
-        combineJointRecords,
-        config,
-        excludedFieldsBySheet,
-        visualsBySheet,
-        targetRowOverride: effectiveTargetRow,
-      });
-    } catch {
-      return rawPreviewPages;
-    }
-  }, [rawPreviewPages, excludedFieldsBySheet, activeProfile, workbookBuffer, selectedSheets, sheetNamesByRecordId, activeRecords, combineJointRecords, config, visualsBySheet, effectiveTargetRow]);
+    return rawPreviewPages.map((page) => {
+      const sheetExcluded = excludedFieldsBySheet[page.sheetName];
+      if (!sheetExcluded || sheetExcluded.size === 0) return page;
+      const preserveAllSheetRows = Boolean(page.printSetup?.printArea) || config.includeEmptyRows;
+      let changed = false;
+      const nextRows: typeof page.rows = [];
+      for (let rIdx = 0; rIdx < page.rows.length; rIdx++) {
+        const row = page.rows[rIdx];
+        let rowModified = false;
+        const mappedRow = row.map((cell) => {
+          if (cell.fieldId && sheetExcluded.has(cell.fieldId)) {
+            rowModified = true;
+            return {
+              ...cell,
+              text: "",
+              isFormulaResult: false,
+              isExcluded: true,
+            };
+          }
+          return cell;
+        });
+        if (rowModified) changed = true;
+        if (preserveAllSheetRows || rIdx === 0) {
+          nextRows.push(mappedRow);
+        } else {
+          const rowIdxNum = mappedRow[0]?.row;
+          const hasText = mappedRow.some((c) => c.text.trim() !== "");
+          const hasBorders = mappedRow.some(
+            (rc) =>
+              rc.style &&
+              (rc.style.borderTop ||
+                rc.style.borderRight ||
+                rc.style.borderBottom ||
+                rc.style.borderLeft ||
+                rc.style.fillColor)
+          );
+          const hasImages =
+            rowIdxNum !== undefined && Boolean(page.images?.some((img) => img.fromRow === rowIdxNum));
+          if (hasText || hasBorders || hasImages) {
+            nextRows.push(mappedRow);
+          } else {
+            changed = true;
+          }
+        }
+      }
+      return changed ? { ...page, rows: nextRows } : page;
+    });
+  }, [rawPreviewPages, excludedFieldsBySheet, config.includeEmptyRows]);
 
   const toggleSheetField = (sheetName: string, fieldId: string) => {
     setExcludedFieldsBySheet((prev) => {
@@ -912,6 +1017,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         if (!res.saved) {
           throw new Error(res.error || "Could not export PDF file.");
         }
+        setLastPdfEngineUsed("builtin");
         setStatusNotice(`Saved vector PDF (${pagesToExport.length} pages): ${res.filePath || suggestedName}`);
         onRecordExportActivity(
           `Exported ${pagesToExport.length}-page vector PDF from "${activeProfile.fileName}"`,
@@ -922,6 +1028,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
 
       // Web browser / preview fallback: hidden iframe native Save-as-PDF dialog (no popup blocked)
       await printHtmlViaHiddenFrame(html);
+      setLastPdfEngineUsed("builtin");
       setStatusNotice(
         `Prepared ${pagesToExport.length} ${pagesToExport.length === 1 ? "page" : "pages"} — select "Save as PDF" in the print dialog.`
       );
@@ -1020,6 +1127,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       if (!res.saved) {
         throw new Error(res.error || "Microsoft Excel could not generate PDF.");
       }
+      setLastPdfEngineUsed("excel");
       setStatusNotice(`Saved native Excel PDF: ${res.filePath || suggestedName}`);
       onRecordExportActivity(
         `Exported native Excel PDF (${sheetNames.length} sheets) from "${activeProfile.fileName}"`,
@@ -1030,6 +1138,44 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       setStatusNotice(null);
     } finally {
       setIsExporting(false);
+    }
+  };
+
+  const handleGenerateNativePreview = async () => {
+    if (!activeProfile || !workbookBuffer || pagesToExport.length === 0) return;
+    if (!desktopApi?.previewPdfNativeExcel) return;
+    setIsGeneratingNativePreview(true);
+    setLoadError(null);
+    setStatusNotice("Rendering exact Microsoft Excel print preview...");
+    try {
+      const { buffer, sheetNames } = await buildFilledCopyForNativeExcel(activeRecords[0]);
+      const res = await desktopApi.previewPdfNativeExcel({
+        data: new Uint8Array(buffer),
+        sheetNames,
+      });
+      if (!res.ok || !res.pdfBytes) {
+        throw new Error(res.error || "Microsoft Excel could not render print preview.");
+      }
+      const bytes =
+        res.pdfBytes instanceof Uint8Array
+          ? res.pdfBytes
+          : new Uint8Array(res.pdfBytes);
+      const copyBuffer = new ArrayBuffer(bytes.byteLength);
+      new Uint8Array(copyBuffer).set(bytes);
+      const blobUrl = URL.createObjectURL(new Blob([copyBuffer], { type: "application/pdf" }));
+      updateNativePreviewUrl(blobUrl);
+      setNativePreviewDirty(false);
+      setPreviewMode("excel");
+      setStatusNotice(
+        `Excel native print preview ready (${sheetNames.length} ${sheetNames.length === 1 ? "sheet" : "sheets"}).`
+      );
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "Could not render Microsoft Excel print preview."
+      );
+      setStatusNotice(null);
+    } finally {
+      setIsGeneratingNativePreview(false);
     }
   };
 
@@ -1072,6 +1218,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       if (!res.saved) {
         throw new Error(res.error || "Batch Excel PDF export failed.");
       }
+      setLastPdfEngineUsed("excel");
       setStatusNotice(
         `Exported ${res.count || jobs.length} separate PDF & .xlsx packets to: ${res.folderPath || "exports folder"}`
       );
@@ -1182,6 +1329,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         if (!res.saved) {
           throw new Error(res.error || "Full packet folder export failed.");
         }
+        setLastPdfEngineUsed(res.engine === "excel" ? "excel" : "builtin");
         setStatusNotice(
           `Saved Full Packet (${res.fileCount || excelJobs.length} files${
             res.engine === "excel" ? ", native Excel PDFs" : res.engine === "vector" ? ", vector PDFs" : ""
@@ -2408,33 +2556,100 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
 
           {/* Right Live Paginated Print Preview */}
           <div className="xl:col-span-8 space-y-3 min-w-0">
-            <div className="bg-white border border-[#E2E6EC] rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs text-[#475569] tabular-nums">
-                <strong className="text-[#0F172A]">Live preview:</strong>{" "}
-                {pagesToExport.length} of {allPages.length} {allPages.length === 1 ? "page" : "pages"} selected · {config.paperSize} {config.orientation}
+            <div className="bg-white border border-[#E2E6EC] rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-xs text-[#475569] tabular-nums">
+                  <strong className="text-[#0F172A]">
+                    {previewMode === "excel" ? "Excel native print preview:" : "Live preview:"}
+                  </strong>{" "}
+                  {pagesToExport.length} of {allPages.length} {allPages.length === 1 ? "page" : "pages"} selected · {config.paperSize} {config.orientation}
+                </div>
+                <p className="text-[11px] text-[#64748B]">
+                  {previewMode === "excel"
+                    ? "Exact Microsoft Excel Print Areas, page breaks, fonts & margins"
+                    : desktopApi?.isElectron && hasNativeExcel
+                    ? "Fast HTML approximation · Switch to Preview via Excel for exact Excel print margins"
+                    : "Built-in vector print approximation"}
+                  {lastPdfEngineUsed && (
+                    <>
+                      <span aria-hidden="true"> · </span>
+                      <span>Last PDF: {lastPdfEngineUsed === "excel" ? "Microsoft Excel" : "Built-in Vector"}</span>
+                    </>
+                  )}
+                </p>
               </div>
-              <div className="flex items-center gap-1.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.max(50, z - 25))}
-                  disabled={zoom <= 50}
-                  aria-label="Zoom out"
-                  className="p-1 text-[#475569] border border-[#E2E6EC] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
-                >
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <span className="w-11 text-center font-mono tabular-nums text-[#0F172A]">
-                  {zoom}%
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.min(125, z + 25))}
-                  disabled={zoom >= 125}
-                  aria-label="Zoom in"
-                  className="p-1 text-[#475569] border border-[#E2E6EC] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
+              <div className="flex flex-wrap items-center gap-2 text-xs shrink-0">
+                {desktopApi?.isElectron &&
+                  hasNativeExcel &&
+                  typeof desktopApi.previewPdfNativeExcel === "function" && (
+                    <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewMode("html")}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded whitespace-nowrap transition-colors ${
+                          previewMode === "html"
+                            ? "bg-white text-[#0F172A] shadow-sm"
+                            : "text-[#475569] hover:text-[#0F172A]"
+                        }`}
+                      >
+                        Fast HTML
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (nativePreviewUrl && !nativePreviewDirty) {
+                            setPreviewMode("excel");
+                          } else {
+                            handleGenerateNativePreview();
+                          }
+                        }}
+                        disabled={isGeneratingNativePreview || pagesToExport.length === 0 || !workbookBuffer}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded whitespace-nowrap transition-colors disabled:opacity-45 ${
+                          previewMode === "excel"
+                            ? "bg-[#106C43] text-white shadow-sm"
+                            : "text-[#334155] hover:text-[#0F172A]"
+                        }`}
+                      >
+                        {isGeneratingNativePreview ? "Rendering..." : "Preview via Excel"}
+                      </button>
+                    </div>
+                  )}
+                {previewMode === "excel" && (
+                  <button
+                    type="button"
+                    onClick={handleGenerateNativePreview}
+                    disabled={isGeneratingNativePreview || pagesToExport.length === 0 || !workbookBuffer}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isGeneratingNativePreview ? "animate-spin" : ""}`} aria-hidden="true" />
+                    Refresh Excel
+                  </button>
+                )}
+                {previewMode === "html" && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setZoom((z) => Math.max(50, z - 25))}
+                      disabled={zoom <= 50}
+                      aria-label="Zoom out"
+                      className="p-1 text-[#475569] border border-[#E2E6EC] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="w-11 text-center font-mono tabular-nums text-[#0F172A]">
+                      {zoom}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setZoom((z) => Math.min(125, z + 25))}
+                      disabled={zoom >= 125}
+                      aria-label="Zoom in"
+                      className="p-1 text-[#475569] border border-[#E2E6EC] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -2465,6 +2680,27 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 <p className="mt-3 text-sm font-medium text-[#0F172A]">
                   Select at least one Excel sheet to preview
                 </p>
+              </div>
+            ) : previewMode === "excel" && nativePreviewUrl ? (
+              <div className="space-y-2">
+                {nativePreviewDirty && (
+                  <div className="px-4 py-2 bg-[#FFFBEB] border border-[#FDE68A] rounded-lg flex items-center justify-between gap-2 text-xs text-[#92400E]">
+                    <span>Forms or data changed since this Excel render.</span>
+                    <button
+                      type="button"
+                      onClick={handleGenerateNativePreview}
+                      disabled={isGeneratingNativePreview}
+                      className="px-2.5 py-1 text-[11px] font-medium bg-white border border-[#F59E0B] rounded hover:bg-[#FEF3C7] whitespace-nowrap"
+                    >
+                      {isGeneratingNativePreview ? "Rendering..." : "Update Excel preview"}
+                    </button>
+                  </div>
+                )}
+                <iframe
+                  title="Microsoft Excel Native Print Preview"
+                  src={nativePreviewUrl}
+                  className="w-full h-[760px] bg-white border border-[#CBD5E1] rounded-lg"
+                />
               </div>
             ) : (
               <div className="space-y-4 max-h-[760px] overflow-auto pr-1 pb-2">

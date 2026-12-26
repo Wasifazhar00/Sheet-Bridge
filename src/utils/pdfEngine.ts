@@ -380,6 +380,44 @@ export async function parseFlatPdf(
   };
 }
 
+const MAX_RENDER_PDF_CACHE = 2;
+const renderPdfCache = new Map<
+  ArrayBuffer,
+  { loadingTask: pdfjsLib.PDFDocumentLoadingTask; pdfPromise: Promise<pdfjsLib.PDFDocumentProxy> }
+>();
+
+function getCachedRenderPdf(buffer: ArrayBuffer): Promise<pdfjsLib.PDFDocumentProxy> {
+  const existing = renderPdfCache.get(buffer);
+  if (existing) {
+    renderPdfCache.delete(buffer);
+    renderPdfCache.set(buffer, existing);
+    return existing.pdfPromise;
+  }
+
+  while (renderPdfCache.size >= MAX_RENDER_PDF_CACHE) {
+    const oldestKey = renderPdfCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = renderPdfCache.get(oldestKey);
+    renderPdfCache.delete(oldestKey);
+    oldest?.loadingTask.destroy().catch(() => {});
+  }
+
+  const loadingTask = pdfjsLib.getDocument({
+    data: buffer.slice(0),
+    useSystemFonts: true,
+  });
+  const pdfPromise = loadingTask.promise.catch((err) => {
+    const cur = renderPdfCache.get(buffer);
+    if (cur?.loadingTask === loadingTask) {
+      renderPdfCache.delete(buffer);
+    }
+    loadingTask.destroy().catch(() => {});
+    throw err;
+  });
+  renderPdfCache.set(buffer, { loadingTask, pdfPromise });
+  return pdfPromise;
+}
+
 export async function renderPdfPageToCanvas(
   buffer: ArrayBuffer,
   pageNumber: number,
@@ -387,230 +425,39 @@ export async function renderPdfPageToCanvas(
   scale = 1.4,
   shouldAbort?: () => boolean
 ): Promise<{ width: number; height: number }> {
-  const loadingTask = pdfjsLib.getDocument({
-    data: buffer.slice(0),
-    useSystemFonts: true,
-  });
+  const pdf = await getCachedRenderPdf(buffer);
+  if (shouldAbort?.()) return { width: 0, height: 0 };
+  const safePage = Math.max(1, Math.min(pageNumber, pdf.numPages));
+  const page = await pdf.getPage(safePage);
   try {
-    const pdf = await loadingTask.promise;
     if (shouldAbort?.()) return { width: 0, height: 0 };
-    const safePage = Math.max(1, Math.min(pageNumber, pdf.numPages));
-    const page = await pdf.getPage(safePage);
-    try {
-      if (shouldAbort?.()) return { width: 0, height: 0 };
-      const viewport = page.getViewport({ scale });
+    const viewport = page.getViewport({ scale });
 
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        throw new Error("Canvas context unavailable");
-      }
-
-      const outputScale = window.devicePixelRatio || 1;
-      canvas.width = Math.floor(viewport.width * outputScale);
-      canvas.height = Math.floor(viewport.height * outputScale);
-      canvas.style.width = `${Math.floor(viewport.width)}px`;
-      canvas.style.height = `${Math.floor(viewport.height)}px`;
-
-      ctx.setTransform(outputScale, 0, 0, outputScale, 0, 0);
-      ctx.fillStyle = "#FFFFFF";
-      ctx.fillRect(0, 0, viewport.width, viewport.height);
-
-      const renderTask = page.render({
-        canvas,
-        canvasContext: ctx,
-        viewport,
-      });
-      await renderTask.promise;
-
-      return { width: viewport.width, height: viewport.height };
-    } finally {
-      page.cleanup?.();
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("Canvas context unavailable");
     }
+
+    const outputScale = window.devicePixelRatio || 1;
+    canvas.width = Math.floor(viewport.width * outputScale);
+    canvas.height = Math.floor(viewport.height * outputScale);
+    canvas.style.width = `${Math.floor(viewport.width)}px`;
+    canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+    ctx.setTransform(outputScale, 0, 0, outputScale, 0, 0);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, viewport.width, viewport.height);
+
+    const renderTask = page.render({
+      canvas,
+      canvasContext: ctx,
+      viewport,
+    });
+    await renderTask.promise;
+
+    return { width: viewport.width, height: viewport.height };
   } finally {
-    await loadingTask.destroy().catch(() => {});
+    page.cleanup?.();
   }
 }
 
-/**
- * Generates a real, standards-compliant single-page flat PDF invoice in memory
- * so users can immediately test the offline extraction -> Excel export flow.
- */
-export function createSampleFlatInvoicePdf(): File {
-  const escapePdfText = (str: string) =>
-    str.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
-
-  const commands: string[] = [
-    "q",
-    "0.063 0.424 0.263 rg",
-    "40 730 532 42 re f",
-    "BT /F2 18 Tf 1 1 1 rg 54 745 Td (TAX INVOICE) Tj ET",
-    "BT /F1 10 Tf 0.85 0.96 0.90 rg 420 747 Td (Original Flat PDF Copy) Tj ET",
-    "0.06 0.09 0.16 rg",
-    "BT /F2 13 Tf 40 700 Td (Northwind Industrial Supply Ltd.) Tj ET",
-    "BT /F1 9.5 Tf 0.30 0.35 0.42 rg",
-    "40 684 Td (Vendor: Northwind Industrial Supply Ltd.) Tj",
-    "0 -14 Td (Tax ID: US-47-8921044) Tj",
-    "0 -14 Td (1420 Harborview Blvd, Seattle, WA 98101) Tj",
-    "0 -14 Td (Email: billing@northwind-supply.example) Tj",
-    "ET",
-    "0.96 0.97 0.98 rg 340 632 232 82 re f",
-    "0.88 0.90 0.92 RG 0.7 w 340 632 232 82 re S",
-    "0.06 0.09 0.16 rg",
-    "BT /F2 9.5 Tf 352 696 Td (Invoice No: INV-2026-4812) Tj ET",
-    "BT /F1 9.5 Tf 352 680 Td (Invoice Date: 2026-12-18) Tj ET",
-    "BT /F1 9.5 Tf 352 664 Td (Due Date: 2027-01-17) Tj ET",
-    "BT /F1 9.5 Tf 352 648 Td (PO Number: PO-90341) Tj ET",
-    "BT /F2 10 Tf 40 604 Td (Bill To: Crestline Manufacturing Co.) Tj ET",
-    "BT /F1 9.5 Tf 0.30 0.35 0.42 rg 40 588 Td (Payment Terms: Net 30) Tj ET",
-    "BT /F1 9.5 Tf 0.30 0.35 0.42 rg 40 574 Td (Currency: USD) Tj ET",
-    "0.92 0.94 0.96 rg 40 526 532 24 re f",
-    "0.06 0.09 0.16 rg",
-    "BT /F2 9.5 Tf 50 534 Td (Description) Tj ET",
-    "BT /F2 9.5 Tf 330 534 Td (Qty) Tj ET",
-    "BT /F2 9.5 Tf 405 534 Td (Unit Price) Tj ET",
-    "BT /F2 9.5 Tf 505 534 Td (Line Total) Tj ET",
-    `BT /F1 9.5 Tf 50 504 Td (${escapePdfText("Precision Steel Bearings - HS 8482.10")}) Tj ET`,
-    "BT /F1 9.5 Tf 335 504 Td (40) Tj ET",
-    "BT /F1 9.5 Tf 410 504 Td ($28.50) Tj ET",
-    "BT /F1 9.5 Tf 502 504 Td ($1,140.00) Tj ET",
-    "0.88 0.90 0.92 RG 0.5 w 40 492 m 572 492 l S",
-    "BT /F1 9.5 Tf 50 474 Td (Hydraulic Valve Assembly Kit) Tj ET",
-    "BT /F1 9.5 Tf 335 474 Td (12) Tj ET",
-    "BT /F1 9.5 Tf 405 474 Td ($115.00) Tj ET",
-    "BT /F1 9.5 Tf 502 474 Td ($1,380.00) Tj ET",
-    "0.88 0.90 0.92 RG 0.5 w 40 462 m 572 462 l S",
-    "BT /F1 9.5 Tf 50 444 Td (Industrial Calibration Certificate) Tj ET",
-    "BT /F1 9.5 Tf 338 444 Td (1) Tj ET",
-    "BT /F1 9.5 Tf 408 444 Td ($180.00) Tj ET",
-    "BT /F1 9.5 Tf 510 444 Td ($180.00) Tj ET",
-    "0.88 0.90 0.92 RG 0.5 w 40 432 m 572 432 l S",
-    "BT /F1 10 Tf 385 392 Td (Subtotal: $2,700.00) Tj ET",
-    "BT /F1 10 Tf 385 372 Td (Sales Tax: $243.00) Tj ET",
-    "0.063 0.424 0.263 rg 370 330 202 30 re f",
-    "BT /F2 11.5 Tf 1 1 1 rg 385 341 Td (Total Due: $2,943.00) Tj ET",
-    "0.40 0.45 0.52 rg",
-    "BT /F1 8.5 Tf 40 80 Td (Sample flat PDF generated locally in SheetBridge for testing offline extraction.) Tj ET",
-    "Q",
-  ];
-
-  const stream = commands.join("\n");
-  const objects: string[] = [
-    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
-    "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj",
-    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >> endobj",
-    "4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj",
-    "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj",
-    `6 0 obj << /Length ${stream.length} >> stream\n${stream}\nendstream endobj`,
-  ];
-
-  let pdf = "%PDF-1.4\n";
-  const offsets: number[] = [0];
-  for (const obj of objects) {
-    offsets.push(pdf.length);
-    pdf += obj + "\n";
-  }
-  const xrefPos = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n`;
-  pdf += "0000000000 65535 f \n";
-  for (let i = 1; i < offsets.length; i++) {
-    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
-  }
-  pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
-
-  const bytes = new TextEncoder().encode(pdf);
-  return new File([bytes], "Sample_Invoice_INV-2026-4812.pdf", {
-    type: "application/pdf",
-  });
-}
-
-/**
- * Generates a completely fictional multi-section profile form PDF in memory
- * (zero real customer data) for offline testing of extraction, teaching, and Excel form filling.
- */
-export function createSampleProfileFormPdf(): File {
-  const esc = (str: string) =>
-    str.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
-
-  const rows: [string, string, string, string][] = [
-    ["Account Number:", "1000000001", "Date:", "2026-01-15"],
-    ["IBAN:", "XX00DEMO0000001000000001", "CIF No:", "90000001"],
-    ["Title of Account:", "SAMPLE APPLICANT ONE", "Customer Type:", "Individual"],
-    ["Father/ Husband Name:", "SAMPLE FATHER NAME", "Mother Name:", "SAMPLE MOTHER NAME"],
-    ["Date of Birth:", "1990-01-01", "Place of Birth:", "Sample City"],
-    ["Identity No:", "00000-0000000-0", "Nationality:", "Sample"],
-    ["CNIC Issue Date:", "2020-01-01", "CNIC Expiry Date:", "2030-01-01"],
-    ["Present Address:", "House 1, Street 2, Sample Town", "City:", "Sample City"],
-    ["Permanent Address:", "House 1, Street 2, Sample Town", "City:", "Sample City"],
-    ["Mobile No:", "0300-0000000", "Email Address:", "sample.user@example.invalid"],
-    ["Marital Status:", "Single", "Gender:", "Male"],
-    ["Occupation:", "Engineer", "Monthly Income:", "100000"],
-    ["Employer Name:", "Demo Organization Ltd", "Department:", "Operations"],
-    ["Designation:", "Analyst", "Account Type:", "Standard Account"],
-    ["Currency:", "PKR", "Branch:", "Sample Main"],
-    ["Next of Kin Name:", "SAMPLE RELATIVE NAME", "Next of Kin CNIC:", "00000-0000000-1"],
-    ["Relationship:", "Brother", "Contact No:", "0300-0000001"],
-    ["Account Opening Officer:", "DEMO OFFICER", "Source of Income:", "Salary"],
-  ];
-
-  const commands: string[] = [
-    "q",
-    "0.063 0.424 0.263 rg",
-    "32 742 548 34 re f",
-    "BT /F2 14 Tf 1 1 1 rg 44 755 Td (STANDARD PROFILE APPLICATION FORM) Tj ET",
-    "BT /F1 8.5 Tf 0.85 0.96 0.90 rg 450 756 Td (Fictional Sample PDF) Tj ET",
-    "0.94 0.96 0.97 rg 32 710 548 22 re f",
-    "0.06 0.09 0.16 rg",
-    "BT /F2 9 Tf 42 718 Td (APPLICANT INFORMATION) Tj ET",
-  ];
-
-  let y = 684;
-  for (const [l1, v1, l2, v2] of rows) {
-    commands.push(
-      "0.86 0.88 0.91 RG 0.5 w 32 " + (y - 6) + " m 580 " + (y - 6) + " l S",
-      "0.30 0.35 0.42 rg",
-      `BT /F2 7.5 Tf 38 ${y} Td (${esc(l1)}) Tj ET`,
-      "0.06 0.09 0.16 rg",
-      `BT /F1 8 Tf 132 ${y} Td (${esc(v1)}) Tj ET`,
-      "0.30 0.35 0.42 rg",
-      `BT /F2 7.5 Tf 308 ${y} Td (${esc(l2)}) Tj ET`,
-      "0.06 0.09 0.16 rg",
-      `BT /F1 8 Tf 396 ${y} Td (${esc(v2)}) Tj ET`
-    );
-    y -= 28;
-  }
-
-  commands.push(
-    "0.40 0.45 0.52 rg",
-    "BT /F1 8 Tf 32 60 Td (All names, IDs, addresses, and numbers in this sample PDF are fictional placeholders created for offline testing.) Tj ET",
-    "Q"
-  );
-
-  const stream = commands.join("\n");
-  const objects: string[] = [
-    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
-    "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj",
-    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >> endobj",
-    "4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj",
-    "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj",
-    `6 0 obj << /Length ${stream.length} >> stream\n${stream}\nendstream endobj`,
-  ];
-
-  let pdf = "%PDF-1.4\n";
-  const offsets: number[] = [0];
-  for (const obj of objects) {
-    offsets.push(pdf.length);
-    pdf += obj + "\n";
-  }
-  const xrefPos = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n`;
-  pdf += "0000000000 65535 f \n";
-  for (let i = 1; i < offsets.length; i++) {
-    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
-  }
-  pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
-
-  const bytes = new TextEncoder().encode(pdf);
-  return new File([bytes], "Sample_Profile_Form.pdf", {
-    type: "application/pdf",
-  });
-}

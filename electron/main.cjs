@@ -374,13 +374,15 @@ ipcMain.handle("sheetbridge:save-output-xlsx", async (_event, payload) => {
   }
 });
 
-async function renderHtmlToPdfFile(html, outPdfPath, options = {}) {
+async function renderHtmlJobsToPdfFiles(jobs = []) {
+  if (!Array.isArray(jobs) || jobs.length === 0) return;
   let printWin = null;
   let tempHtml = null;
   try {
-    tempHtml = path.join(os.tmpdir(), `sheetbridge_print_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.html`);
-    await fs.promises.writeFile(tempHtml, String(html || ""), "utf8");
-
+    tempHtml = path.join(
+      os.tmpdir(),
+      `sheetbridge_print_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.html`
+    );
     printWin = new BrowserWindow({
       show: false,
       width: 1120,
@@ -392,20 +394,24 @@ async function renderHtmlToPdfFile(html, outPdfPath, options = {}) {
       },
     });
 
-    await printWin.loadFile(tempHtml);
-
     const marginMap = { narrow: 0.3, normal: 0.5, wide: 0.78 };
-    const m = marginMap[options.margins] ?? 0.5;
-    const useCssPageSize = options.preferCSSPageSize !== false;
-    const pdfBuf = await printWin.webContents.printToPDF({
-      printBackground: true,
-      preferCSSPageSize: useCssPageSize,
-      landscape: Boolean(options.landscape),
-      pageSize: options.paperSize || "A4",
-      margins: useCssPageSize ? { top: 0, bottom: 0, left: 0, right: 0 } : { top: m, bottom: m, left: m, right: m },
-    });
+    for (const job of jobs) {
+      const options = job.options || {};
+      await fs.promises.writeFile(tempHtml, String(job.html || ""), "utf8");
+      await printWin.loadFile(tempHtml);
 
-    await fs.promises.writeFile(outPdfPath, pdfBuf);
+      const m = marginMap[options.margins] ?? 0.5;
+      const useCssPageSize = options.preferCSSPageSize !== false;
+      const pdfBuf = await printWin.webContents.printToPDF({
+        printBackground: true,
+        preferCSSPageSize: useCssPageSize,
+        landscape: Boolean(options.landscape),
+        pageSize: options.paperSize || "A4",
+        margins: useCssPageSize ? { top: 0, bottom: 0, left: 0, right: 0 } : { top: m, bottom: m, left: m, right: m },
+      });
+
+      await fs.promises.writeFile(job.outPdfPath, pdfBuf);
+    }
   } finally {
     if (printWin && !printWin.isDestroyed()) {
       printWin.close();
@@ -418,6 +424,10 @@ async function renderHtmlToPdfFile(html, outPdfPath, options = {}) {
       }
     }
   }
+}
+
+async function renderHtmlToPdfFile(html, outPdfPath, options = {}) {
+  await renderHtmlJobsToPdfFiles([{ html, outPdfPath, options }]);
 }
 
 ipcMain.handle("sheetbridge:print-html", async (_event, payload) => {
@@ -595,6 +605,7 @@ function runExcelPdfExportJobs(jobs, timeoutMs = 180000) {
     "      if ($job.sheets) { $wanted = @($job.sheets) }",
     "      if ($wanted.Count -gt 0) {",
     "        $valid = @()",
+    "        $validSet = @{}",
     "        foreach ($nm in $wanted) {",
     "          $targetName = [string]$nm",
     "          $matched = $null",
@@ -603,15 +614,30 @@ function runExcelPdfExportJobs(jobs, timeoutMs = 180000) {
     "              if ($ws.Name -eq $targetName -or $ws.Name.Trim().ToLower() -eq $targetName.Trim().ToLower()) { $matched = $ws; break }",
     "            }",
     "          }",
-    "          if ($matched -ne $null -and $matched.Visible -eq -1) { $valid += [string]$matched.Name }",
+    "          if ($matched -ne $null -and [int]$matched.Visible -eq -1) {",
+    "            $mName = [string]$matched.Name",
+    "            $key = $mName.ToLowerInvariant()",
+    "            if (-not $validSet.ContainsKey($key)) {",
+    "              $validSet[$key] = $true",
+    "              $valid += $mName",
+    "            }",
+    "          }",
     "        }",
     "        if ($valid.Count -eq 1) {",
     "          $wb.Worksheets.Item($valid[0]).ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
     "        } elseif ($valid.Count -gt 1) {",
-    "          for ($sIdx = 0; $sIdx -lt $valid.Count; $sIdx++) {",
-    "            $wb.Worksheets.Item($valid[$sIdx]).Select($sIdx -eq 0)",
+    "          if (-not $wb.ProtectStructure) {",
+    "            foreach ($ws in $wb.Worksheets) {",
+    "              $wsKey = ([string]$ws.Name).ToLowerInvariant()",
+    "              if (-not $validSet.ContainsKey($wsKey)) {",
+    "                try { if ([int]$ws.Visible -eq -1) { $ws.Visible = 0 } } catch {}",
+    "              }",
+    "            }",
+    "            $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
+    "          } else {",
+    "            $wb.Worksheets.Item([string[]]$valid).Select()",
+    "            $wb.ActiveSheet.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
     "          }",
-    "          $wb.ActiveSheet.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
     "        } else {",
     "          $wb.ExportAsFixedFormat(0, $job.pdf, 0, $true, $false)",
     "        }",
@@ -644,6 +670,52 @@ function runExcelPdfExportJobs(jobs, timeoutMs = 180000) {
   return runPowerShell(psScript, { SB_JOBS_JSON: JSON.stringify(jobs) }, timeoutMs);
 }
 
+ipcMain.handle("sheetbridge:preview-pdf-native-excel", async (_event, payload) => {
+  if (process.platform !== "win32") {
+    return { ok: false, error: "Native Excel print preview is available on Windows desktop." };
+  }
+
+  const stamp = `${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const tempXlsx = path.join(os.tmpdir(), `sheetbridge_preview_${stamp}.xlsx`);
+  const tempPdf = path.join(os.tmpdir(), `sheetbridge_preview_${stamp}.pdf`);
+  try {
+    const sheetNames = Array.isArray(payload?.sheetNames)
+      ? payload.sheetNames.map((s) => String(s)).filter(Boolean)
+      : [];
+
+    await fs.promises.writeFile(tempXlsx, Buffer.from(payload?.data || []));
+    const res = await runExcelPdfExportJobs(
+      [{ xlsx: tempXlsx, pdf: tempPdf, sheets: sheetNames }],
+      90000
+    );
+
+    if (!res.ok || !res.stdout.includes("OK:") || !fs.existsSync(tempPdf)) {
+      return {
+        ok: false,
+        error: res.stderr || res.error || "Microsoft Excel could not render preview PDF.",
+      };
+    }
+
+    const pdfBuf = await fs.promises.readFile(tempPdf);
+    return { ok: true, pdfBytes: new Uint8Array(pdfBuf) };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err && err.message ? err.message : "Native Excel preview failed",
+    };
+  } finally {
+    for (const tmp of [tempXlsx, tempPdf]) {
+      if (tmp && fs.existsSync(tmp)) {
+        try {
+          await fs.promises.unlink(tmp);
+        } catch {
+          // Ignore temp cleanup failure
+        }
+      }
+    }
+  }
+});
+
 ipcMain.handle("sheetbridge:export-pdf-native-excel", async (_event, payload) => {
   if (process.platform !== "win32") {
     return { saved: false, error: "Native Excel PDF export is available on Windows desktop." };
@@ -651,15 +723,28 @@ ipcMain.handle("sheetbridge:export-pdf-native-excel", async (_event, payload) =>
 
   let tempXlsx = null;
   try {
-    const defaultName = String(payload?.fileName || "SheetBridge_Forms.pdf").replace(/[\\/:*?"<>|]/g, "_");
+    const rawName = String(payload?.fileName || "SheetBridge_Forms.pdf").replace(/[\\/:*?"<>|]/g, "_");
+    const defaultName = rawName.toLowerCase().endsWith(".pdf") ? rawName : `${rawName}.pdf`;
     const defaultPath = path.join(getPortableDirs().exportsDir, defaultName);
-    const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
-      title: "Export PDF via Microsoft Excel (Native Layout)",
-      defaultPath,
-      filters: [{ name: "PDF Document", extensions: ["pdf"] }],
-    });
-    if (saveRes.canceled || !saveRes.filePath) {
-      return { saved: false, canceled: true };
+    let targetPdfPath = defaultPath;
+
+    if (payload?.autoSaveInExportsDir) {
+      if (fs.existsSync(targetPdfPath)) {
+        const stem = defaultName.replace(/\.pdf$/i, "");
+        const now = new Date();
+        const stamp = `${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
+        targetPdfPath = path.join(getPortableDirs().exportsDir, `${stem}_${stamp}.pdf`);
+      }
+    } else {
+      const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
+        title: "Export PDF via Microsoft Excel (Native Layout)",
+        defaultPath,
+        filters: [{ name: "PDF Document", extensions: ["pdf"] }],
+      });
+      if (saveRes.canceled || !saveRes.filePath) {
+        return { saved: false, canceled: true };
+      }
+      targetPdfPath = saveRes.filePath;
     }
 
     const sheetNames = Array.isArray(payload?.sheetNames)
@@ -670,11 +755,11 @@ ipcMain.handle("sheetbridge:export-pdf-native-excel", async (_event, payload) =>
     await fs.promises.writeFile(tempXlsx, Buffer.from(payload?.data || []));
 
     const res = await runExcelPdfExportJobs(
-      [{ xlsx: tempXlsx, pdf: saveRes.filePath, sheets: sheetNames }],
+      [{ xlsx: tempXlsx, pdf: targetPdfPath, sheets: sheetNames }],
       120000
     );
 
-    if (!res.ok || !res.stdout.includes("OK:") || !fs.existsSync(saveRes.filePath)) {
+    if (!res.ok || !res.stdout.includes("OK:") || !fs.existsSync(targetPdfPath)) {
       return {
         saved: false,
         error: res.stderr || res.error || "Microsoft Excel could not export this PDF.",
@@ -682,11 +767,11 @@ ipcMain.handle("sheetbridge:export-pdf-native-excel", async (_event, payload) =>
     }
 
     try {
-      shell.showItemInFolder(saveRes.filePath);
+      shell.showItemInFolder(targetPdfPath);
     } catch {
       // Ignore folder reveal errors
     }
-    return { saved: true, filePath: saveRes.filePath, engine: "excel" };
+    return { saved: true, filePath: targetPdfPath, engine: "excel" };
   } catch (err) {
     return { saved: false, error: err && err.message ? err.message : "Native Excel export failed" };
   } finally {
@@ -858,19 +943,27 @@ ipcMain.handle("sheetbridge:export-full-packet-folder", async (_event, payload) 
       }
       pdfEngine = "excel";
     } else if (htmlJobs.length > 0) {
-      // Vector HTML printToPDF fallback (uses temp .html file so embedded logos never hit data: URL limits)
+      // Vector HTML printToPDF fallback (uses temp .html file + 1 reused BrowserWindow)
+      const batchPdfJobs = [];
       for (let i = 0; i < htmlJobs.length; i++) {
         const hj = htmlJobs[i] || {};
         const rawPdfName = String(hj.pdfFileName || `Packet_${i + 1}.pdf`);
         const pdfName = rawPdfName.toLowerCase().endsWith(".pdf") ? rawPdfName : `${rawPdfName}.pdf`;
         const pdfPath = resolveInsideDir(packetDir, pdfName);
-        await renderHtmlToPdfFile(hj.html, pdfPath, {
-          margins: hj.margins,
-          preferCSSPageSize: hj.preferCSSPageSize,
-          landscape: hj.landscape,
-          paperSize: hj.paperSize,
+        batchPdfJobs.push({
+          html: hj.html,
+          outPdfPath: pdfPath,
+          options: {
+            margins: hj.margins,
+            preferCSSPageSize: hj.preferCSSPageSize,
+            landscape: hj.landscape,
+            paperSize: hj.paperSize,
+          },
         });
-        writtenFiles.push(pdfPath);
+      }
+      await renderHtmlJobsToPdfFiles(batchPdfJobs);
+      for (const bj of batchPdfJobs) {
+        writtenFiles.push(bj.outPdfPath);
       }
       pdfEngine = "vector";
     }

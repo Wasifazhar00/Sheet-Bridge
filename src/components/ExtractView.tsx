@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookmarkCheck,
@@ -33,6 +33,7 @@ import type {
   CustomSynonymEntry,
   ExtractedFieldValue,
   ExtractionResult,
+  FieldValidationIssue,
   FormKeyValuePair,
   JointAccountMode,
   MasterRow,
@@ -174,6 +175,292 @@ const SOURCE_LABELS: Record<MatchSource, string> = {
   manual: "Edited",
   missing: "Blank",
 };
+
+const EMPTY_FIELD_ISSUES: FieldValidationIssue[] = [];
+
+interface ExtractedFieldRowProps {
+  field: ExtractedFieldValue;
+  pdfFileName: string;
+  isPicking: boolean;
+  isSelected: boolean;
+  isTaught: boolean;
+  isCopied: boolean;
+  isHighlighted: boolean;
+  isBoxPickingThis: boolean;
+  fieldIssues: FieldValidationIssue[];
+  onToggleSelect: (key: string) => void;
+  onFocusField: (field: ExtractedFieldValue) => void;
+  onChangeValue: (key: string, val: string) => void;
+  onRemember: (field: ExtractedFieldValue) => void;
+  onCopy: (key: string, val: string) => void;
+  onHighlight: (field: ExtractedFieldValue) => void;
+  onDrawBox: (field: ExtractedFieldValue) => void;
+  onPickToggle: (key: string) => void;
+  onVerifyFieldOnline: (query: string, context: string) => void;
+  onApplySuggestion: (key: string) => void;
+  onDismissSuggestion: (key: string) => void;
+}
+
+const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
+  ({
+    field,
+    pdfFileName,
+    isPicking,
+    isSelected,
+    isTaught,
+    isCopied,
+    isHighlighted,
+    isBoxPickingThis,
+    fieldIssues,
+    onToggleSelect,
+    onFocusField,
+    onChangeValue,
+    onRemember,
+    onCopy,
+    onHighlight,
+    onDrawBox,
+    onPickToggle,
+    onVerifyFieldOnline,
+    onApplySuggestion,
+    onDismissSuggestion,
+  }) => {
+    const isEdited = field.value !== (field.originalValue ?? "");
+    const hasError = fieldIssues.some((i) => i.severity === "error");
+    const hasWarning = fieldIssues.some((i) => i.severity === "warning");
+    const canHighlight =
+      typeof field.page === "number" && typeof field.normY === "number";
+    const showRemember =
+      Boolean(field.sourceLabel || typeof field.normY === "number") &&
+      (isEdited || field.source === "manual") &&
+      !isTaught;
+
+    const canVerify =
+      Boolean(field.value) &&
+      (field.key.includes("vendor") ||
+        field.key.includes("currency") ||
+        field.key.includes("iban"));
+
+    return (
+      <div
+        className={`px-4 py-2 flex flex-col gap-1 ${
+          isPicking
+            ? "bg-[#F2FBF6]"
+            : hasError
+            ? "bg-[#FEF2F2]/60"
+            : !isSelected
+            ? "opacity-60"
+            : ""
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+          <div className="sm:w-48 shrink-0 flex items-center gap-2.5 min-w-0">
+            <input
+              type="checkbox"
+              checked={isSelected}
+              onChange={() => onToggleSelect(field.key)}
+              aria-label={`Include ${field.label}`}
+              className="w-3.5 h-3.5 accent-[#106C43] shrink-0 cursor-pointer"
+            />
+            <div className="min-w-0">
+              <span className="text-xs font-medium text-[#0F172A] block truncate">
+                {field.label}
+              </span>
+              <span
+                title={field.aiReason || undefined}
+                className={`text-[11px] block truncate tabular-nums ${
+                  hasError
+                    ? "text-[#991B1B] font-medium"
+                    : hasWarning
+                    ? "text-[#B45309] font-medium"
+                    : field.source === "learned" || field.source === "mini-ai"
+                    ? "text-[#106C43] font-medium"
+                    : field.value
+                    ? "text-[#64748B]"
+                    : "text-[#94A3B8]"
+                }`}
+              >
+                {field.aiReason
+                  ? field.aiReason
+                  : `${SOURCE_LABELS[field.source]}${field.page ? ` · p.${field.page}` : ""}${
+                      field.value && typeof field.confidence === "number" && field.confidence > 0
+                        ? ` · ${field.confidence}%`
+                        : ""
+                    }`}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex-1 flex items-center gap-1.5 min-w-0">
+            <input
+              type="text"
+              dir="auto"
+              value={field.value}
+              onFocus={() => onFocusField(field)}
+              onChange={(e) => onChangeValue(field.key, e.target.value)}
+              placeholder="—"
+              className={`flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono border rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30 ${
+                field.source === "learned" || field.source === "mini-ai"
+                  ? "border-[#BBF7D0] bg-[#F7FEF9] text-[#0F172A]"
+                  : "border-[#E2E6EC] bg-white text-[#0F172A]"
+              } ${
+                field.type === "currency" || field.type === "number"
+                  ? "tabular-nums text-right"
+                  : "text-start"
+              }`}
+            />
+
+            {showRemember && (
+              <button
+                type="button"
+                onClick={() => onRemember(field)}
+                title="Save this label mapping so future PDFs extract accurately"
+                className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-[#106C43] bg-[#ECFDF3] rounded-md hover:bg-[#D1FAE5] transition-colors whitespace-nowrap shrink-0"
+              >
+                <BookmarkCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                Remember
+              </button>
+            )}
+
+            {isTaught && (
+              <span className="text-[11px] font-medium text-[#106C43] whitespace-nowrap shrink-0 px-1">
+                Saved
+              </span>
+            )}
+
+            {field.value.trim() !== "" && (
+              <button
+                type="button"
+                title={isCopied ? "Copied!" : `Copy ${field.label}`}
+                onClick={() => onCopy(field.key, field.value)}
+                className="p-1.5 rounded-md border bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#106C43] transition-colors shrink-0"
+                aria-label={`Copy ${field.label}`}
+              >
+                {isCopied ? (
+                  <Check className="w-3.5 h-3.5 text-[#106C43]" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
+
+            {canHighlight && (
+              <button
+                type="button"
+                title={`Highlight on PDF page ${field.page}`}
+                onClick={() => onHighlight(field)}
+                className={`p-1.5 rounded-md border transition-colors shrink-0 ${
+                  isHighlighted
+                    ? "bg-[#ECFDF3] text-[#106C43] border-[#BBF7D0]"
+                    : "bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#106C43]"
+                }`}
+                aria-label={`Show ${field.label} on PDF`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              title="Draw a selection box directly on the PDF page for this field"
+              onClick={() => onDrawBox(field)}
+              className={`p-1.5 rounded-md border transition-colors shrink-0 ${
+                isBoxPickingThis
+                  ? "bg-[#106C43] text-white border-[#106C43]"
+                  : "bg-white text-[#106C43] border-[#A7F3D0] hover:bg-[#ECFDF3]"
+              }`}
+              aria-label={`Draw box for ${field.label}`}
+            >
+              <Crop className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              title="Pick right value from Form Pairs / Lines to teach"
+              onClick={() => onPickToggle(field.key)}
+              className={`p-1.5 rounded-md border transition-colors shrink-0 ${
+                isPicking
+                  ? "bg-[#106C43] text-white border-[#106C43]"
+                  : "bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
+              }`}
+              aria-label={`Teach ${field.label}`}
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+            </button>
+
+            {canVerify && (
+              <button
+                type="button"
+                title="Verify online with Search Grounding"
+                onClick={() =>
+                  onVerifyFieldOnline(
+                    field.key.includes("currency")
+                      ? `Current exchange rate for ${field.value} to USD`
+                      : field.key.includes("iban")
+                      ? `Verify format and checksum for IBAN ${field.value}`
+                      : `Verify company details for ${field.value}`,
+                    `${pdfFileName} — ${field.label}: ${field.value}`
+                  )
+                }
+                className="p-1.5 rounded-md border bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#106C43] transition-colors shrink-0"
+                aria-label={`Verify ${field.label} online`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {field.aiSuggestion && (
+          <div className="sm:pl-[200px] flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-[#F7FEF9] border border-[#BBF7D0] rounded text-[11px]">
+            <span className="text-[#14532D] min-w-0 truncate">
+              <span className="font-semibold">Suggest:</span>{" "}
+              <span dir="auto" className="font-mono text-[#0F172A]">
+                {field.aiSuggestion.suggestedValue}
+              </span>
+              <span className="text-[#64748B] ml-1.5">
+                · {field.aiSuggestion.reason}
+              </span>
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onApplySuggestion(field.key)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-white bg-[#106C43] rounded hover:bg-[#0D5A37] whitespace-nowrap"
+              >
+                <Check className="w-3 h-3" aria-hidden="true" />
+                Apply
+              </button>
+              <button
+                type="button"
+                onClick={() => onDismissSuggestion(field.key)}
+                aria-label={`Dismiss suggestion for ${field.label}`}
+                className="p-0.5 text-[#64748B] hover:text-[#0F172A]"
+              >
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {fieldIssues.length > 0 && (
+          <div className="sm:pl-[200px] space-y-0.5">
+            {fieldIssues.map((iss, idx) => (
+              <p
+                key={`${field.key}-iss-${idx}`}
+                className={`text-[11px] flex items-center gap-1 ${
+                  iss.severity === "error" ? "text-[#991B1B]" : "text-[#B45309]"
+                }`}
+              >
+                <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                {iss.message}
+              </p>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+);
 
 export const ExtractView: React.FC<ExtractViewProps> = ({
   templates,
@@ -633,11 +920,12 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
       const sw = Math.max(8, Math.min(src.width - sx, Math.ceil((maxX - minX) * src.width)));
       const sh = Math.max(8, Math.min(src.height - sy, Math.ceil((maxY - minY) * src.height)));
       if (sw >= 8 && sh >= 8) {
+        let cropCanvas: HTMLCanvasElement | null = null;
         try {
           setIsBoxOcrReading(true);
           const scaleFactor = sw < 280 || sh < 80 ? 2 : 1.5;
           const pad = 10;
-          const cropCanvas = document.createElement("canvas");
+          cropCanvas = document.createElement("canvas");
           cropCanvas.width = Math.round(sw * scaleFactor) + pad * 2;
           cropCanvas.height = Math.round(sh * scaleFactor) + pad * 2;
           const ctx = cropCanvas.getContext("2d");
@@ -677,6 +965,10 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
         } catch {
           // Leave editable input empty if OCR worker unavailable
         } finally {
+          if (cropCanvas) {
+            cropCanvas.width = 0;
+            cropCanvas.height = 0;
+          }
           setIsBoxOcrReading(false);
         }
       }
@@ -721,12 +1013,37 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     setBoxSelectMode(false);
   };
 
-  const handleToggleSelectField = (key: string) => {
-    const next = new Set(selectedFieldKeys);
+  // Stable refs + callbacks so typing in one field does not re-render unrelated memoized ExtractedFieldRow siblings
+  const rowDepsRef = useRef({
+    selectedFieldKeys,
+    onChangeSelectedFieldKeys,
+    onUpdateFieldValue,
+    onTeachField,
+    onVerifyOnline,
+    onApplyFieldSuggestion,
+    onDismissFieldSuggestion,
+    currentPdf,
+    pickingFieldKey,
+  });
+  rowDepsRef.current = {
+    selectedFieldKeys,
+    onChangeSelectedFieldKeys,
+    onUpdateFieldValue,
+    onTeachField,
+    onVerifyOnline,
+    onApplyFieldSuggestion,
+    onDismissFieldSuggestion,
+    currentPdf,
+    pickingFieldKey,
+  };
+
+  const handleToggleSelectField = useCallback((key: string) => {
+    const { selectedFieldKeys: cur, onChangeSelectedFieldKeys: onChange } = rowDepsRef.current;
+    const next = new Set(cur);
     if (next.has(key)) next.delete(key);
     else next.add(key);
-    onChangeSelectedFieldKeys(next);
-  };
+    onChange(next);
+  }, []);
 
   const IDENTITY_FIELD_KEYS = new Set([
     "title_of_account",
@@ -802,21 +1119,61 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     onChangeSelectedFieldKeys(new Set(matched));
   };
 
-  const handleStartPicking = (fieldKey: string) => {
+  const handleStartPicking = useCallback((fieldKey: string) => {
     setGuidedTeachStep("idle");
     setDraftTeach(null);
-    if (pickingFieldKey === fieldKey) {
+    if (rowDepsRef.current.pickingFieldKey === fieldKey) {
       setPickingFieldKey(null);
     } else {
+      const pdf = rowDepsRef.current.currentPdf;
       setPickingFieldKey(fieldKey);
-      setLeftTab(currentPdf && currentPdf.pairs.length > 0 ? "pairs" : "text");
+      setLeftTab(pdf && pdf.pairs.length > 0 ? "pairs" : "text");
     }
-  };
+  }, []);
 
-  const handleRememberClick = (field: ExtractedFieldValue) => {
-    onTeachField(field);
+  const handleRememberClick = useCallback((field: ExtractedFieldValue) => {
+    rowDepsRef.current.onTeachField(field);
     setTaughtKeys((prev) => new Set(prev).add(field.key));
-  };
+  }, []);
+
+  const handleRowFocusField = useCallback((field: ExtractedFieldValue) => {
+    if (typeof field.page === "number" && typeof field.normY === "number") {
+      setHighlightField(field);
+      setPageNumber(field.page);
+    }
+  }, []);
+
+  const handleRowChangeValue = useCallback((fieldKey: string, val: string) => {
+    rowDepsRef.current.onUpdateFieldValue(fieldKey, val);
+  }, []);
+
+  const handleRowHighlight = useCallback((field: ExtractedFieldValue) => {
+    setHighlightField(field);
+    if (field.page) setPageNumber(field.page);
+    setLeftTab("preview");
+  }, []);
+
+  const handleRowDrawBox = useCallback((field: ExtractedFieldValue) => {
+    setLeftTab("preview");
+    setPickingFieldKey(field.key);
+    setBoxSelectMode(true);
+    setCapturedBox(null);
+    setDragBoxStart(null);
+    setDragBoxCurr(null);
+    if (field.page) setPageNumber(field.page);
+  }, []);
+
+  const handleRowVerifyOnline = useCallback((query: string, context: string) => {
+    rowDepsRef.current.onVerifyOnline(query, context);
+  }, []);
+
+  const handleRowApplySuggestion = useCallback((key: string) => {
+    rowDepsRef.current.onApplyFieldSuggestion(key);
+  }, []);
+
+  const handleRowDismissSuggestion = useCallback((key: string) => {
+    rowDepsRef.current.onDismissFieldSuggestion(key);
+  }, []);
 
   const filteredPairs = useMemo(() => {
     if (!currentPdf) return [];
@@ -830,16 +1187,23 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     );
   }, [currentPdf, textFilter]);
 
-  const sourceLinePool =
-    currentPdf && (columnFilter !== "all" || currentPdf.hasSideBySideColumns)
-      ? currentPdf.segments
-      : currentPdf?.lines ?? [];
+  const sourceLinePool = useMemo(
+    () =>
+      currentPdf && (columnFilter !== "all" || currentPdf.hasSideBySideColumns)
+        ? currentPdf.segments
+        : currentPdf?.lines ?? [],
+    [currentPdf, columnFilter]
+  );
 
-  const filteredLines = sourceLinePool.filter((line) => {
-    if (columnFilter !== "all" && line.column !== columnFilter) return false;
-    if (!textFilter.trim()) return true;
-    return line.text.toLowerCase().includes(textFilter.trim().toLowerCase());
-  });
+  const filteredLines = useMemo(() => {
+    const q = textFilter.trim().toLowerCase();
+    if (columnFilter === "all" && !q) return sourceLinePool;
+    return sourceLinePool.filter((line) => {
+      if (columnFilter !== "all" && line.column !== columnFilter) return false;
+      if (!q) return true;
+      return line.text.toLowerCase().includes(q);
+    });
+  }, [sourceLinePool, columnFilter, textFilter]);
 
   const hasReadableText = Boolean(
     currentPdf && (currentPdf.hasTextLayer || (currentPdf.ocrUsed && currentPdf.lines.length > 0))
@@ -891,7 +1255,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     return currentExtraction.fields;
   }, [currentExtraction, fieldFilter, issueFieldKeys]);
 
-  const handleCopyFieldValue = async (fieldKey: string, val: string) => {
+  const handleCopyFieldValue = useCallback(async (fieldKey: string, val: string) => {
     if (!val.trim()) return;
     try {
       await navigator.clipboard.writeText(val);
@@ -902,7 +1266,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     } catch {
       // Clipboard unavailable
     }
-  };
+  }, []);
 
   const handleCopySummary = async () => {
     if (!currentExtraction || !currentPdf) return;
@@ -2206,265 +2570,31 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             )}
 
             <div className="flex-1 overflow-auto divide-y divide-[#F1F5F9] max-h-[540px]">
-              {visibleFields.map((field) => {
-                  const isPicking = pickingFieldKey === field.key;
-                  const isSelected = selectedFieldKeys.has(field.key);
-                  const isEdited = field.value !== (field.originalValue ?? "");
-                  const isTaught = taughtKeys.has(field.key);
-                  const fieldIssues = issuesByField.get(field.key) || [];
-                  const hasError = fieldIssues.some((i) => i.severity === "error");
-                  const hasWarning = fieldIssues.some((i) => i.severity === "warning");
-                  const canHighlight =
-                    typeof field.page === "number" && typeof field.normY === "number";
-                  const showRemember =
-                    Boolean(field.sourceLabel || typeof field.normY === "number") &&
-                    (isEdited || field.source === "manual") &&
-                    !isTaught;
-
-                  const canVerify =
-                    field.value &&
-                    (field.key.includes("vendor") ||
-                      field.key.includes("currency") ||
-                      field.key.includes("iban"));
-
-                  return (
-                    <div
-                      key={field.fieldId}
-                      className={`px-4 py-2 flex flex-col gap-1 ${
-                        isPicking
-                          ? "bg-[#F2FBF6]"
-                          : hasError
-                          ? "bg-[#FEF2F2]/60"
-                          : !isSelected
-                          ? "opacity-60"
-                          : ""
-                      }`}
-                    >
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                        <div className="sm:w-48 shrink-0 flex items-center gap-2.5 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => handleToggleSelectField(field.key)}
-                            aria-label={`Include ${field.label}`}
-                            className="w-3.5 h-3.5 accent-[#106C43] shrink-0 cursor-pointer"
-                          />
-                          <div className="min-w-0">
-                            <span className="text-xs font-medium text-[#0F172A] block truncate">
-                              {field.label}
-                            </span>
-                            <span
-                              title={field.aiReason || undefined}
-                              className={`text-[11px] block truncate tabular-nums ${
-                                hasError
-                                  ? "text-[#991B1B] font-medium"
-                                  : hasWarning
-                                  ? "text-[#B45309] font-medium"
-                                  : field.source === "learned" || field.source === "mini-ai"
-                                  ? "text-[#106C43] font-medium"
-                                  : field.value
-                                  ? "text-[#64748B]"
-                                  : "text-[#94A3B8]"
-                              }`}
-                            >
-                              {field.aiReason
-                                ? field.aiReason
-                                : `${SOURCE_LABELS[field.source]}${field.page ? ` · p.${field.page}` : ""}${
-                                    field.value && typeof field.confidence === "number" && field.confidence > 0
-                                      ? ` · ${field.confidence}%`
-                                      : ""
-                                  }`}
-                            </span>
-                          </div>
-                        </div>
-
-                    <div className="flex-1 flex items-center gap-1.5 min-w-0">
-                      <input
-                        type="text"
-                        dir="auto"
-                        value={field.value}
-                        onFocus={() => {
-                          if (typeof field.page === "number" && typeof field.normY === "number") {
-                            setHighlightField(field);
-                            setPageNumber(field.page);
-                          }
-                        }}
-                        onChange={(e) => onUpdateFieldValue(field.key, e.target.value)}
-                        placeholder="—"
-                        className={`flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono border rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30 ${
-                          field.source === "learned" || field.source === "mini-ai"
-                            ? "border-[#BBF7D0] bg-[#F7FEF9] text-[#0F172A]"
-                            : "border-[#E2E6EC] bg-white text-[#0F172A]"
-                        } ${
-                          field.type === "currency" || field.type === "number"
-                            ? "tabular-nums text-right"
-                            : "text-start"
-                        }`}
-                      />
-
-                      {showRemember && (
-                        <button
-                          type="button"
-                          onClick={() => handleRememberClick(field)}
-                          title="Save this label mapping so future PDFs extract accurately"
-                          className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-[#106C43] bg-[#ECFDF3] rounded-md hover:bg-[#D1FAE5] transition-colors whitespace-nowrap shrink-0"
-                        >
-                          <BookmarkCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                          Remember
-                        </button>
-                      )}
-
-                      {isTaught && (
-                        <span className="text-[11px] font-medium text-[#106C43] whitespace-nowrap shrink-0 px-1">
-                          Saved
-                        </span>
-                      )}
-
-                      {field.value.trim() !== "" && (
-                        <button
-                          type="button"
-                          title={copiedFieldKey === field.key ? "Copied!" : `Copy ${field.label}`}
-                          onClick={() => handleCopyFieldValue(field.key, field.value)}
-                          className="p-1.5 rounded-md border bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#106C43] transition-colors shrink-0"
-                          aria-label={`Copy ${field.label}`}
-                        >
-                          {copiedFieldKey === field.key ? (
-                            <Check className="w-3.5 h-3.5 text-[#106C43]" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      )}
-
-                      {canHighlight && (
-                        <button
-                          type="button"
-                          title={`Highlight on PDF page ${field.page}`}
-                          onClick={() => {
-                            setHighlightField(field);
-                            setPageNumber(field.page!);
-                            setLeftTab("preview");
-                          }}
-                          className={`p-1.5 rounded-md border transition-colors shrink-0 ${
-                            highlightField?.key === field.key && leftTab === "preview"
-                              ? "bg-[#ECFDF3] text-[#106C43] border-[#BBF7D0]"
-                              : "bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#106C43]"
-                          }`}
-                          aria-label={`Show ${field.label} on PDF`}
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        title="Draw a selection box directly on the PDF page for this field"
-                        onClick={() => {
-                          setLeftTab("preview");
-                          setPickingFieldKey(field.key);
-                          setBoxSelectMode(true);
-                          setCapturedBox(null);
-                          setDragBoxStart(null);
-                          setDragBoxCurr(null);
-                          if (field.page) setPageNumber(field.page);
-                        }}
-                        className={`p-1.5 rounded-md border transition-colors shrink-0 ${
-                          boxSelectMode && pickingFieldKey === field.key
-                            ? "bg-[#106C43] text-white border-[#106C43]"
-                            : "bg-white text-[#106C43] border-[#A7F3D0] hover:bg-[#ECFDF3]"
-                        }`}
-                        aria-label={`Draw box for ${field.label}`}
-                      >
-                        <Crop className="w-3.5 h-3.5" />
-                      </button>
-
-                      <button
-                        type="button"
-                        title="Pick right value from Form Pairs / Lines to teach"
-                        onClick={() => handleStartPicking(field.key)}
-                        className={`p-1.5 rounded-md border transition-colors shrink-0 ${
-                          isPicking
-                            ? "bg-[#106C43] text-white border-[#106C43]"
-                            : "bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
-                        }`}
-                        aria-label={`Teach ${field.label}`}
-                      >
-                        <Crosshair className="w-3.5 h-3.5" />
-                      </button>
-
-                      {canVerify && (
-                        <button
-                          type="button"
-                          title="Verify online with Search Grounding"
-                          onClick={() =>
-                            onVerifyOnline(
-                              field.key.includes("currency")
-                                ? `Current exchange rate for ${field.value} to USD`
-                                : field.key.includes("iban")
-                                ? `Verify format and checksum for IBAN ${field.value}`
-                                : `Verify company details for ${field.value}`,
-                              `${currentPdf.fileName} — ${field.label}: ${field.value}`
-                            )
-                          }
-                          className="p-1.5 rounded-md border bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#106C43] transition-colors shrink-0"
-                          aria-label={`Verify ${field.label} online`}
-                        >
-                          <Globe className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      </div>
-                      </div>
-
-                      {field.aiSuggestion && (
-                        <div className="sm:pl-[200px] flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-[#F7FEF9] border border-[#BBF7D0] rounded text-[11px]">
-                          <span className="text-[#14532D] min-w-0 truncate">
-                            <span className="font-semibold">Suggest:</span>{" "}
-                            <span dir="auto" className="font-mono text-[#0F172A]">
-                              {field.aiSuggestion.suggestedValue}
-                            </span>
-                            <span className="text-[#64748B] ml-1.5">
-                              · {field.aiSuggestion.reason}
-                            </span>
-                          </span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => onApplyFieldSuggestion(field.key)}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-white bg-[#106C43] rounded hover:bg-[#0D5A37] whitespace-nowrap"
-                            >
-                              <Check className="w-3 h-3" aria-hidden="true" />
-                              Apply
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDismissFieldSuggestion(field.key)}
-                              aria-label={`Dismiss suggestion for ${field.label}`}
-                              className="p-0.5 text-[#64748B] hover:text-[#0F172A]"
-                            >
-                              <X className="w-3 h-3" aria-hidden="true" />
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {fieldIssues.length > 0 && (
-                        <div className="sm:pl-[200px] space-y-0.5">
-                          {fieldIssues.map((iss, idx) => (
-                            <p
-                              key={`${field.key}-iss-${idx}`}
-                              className={`text-[11px] flex items-center gap-1 ${
-                                iss.severity === "error" ? "text-[#991B1B]" : "text-[#B45309]"
-                              }`}
-                            >
-                              <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
-                              {iss.message}
-                            </p>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-              })}
+              {visibleFields.map((field) => (
+                <ExtractedFieldRow
+                  key={field.fieldId}
+                  field={field}
+                  pdfFileName={currentPdf.fileName}
+                  isPicking={pickingFieldKey === field.key}
+                  isSelected={selectedFieldKeys.has(field.key)}
+                  isTaught={taughtKeys.has(field.key)}
+                  isCopied={copiedFieldKey === field.key}
+                  isHighlighted={highlightField?.key === field.key && leftTab === "preview"}
+                  isBoxPickingThis={boxSelectMode && pickingFieldKey === field.key}
+                  fieldIssues={issuesByField.get(field.key) || EMPTY_FIELD_ISSUES}
+                  onToggleSelect={handleToggleSelectField}
+                  onFocusField={handleRowFocusField}
+                  onChangeValue={handleRowChangeValue}
+                  onRemember={handleRememberClick}
+                  onCopy={handleCopyFieldValue}
+                  onHighlight={handleRowHighlight}
+                  onDrawBox={handleRowDrawBox}
+                  onPickToggle={handleStartPicking}
+                  onVerifyFieldOnline={handleRowVerifyOnline}
+                  onApplySuggestion={handleRowApplySuggestion}
+                  onDismissSuggestion={handleRowDismissSuggestion}
+                />
+              ))}
             </div>
 
             {/* Clean Footer Actions with Validation & Operator Approval Gate */}

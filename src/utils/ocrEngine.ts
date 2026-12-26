@@ -1,5 +1,12 @@
-import { createWorker, type Worker } from "tesseract.js";
+import type { Worker } from "tesseract.js";
 import type { PdfTextToken } from "../types";
+
+const OCR_CONTRAST_LUT = new Uint8Array(256);
+for (let v = 0; v < 256; v++) {
+  if (v > 218) OCR_CONTRAST_LUT[v] = 255;
+  else if (v < 65) OCR_CONTRAST_LUT[v] = 0;
+  else OCR_CONTRAST_LUT[v] = Math.max(0, Math.min(255, Math.round(((v - 65) / 153) * 255)));
+}
 
 let sharedWorkerPromise: Promise<Worker> | null = null;
 let workerQueue: Promise<unknown> = Promise.resolve();
@@ -21,6 +28,7 @@ async function getSharedOcrWorker(): Promise<Worker> {
   if (!sharedWorkerPromise) {
     sharedWorkerPromise = (async () => {
       const paths = getOfflineOcrPaths();
+      const { createWorker } = await import("tesseract.js");
       const worker = await createWorker(["eng", "urd"], 1, {
         workerPath: paths.workerPath,
         corePath: paths.corePath,
@@ -66,12 +74,8 @@ export function preprocessCanvasForOcr(source: HTMLCanvasElement): HTMLCanvasEle
   const data = imgData.data;
 
   for (let i = 0; i < data.length; i += 4) {
-    const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-    // High-contrast document boost while preserving soft anti-aliased Urdu edges
-    let boosted: number;
-    if (lum > 218) boosted = 255;
-    else if (lum < 65) boosted = 0;
-    else boosted = Math.max(0, Math.min(255, Math.round(((lum - 65) / 153) * 255)));
+    const lumIdx = (77 * data[i] + 150 * data[i + 1] + 29 * data[i + 2]) >> 8;
+    const boosted = OCR_CONTRAST_LUT[lumIdx];
 
     data[i] = boosted;
     data[i + 1] = boosted;
@@ -110,14 +114,21 @@ export async function recognizeCanvasOfflineOcr(
   const task = async (): Promise<OfflineOcrResult> => {
     const worker = await getSharedOcrWorker();
     const cleanedCanvas = preprocessCanvasForOcr(sourceCanvas);
-
-    onProgress?.(0.15);
-    const result = await worker.recognize(
-      cleanedCanvas,
-      {},
-      { blocks: true, text: true }
-    );
-    onProgress?.(0.95);
+    let result;
+    try {
+      onProgress?.(0.15);
+      result = await worker.recognize(
+        cleanedCanvas,
+        {},
+        { blocks: true, text: true }
+      );
+      onProgress?.(0.95);
+    } finally {
+      if (cleanedCanvas !== sourceCanvas) {
+        cleanedCanvas.width = 0;
+        cleanedCanvas.height = 0;
+      }
+    }
 
     const tokens: PdfTextToken[] = [];
     let confSum = 0;

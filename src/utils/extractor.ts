@@ -165,9 +165,21 @@ function isPairAllowedForRule(ruleKey: string, pairLabel: string, pairValue: str
     if (pairValue && FORBIDDEN_DESIGNATION_VALUES.test(pairValue.trim())) return false;
   }
 
-  // Strict explicit-label requirement for Next of Kin, Employer Name, CNIC Issue/Expiry Date
+  // Strict explicit-label requirement for Next of Kin, Employer Name, Business Name, CNIC Issue/Expiry Date
   const reqRe = STRICT_EXPLICIT_LABEL_KEYS[fk];
   if (reqRe && !reqRe.test(pairLabel)) {
+    return false;
+  }
+  if (
+    /(employer|business|company|firm|enterprise|shop).*name|name.*(employer|business|company|firm|enterprise|shop)/i.test(fk) &&
+    !/(employer|business|company|firm|enterprise|organization|organisation|shop|office|work|proprietor|کاروبار|ادارہ)/i.test(pairLabel)
+  ) {
+    return false;
+  }
+  if (
+    /(account_title|title_of_account)/i.test(fk) &&
+    /^(name|customer\s*name|applicant\s*name|full\s*name)$/i.test(pairLabel.replace(/[:\s]+$/g, "").trim())
+  ) {
     return false;
   }
 
@@ -201,14 +213,17 @@ function trySmartTableMatch(
   pairs: FormKeyValuePair[],
   customSynonyms: CustomSynonymEntry[] = [],
   matchingMode: AiMiniToolsConfig["matchingMode"] = "balanced",
-  excludedPairIds?: Set<string>
+  excludedPairIds?: Set<string>,
+  precomputedAnchors?: string[],
+  precomputedHasNonSigCardMatch?: boolean
 ): (ExtractedFieldValue & { matchedPairId?: string }) | null {
   if (pairs.length === 0) return null;
 
-  const aliasHints = FIELD_ALIASES[rule.key] ?? [];
-  const candidateAnchors = [...new Set([rule.label, ...rule.anchors, ...aliasHints])]
-    .map((a) => a.trim())
-    .filter(Boolean);
+  const candidateAnchors =
+    precomputedAnchors ??
+    [...new Set([rule.label, ...rule.anchors, ...(FIELD_ALIASES[rule.key] ?? [])])]
+      .map((a) => a.trim())
+      .filter(Boolean);
 
   const minSemThreshold = matchingMode === "strict" ? 76 : matchingMode === "broad" ? 64 : 68;
   let bestPair: FormKeyValuePair | null = null;
@@ -216,7 +231,8 @@ function trySmartTableMatch(
   let bestReason = "";
 
   // Prefer earlier non-Signature-Card information pages when any non-SS-card match exists
-  const hasNonSigCardMatch = pairs.some((p) => !isSignatureCardSection(p.section));
+  const hasNonSigCardMatch =
+    precomputedHasNonSigCardMatch ?? pairs.some((p) => !isSignatureCardSection(p.section));
 
   for (const pair of pairs) {
     if (pair.id && excludedPairIds?.has(pair.id)) continue;
@@ -626,25 +642,50 @@ export function extractFieldsFromDocument(
   const fields: ExtractedFieldValue[] = [];
   const rowValues: Record<string, string> = {};
   const candidateLines = doc.segments.length > 0 ? doc.segments : doc.lines;
-  const tplLearned = learnedRules.filter((r) => r.templateId === template.id);
+  const learnedByKey = new Map<string, LearnedRule>();
+  for (const r of learnedRules) {
+    if (r.templateId === template.id && !learnedByKey.has(r.fieldKey)) {
+      learnedByKey.set(r.fieldKey, r);
+    }
+  }
   const matchingMode = aiConfig?.matchingMode || "balanced";
+  const hasNonSigCardMatch = doc.pairs.some((p) => !isSignatureCardSection(p.section));
+
+  const synsByKey = new Map<string, CustomSynonymEntry[]>();
+  for (const syn of customSynonyms) {
+    let list = synsByKey.get(syn.targetKey);
+    if (!list) {
+      list = [];
+      synsByKey.set(syn.targetKey, list);
+    }
+    list.push(syn);
+  }
 
   const allKnownAnchors = new Set<string>();
+  const candidateAnchorsByKey = new Map<string, string[]>();
   for (const f of template.fields) {
     allKnownAnchors.add(normalizeForMatching(f.label));
     for (const a of f.anchors) {
       const norm = normalizeForMatching(a);
       if (norm) allKnownAnchors.add(norm);
     }
-    for (const alias of FIELD_ALIASES[f.key] ?? []) {
+    const aliases = FIELD_ALIASES[f.key] ?? [];
+    for (const alias of aliases) {
       const norm = normalizeForMatching(alias);
       if (norm) allKnownAnchors.add(norm);
     }
-    for (const syn of customSynonyms) {
-      if (syn.targetKey === f.key) {
+    const keySyns = synsByKey.get(f.key);
+    if (keySyns) {
+      for (const syn of keySyns) {
         const norm = normalizeForMatching(syn.phrase);
         if (norm) allKnownAnchors.add(norm);
       }
+    }
+    if (!candidateAnchorsByKey.has(f.key)) {
+      candidateAnchorsByKey.set(
+        f.key,
+        [...new Set([f.label, ...f.anchors, ...aliases])].map((a) => a.trim()).filter(Boolean)
+      );
     }
   }
 
@@ -659,7 +700,7 @@ export function extractFieldsFromDocument(
   for (let idx = 0; idx < template.fields.length; idx++) {
     const rule = template.fields[idx];
     // Tier 1: User-taught learned memory rule
-    const learnedRule = tplLearned.find((r) => r.fieldKey === rule.key);
+    const learnedRule = learnedByKey.get(rule.key);
     if (learnedRule) {
       const pairHit = matchLearnedRuleToPair(learnedRule, doc.pairs);
       if (pairHit) {
@@ -701,7 +742,9 @@ export function extractFieldsFromDocument(
       doc.pairs,
       customSynonyms,
       matchingMode,
-      claimedPairIds
+      claimedPairIds,
+      candidateAnchorsByKey.get(rule.key),
+      hasNonSigCardMatch
     );
     if (smartHit) {
       smartCandidates.push({ idx, rule, hit: smartHit });
@@ -718,7 +761,9 @@ export function extractFieldsFromDocument(
         doc.pairs,
         customSynonyms,
         matchingMode,
-        claimedPairIds
+        claimedPairIds,
+        candidateAnchorsByKey.get(cand.rule.key),
+        hasNonSigCardMatch
       );
     }
     if (!chosen) continue;

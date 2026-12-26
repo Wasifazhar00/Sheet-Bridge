@@ -39,20 +39,47 @@ export interface OfflineAiReadResponse {
 
 // ---------- Compact local string similarity & shape helpers ----------
 
+const MAX_TEXT_CACHE = 4000;
+const normalizeTextCache = new Map<string, string>();
+const charTrigramsCache = new Map<string, Set<string>>();
+
 function normalizeText(s: string): string {
-  return normalizeForMatching(s)
+  const cached = normalizeTextCache.get(s);
+  if (cached !== undefined) {
+    normalizeTextCache.delete(s);
+    normalizeTextCache.set(s, cached);
+    return cached;
+  }
+  const res = normalizeForMatching(s)
     .toLowerCase()
     .replace(/[:?()\[\]{}/\\.,;_-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+  if (normalizeTextCache.size >= MAX_TEXT_CACHE) {
+    const first = normalizeTextCache.keys().next().value;
+    if (first !== undefined) normalizeTextCache.delete(first);
+  }
+  normalizeTextCache.set(s, res);
+  return res;
 }
 
 function charTrigrams(s: string): Set<string> {
+  const cached = charTrigramsCache.get(s);
+  if (cached !== undefined) {
+    charTrigramsCache.delete(s);
+    charTrigramsCache.set(s, cached);
+    return cached;
+  }
   const padded = `  ${s}  `;
   const out = new Set<string>();
   for (let i = 0; i <= padded.length - 3; i++) {
     out.add(padded.slice(i, i + 3));
   }
+  if (charTrigramsCache.size >= MAX_TEXT_CACHE) {
+    const first = charTrigramsCache.keys().next().value;
+    if (first !== undefined) charTrigramsCache.delete(first);
+  }
+  charTrigramsCache.set(s, out);
   return out;
 }
 
@@ -226,9 +253,11 @@ export const FIELD_ALIASES: Record<string, string[]> = {
     "cif", "cif no", "cif number", "customer id", "cust id", "client id", "customer no", "سی آئی ایف",
   ],
   title_of_account: [
-    "title of account", "account title", "act title", "a c title", "account name",
-    "customer name", "applicant name", "holder name", "full name", "name as per cnic",
-    "name", "اکاؤنٹ ٹائٹل", "نام",
+    "title of account", "account title", "act title", "a c title", "اکاؤنٹ ٹائٹل",
+  ],
+  name_as_per_cnic: [
+    "name as per cnic", "customer name", "applicant name", "holder name", "account holder name",
+    "full name", "client name", "name of applicant", "name of customer", "name", "نام",
   ],
   father_husband_name: [
     "father name", "father husband name", "f h name", "s o", "d o", "w o",
@@ -525,21 +554,52 @@ export function offlineSmartExtract(
   const usedPairs = new Set<string>();
   const groundedBlankKeys = new Set<string>();
   const currentByKey = new Map(currentFields.map((f) => [f.key, f]));
-  const tplLearned = learnedRules.filter((r) => r.templateId === template.id);
+  const tplLearnedByKey = new Map<string, string[]>();
+  for (const r of learnedRules) {
+    if (r.templateId !== template.id || !r.sourceLabel) continue;
+    let list = tplLearnedByKey.get(r.fieldKey);
+    if (!list) {
+      list = [];
+      tplLearnedByKey.set(r.fieldKey, list);
+    }
+    list.push(r.sourceLabel);
+  }
   const mode = aiConfig?.matchingMode || "balanced";
   const minThreshold = mode === "strict" ? 84 : mode === "broad" ? 72 : 76;
+
+  // Pre-index doc.pairs by normalized label & normalized value once for O(1) Pass 0 lookups
+  const pairsByLabel = new Map<string, (typeof doc.pairs)[number][]>();
+  const firstPairByValue = new Map<string, (typeof doc.pairs)[number]>();
+  for (const pair of doc.pairs) {
+    const nLab = normalizeText(pair.label);
+    if (nLab) {
+      let arr = pairsByLabel.get(nLab);
+      if (!arr) {
+        arr = [];
+        pairsByLabel.set(nLab, arr);
+      }
+      arr.push(pair);
+    }
+    const valTrim = pair.value.trim();
+    if (valTrim) {
+      const nVal = normalizeText(valTrim);
+      if (nVal && !firstPairByValue.has(nVal)) {
+        firstPairByValue.set(nVal, pair);
+      }
+    }
+  }
 
   // Pass 0: Reserve pairs already bound to existing extracted fields & detect genuinely blank cells in PDF
   for (const field of currentFields) {
     const curVal = field.value.trim();
     const curLabel = field.sourceLabel ? normalizeText(field.sourceLabel) : "";
-    const exactLabelPair = curLabel
-      ? doc.pairs.find(
+    const labelCandidates = curLabel ? pairsByLabel.get(curLabel) : undefined;
+    const exactLabelPair = labelCandidates
+      ? labelCandidates.find(
           (pair) =>
-            normalizeText(pair.label) === curLabel &&
             (!field.occurrence || pair.occurrence === field.occurrence) &&
             (!field.page || pair.page === field.page)
-        ) || doc.pairs.find((pair) => normalizeText(pair.label) === curLabel)
+        ) || labelCandidates[0]
       : undefined;
 
     if (exactLabelPair) {
@@ -551,9 +611,7 @@ export function offlineSmartExtract(
     }
 
     if (curVal) {
-      const matchedValPair = doc.pairs.find(
-        (pair) => pair.value.trim() && normalizeText(pair.value) === normalizeText(curVal)
-      );
+      const matchedValPair = firstPairByValue.get(normalizeText(curVal));
       if (matchedValPair) {
         usedPairs.add(matchedValPair.id);
       }
@@ -566,9 +624,8 @@ export function offlineSmartExtract(
       continue;
     }
 
-    const learnedAliases = tplLearned
-      .filter((r) => r.fieldKey === rule.key && r.sourceLabel)
-      .map((r) => r.sourceLabel);
+    const learnedAliases = tplLearnedByKey.get(rule.key) ?? [];
+    const ruleSectionNorm = rule.sectionHint ? normalizeText(rule.sectionHint) : "";
 
     let hasExplicitBlankCell = groundedBlankKeys.has(rule.key);
     let bestPairScore = 0;
@@ -598,8 +655,8 @@ export function offlineSmartExtract(
       if (contradictsFieldType(pair.value, rule.key, rule.type)) continue;
 
       let score = labelScore;
-      if (rule.sectionHint && pair.section) {
-        if (normalizeText(pair.section).includes(normalizeText(rule.sectionHint))) {
+      if (ruleSectionNorm && pair.section) {
+        if (normalizeText(pair.section).includes(ruleSectionNorm)) {
           score += 12;
         } else {
           score -= 10;
@@ -726,12 +783,14 @@ export function runValueContextRescue(
     "designation",
   ]);
 
+  const ruleByKey = new Map(template.fields.map((r) => [r.key, r]));
+
   for (const field of currentFields) {
     // Only rescue truly missing fields that were NOT grounded as blank cells on the PDF
     if (field.value.trim() || field.sourceLabel) continue;
     // Strict blank preservation: never guess Next of Kin, Employer Name, or Designation when absent
     if (NEVER_RESCUE_KEYS.has(field.key)) continue;
-    const rule = template.fields.find((r) => r.key === field.key);
+    const rule = ruleByKey.get(field.key);
     if (!rule) continue;
 
     // 1. Check unconsumed Key-Value pairs with broad semantic/entity similarity
@@ -1141,7 +1200,17 @@ export function offlineSmartMapWorkbook(
   customSynonyms: CustomSynonymEntry[] = []
 ): { letter: string; fieldKey: string; confidence: number }[] {
   const results: { letter: string; fieldKey: string; confidence: number }[] = [];
-  const tplLearned = learnedRules.filter((r) => r.templateId === template.id);
+  const tplLearnedByKey = new Map<string, string[]>();
+  for (const r of learnedRules) {
+    if (r.templateId !== template.id || !r.sourceLabel) continue;
+    let list = tplLearnedByKey.get(r.fieldKey);
+    if (!list) {
+      list = [];
+      tplLearnedByKey.set(r.fieldKey, list);
+    }
+    list.push(r.sourceLabel);
+  }
+  const validFieldKeys = new Set(template.fields.map((f) => f.key));
 
   for (const col of columns) {
     if (col.isFormulaColumn) continue;
@@ -1150,9 +1219,7 @@ export function offlineSmartMapWorkbook(
     let bestScore = 0;
 
     for (const field of template.fields) {
-      const learnedAliases = tplLearned
-        .filter((r) => r.fieldKey === field.key && r.sourceLabel)
-        .map((r) => r.sourceLabel);
+      const learnedAliases = tplLearnedByKey.get(field.key) ?? [];
       const { score } = scoreFieldForLabel(
         col.header,
         field.key,
@@ -1170,7 +1237,7 @@ export function offlineSmartMapWorkbook(
 
     // Use actual Excel cell examples when header is cryptic (e.g. "Col 4", "Ref", "Code")
     const shapeHit = detectValueShape(col.sampleValues);
-    if (shapeHit && template.fields.some((f) => f.key === shapeHit.fieldKey)) {
+    if (shapeHit && validFieldKeys.has(shapeHit.fieldKey)) {
       if (bestScore < 72 || shapeHit.confidence >= bestScore + 8) {
         bestKey = shapeHit.fieldKey;
         bestScore = shapeHit.confidence;

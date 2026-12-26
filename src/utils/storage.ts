@@ -16,21 +16,47 @@ export function loadTemplates(): SheetTemplate[] {
     if (!raw) return DEFAULT_TEMPLATES;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      const merged = parsed.map((t: SheetTemplate) =>
-        t.id === "tpl-bank-aof" && /nbp|bank account form/i.test(t.name)
+      const merged = parsed.map((t: SheetTemplate) => {
+        if (t.id !== "tpl-bank-aof") return t;
+        let nextTpl = /nbp|bank account form/i.test(t.name)
           ? {
               ...t,
               name: "Standard Form (Multi-Column)",
               description:
                 "Extracts profile, ID, contact, employment, account, emergency contact, and reference fields from multi-column forms.",
             }
-          : t
-      );
+          : t;
+        const hasCustName = Array.isArray(nextTpl.fields) && nextTpl.fields.some((f) => f.key === "name_as_per_cnic");
+        if (!hasCustName && Array.isArray(nextTpl.fields)) {
+          const custRule = DEFAULT_TEMPLATES.find((d) => d.id === "tpl-bank-aof")?.fields.find(
+            (f) => f.key === "name_as_per_cnic"
+          );
+          if (custRule) {
+            const nextFields = [];
+            for (const f of nextTpl.fields) {
+              if (f.key === "title_of_account") {
+                nextFields.push({
+                  ...f,
+                  label: "Title of Account",
+                  anchors: f.anchors.filter((a) => a.toLowerCase() !== "name as per cnic"),
+                });
+                nextFields.push(custRule);
+              } else {
+                nextFields.push(f);
+              }
+            }
+            nextTpl = { ...nextTpl, fields: nextFields };
+          }
+        }
+        return nextTpl;
+      });
+      const retiredIds = new Set(["tpl-invoice", "tpl-po", "tpl-shipping", "tpl-hr"]);
       const seenIds = new Set<string>();
       const seenNames = new Set<string>();
       const deduped: SheetTemplate[] = [];
       for (const t of merged) {
         const idKey = String(t.id || "");
+        if (retiredIds.has(idKey) && !t.isCustom) continue;
         const nameKey = `${String(t.name || "").trim().toLowerCase()}::${Array.isArray(t.fields) ? t.fields.length : 0}`;
         if (!idKey || seenIds.has(idKey) || seenNames.has(nameKey)) continue;
         seenIds.add(idKey);

@@ -111,8 +111,15 @@ function normalizeArgbToHex(rgb?: string): string | undefined {
   return undefined;
 }
 
+const attrRegexCache = new Map<string, RegExp>();
+
 function parseAttr(tag: string, name: string): string {
-  const m = tag.match(new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, "i"));
+  let re = attrRegexCache.get(name);
+  if (!re) {
+    re = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, "i");
+    attrRegexCache.set(name, re);
+  }
+  const m = tag.match(re);
   return m ? m[1] : "";
 }
 
@@ -578,12 +585,38 @@ async function readPrintAreasBySheet(
   return map;
 }
 
+const workbookVisualsCache = new WeakMap<
+  ArrayBuffer,
+  Map<string, Promise<Record<string, WorkbookSheetVisuals>>>
+>();
+
 /**
  * Extracts genuine OpenXML worksheet visual fidelity (borders, fills, fonts, alignments,
  * exact column widths, row heights, embedded logos/drawings, and exact Excel print setup)
- * read-only from the .xlsx zip.
+ * read-only from the .xlsx zip. Cached per immutable sourceBuffer + sheet list.
  */
 export async function extractWorkbookVisuals(
+  sourceBuffer: ArrayBuffer,
+  sheets: { name: string; xmlPath: string }[]
+): Promise<Record<string, WorkbookSheetVisuals>> {
+  const sig = sheets.map((s) => `${s.name}\0${s.xmlPath}`).join("|");
+  let perSig = workbookVisualsCache.get(sourceBuffer);
+  if (!perSig) {
+    perSig = new Map();
+    workbookVisualsCache.set(sourceBuffer, perSig);
+  }
+  const cached = perSig.get(sig);
+  if (cached) return cached;
+
+  const workPromise = extractWorkbookVisualsUncached(sourceBuffer, sheets).catch((err) => {
+    perSig?.delete(sig);
+    throw err;
+  });
+  perSig.set(sig, workPromise);
+  return workPromise;
+}
+
+async function extractWorkbookVisualsUncached(
   sourceBuffer: ArrayBuffer,
   sheets: { name: string; xmlPath: string }[]
 ): Promise<Record<string, WorkbookSheetVisuals>> {
@@ -606,7 +639,7 @@ export async function extractWorkbookVisuals(
 
     const formatPr = sheetXml.match(/<sheetFormatPr\b[^>]*\/?>/i)?.[0] ?? "";
     const defRowH = parseFloat(parseAttr(formatPr, "defaultRowHeight"));
-    const defColW = parseFloat(parseAttr(formatPr, "defaultColWidth"));
+    let defColW = parseFloat(parseAttr(formatPr, "defaultColWidth"));
 
     const colRe = /<col\b[^>]*\/?>/gi;
     let cm: RegExpExecArray | null;
@@ -617,7 +650,12 @@ export async function extractWorkbookVisuals(
       const hiddenAttr = parseAttr(cm[0], "hidden");
       const isHidden = hiddenAttr === "1" || hiddenAttr.toLowerCase() === "true";
       if (min > 0 && max >= min) {
-        const endCol = Math.min(max - 1, 256);
+        // Guard against full-sheet Excel default <col min="1" max="16384"/> rules without capping legitimate wide sheets
+        const isWholeSheetDefault = max - min >= 2000;
+        if (isWholeSheetDefault && width > 0 && !Number.isFinite(defColW)) {
+          defColW = Math.round(width * 10) / 10;
+        }
+        const endCol = isWholeSheetDefault ? Math.min(max - 1, min - 1 + 256) : Math.min(max - 1, 4096);
         for (let c = min - 1; c <= endCol; c++) {
           if (width > 0) colWidthsChars[c] = Math.round(width * 10) / 10;
           if (isHidden) hiddenCols.push(c);

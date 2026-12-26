@@ -60,174 +60,257 @@ function buildCellXml(cellRef: string, value: string, styleAttr: string | null):
   return `<c r="${cellRef}"${sPart} t="inlineStr"><is><t${preserveSpace}>${escapeXml(value)}</t></is></c>`;
 }
 
-/**
- * Reads an existing cell tag (if present) inside a row XML snippet, returning its style index & whether it's a formula.
- */
-function findCellInRowXml(
-  rowInnerXml: string,
-  cellRef: string
-): { fullMatch: string; start: number; end: number; style: string | null; isFormula: boolean } | null {
-  const re = new RegExp(`<c\\b[^>]*\\br="${cellRef}"[^>]*(?:/>|>[\\s\\S]*?</c>)`, "i");
-  const match = re.exec(rowInnerXml);
-  if (!match) return null;
-  const full = match[0];
-  const openEnd = full.indexOf(">");
-  const openTag = openEnd >= 0 ? full.slice(0, openEnd + 1) : full;
-  const sMatch = openTag.match(/\bs="([^"]*)"/i);
-  const isFormula = /<f\b/i.test(full);
-  return {
-    fullMatch: full,
-    start: match.index,
-    end: match.index + full.length,
-    style: sMatch ? sMatch[1] : null,
-    isFormula,
-  };
+interface BatchCellWrite {
+  cellRef: string;
+  col: number;
+  row: number;
+  value: string;
+  preferredStyle: string | null;
 }
 
-/**
- * Finds the style attribute (s="...") for a given column on a reference row XML (for inheriting row formatting when appending).
- */
-function getStyleFromRow(sheetXml: string, rowNum: number, colIndex: number): string | null {
-  const rowRe = new RegExp(`<row\\b[^>]*\\br="${rowNum}"[^>]*>([\\s\\S]*?)</row>`, "i");
-  const rowMatch = sheetXml.match(rowRe);
-  if (!rowMatch) return null;
-  const ref = `${columnIndexToLetter(colIndex)}${rowNum}`;
-  const cell = findCellInRowXml(rowMatch[1], ref);
-  return cell?.style ?? null;
+interface InspectedCell {
+  value: string;
+  style: string | null;
+  isFormula: boolean;
 }
 
-/**
- * Finds the last row number containing non-empty content in the target sheet XML.
- */
-function findLastDataRow(sheetXml: string, headerRow: number, allowedCols?: Set<number>): number {
-  const rowRe = /<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/gi;
-  let lastData = headerRow;
-  let m: RegExpExecArray | null;
-  while ((m = rowRe.exec(sheetXml)) !== null) {
-    const rNum = parseInt(m[1], 10);
-    if (rNum <= headerRow) continue;
-    const inner = m[2];
-    const cellRe = /<c\b([^>]*)>([\s\S]*?)<\/c>/gi;
-    let cm: RegExpExecArray | null;
-    let hasValue = false;
-    while ((cm = cellRe.exec(inner)) !== null) {
-      const attrs = cm[1];
-      const body = cm[2];
-      const rMatch = attrs.match(/\br="([A-Z]+)\d+"/i);
-      if (!rMatch) continue;
-      const cIdx = colLettersToIndex(rMatch[1].toUpperCase());
-      if (allowedCols && allowedCols.size > 0 && !allowedCols.has(cIdx)) continue;
-      if (/<f\b/i.test(body)) continue; // Ignore formula-only template rows
-      const vMatch = body.match(/<v>([\s\S]*?)<\/v>/i);
-      const tMatch = body.match(/<t[^>]*>([\s\S]*?)<\/t>/i);
-      const txt = ((vMatch?.[1] ?? "") + (tMatch?.[1] ?? "")).trim();
-      if (txt !== "") {
-        hasValue = true;
-        break;
-      }
-    }
-    if (hasValue && rNum > lastData) {
-      lastData = rNum;
-    }
-  }
-  return lastData;
-}
-
-/**
- * Inserts or updates a single cell inside a worksheet's <sheetData> XML while keeping
- * ascending row/cell order and preserving every attribute, border, style, width, and formula.
- */
-function setCellInSheetXml(
+function inspectRowsInSheetXml(
   sheetXml: string,
-  cellRef: string,
-  value: string,
-  preferredStyle: string | null,
-  skipIfFormula = true
-): { xml: string; written: boolean } {
-  const { col, row } = parseCellRef(cellRef);
-  const rowRe = new RegExp(`(<row\\b[^>]*\\br="${row}"[^>]*)(?:/>|>([\\s\\S]*?)</row>)`, "i");
-  const rowMatch = rowRe.exec(sheetXml);
+  targetRows: Set<number>,
+  sharedStrings: string[]
+): Map<string, InspectedCell> {
+  const result = new Map<string, InspectedCell>();
+  if (targetRows.size === 0) return result;
+  const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/gi;
+  let rm: RegExpExecArray | null;
+  while ((rm = rowRe.exec(sheetXml)) !== null) {
+    const rMatch = rm[1].match(/\br="(\d+)"/i);
+    if (!rMatch) continue;
+    const rowNum = parseInt(rMatch[1], 10);
+    if (!targetRows.has(rowNum) || !rm[2]) continue;
 
-  if (rowMatch) {
-    const isSelfClosing = rowMatch[0].endsWith("/>");
-    const openAttrs = rowMatch[1];
-    const inner = isSelfClosing ? "" : rowMatch[2] || "";
-
-    const existing = findCellInRowXml(inner, cellRef);
-    if (existing) {
-      if (skipIfFormula && existing.isFormula) {
-        return { xml: sheetXml, written: false };
-      }
-      const nextCell = buildCellXml(cellRef, value, existing.style ?? preferredStyle);
-      const nextInner = inner.slice(0, existing.start) + nextCell + inner.slice(existing.end);
-      const nextRow = `${openAttrs}>${nextInner}</row>`;
-      return {
-        xml: sheetXml.slice(0, rowMatch.index) + nextRow + sheetXml.slice(rowMatch.index + rowMatch[0].length),
-        written: true,
-      };
-    }
-
-    // Insert cell in ascending column order inside this existing row
-    const newCell = buildCellXml(cellRef, value, preferredStyle);
-    const cellScanRe = /<c\b[^>]*\br="([A-Z]+)\d+"[^>]*(?:\/>|>[\s\S]*?<\/c>)/gi;
-    let insertAt = inner.length;
+    const cellScanRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gi;
     let cm: RegExpExecArray | null;
-    while ((cm = cellScanRe.exec(inner)) !== null) {
-      const existingCol = colLettersToIndex(cm[1].toUpperCase());
-      if (existingCol > col) {
-        insertAt = cm.index;
-        break;
-      }
+    while ((cm = cellScanRe.exec(rm[2])) !== null) {
+      const refMatch = cm[1].match(/\br="([A-Z]+\d+)"/i);
+      if (!refMatch) continue;
+      const cellRef = refMatch[1].toUpperCase();
+      const sMatch = cm[1].match(/\bs="([^"]*)"/i);
+      const isFormula = Boolean(cm[2] && /<f\b/i.test(cm[2]));
+      result.set(cellRef, {
+        value: getPlainCellValue(cm[0], sharedStrings),
+        style: sMatch ? sMatch[1] : null,
+        isFormula,
+      });
     }
-    const nextInner = inner.slice(0, insertAt) + newCell + inner.slice(insertAt);
-    const nextRow = `${openAttrs}>${nextInner}</row>`;
-    return {
-      xml: sheetXml.slice(0, rowMatch.index) + nextRow + sheetXml.slice(rowMatch.index + rowMatch[0].length),
-      written: true,
-    };
+  }
+  return result;
+}
+
+function updateRowInnerWithWrites(
+  inner: string,
+  rowWrites: BatchCellWrite[],
+  skipIfFormula: boolean,
+  writtenRefs: Set<string>,
+  formulaSkippedRefs: Set<string>
+): string {
+  const sortedWrites = [...rowWrites].sort((a, b) => a.col - b.col);
+  interface ExistingCellSeg {
+    col: number;
+    ref: string;
+    start: number;
+    end: number;
+    style: string | null;
+    isFormula: boolean;
+    raw: string;
+  }
+  const existing: ExistingCellSeg[] = [];
+  const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gi;
+  let cm: RegExpExecArray | null;
+  while ((cm = cellRe.exec(inner)) !== null) {
+    const refMatch = cm[1].match(/\br="([A-Z]+)(\d+)"/i);
+    if (!refMatch) continue;
+    const ref = `${refMatch[1].toUpperCase()}${refMatch[2]}`;
+    const sMatch = cm[1].match(/\bs="([^"]*)"/i);
+    existing.push({
+      col: colLettersToIndex(refMatch[1].toUpperCase()),
+      ref,
+      start: cm.index,
+      end: cm.index + cm[0].length,
+      style: sMatch ? sMatch[1] : null,
+      isFormula: Boolean(cm[2] && /<f\b/i.test(cm[2])),
+      raw: cm[0],
+    });
   }
 
-  // Create a new <row r="row"> inserted in ascending row order inside <sheetData>
-  const sheetDataRe = /(<sheetData\b[^>]*>)([\s\S]*?)(<\/sheetData>)/i;
-  const selfClosingSd = /<sheetData\b[^>]*\/>/i;
-  const newRowXml = `<row r="${row}">${buildCellXml(cellRef, value, preferredStyle)}</row>`;
+  const parts: string[] = [];
+  let cursor = 0;
+  let wIdx = 0;
 
-  const sdMatch = sheetDataRe.exec(sheetXml);
+  for (const ex of existing) {
+    if (ex.start > cursor) {
+      parts.push(inner.slice(cursor, ex.start));
+    }
+    while (wIdx < sortedWrites.length && sortedWrites[wIdx].col < ex.col) {
+      const w = sortedWrites[wIdx++];
+      parts.push(buildCellXml(w.cellRef, w.value, w.preferredStyle));
+      writtenRefs.add(w.cellRef);
+    }
+    if (wIdx < sortedWrites.length && sortedWrites[wIdx].col === ex.col) {
+      const w = sortedWrites[wIdx++];
+      if (skipIfFormula && ex.isFormula) {
+        parts.push(ex.raw);
+        formulaSkippedRefs.add(w.cellRef);
+      } else {
+        parts.push(buildCellXml(w.cellRef, w.value, ex.style ?? w.preferredStyle));
+        writtenRefs.add(w.cellRef);
+      }
+    } else {
+      parts.push(ex.raw);
+    }
+    cursor = ex.end;
+  }
+
+  if (cursor < inner.length) {
+    parts.push(inner.slice(cursor));
+  }
+  while (wIdx < sortedWrites.length) {
+    const w = sortedWrites[wIdx++];
+    parts.push(buildCellXml(w.cellRef, w.value, w.preferredStyle));
+    writtenRefs.add(w.cellRef);
+  }
+  return parts.join("");
+}
+
+/**
+ * Applies an arbitrary batch of cell writes into <sheetData> in ONE single XML pass,
+ * keeping ascending row & column order and preserving every untouched attribute, style, and formula.
+ */
+function applyBatchCellsToSheetXml(
+  sheetXml: string,
+  writes: BatchCellWrite[],
+  skipIfFormula = true
+): { xml: string; writtenRefs: Set<string>; formulaSkippedRefs: Set<string> } {
+  const writtenRefs = new Set<string>();
+  const formulaSkippedRefs = new Set<string>();
+  if (writes.length === 0) {
+    return { xml: sheetXml, writtenRefs, formulaSkippedRefs };
+  }
+
+  const writesByRow = new Map<number, BatchCellWrite[]>();
+  for (const w of writes) {
+    let arr = writesByRow.get(w.row);
+    if (!arr) {
+      arr = [];
+      writesByRow.set(w.row, arr);
+    }
+    arr.push(w);
+  }
+  const sortedTargetRows = Array.from(writesByRow.keys()).sort((a, b) => a - b);
+
+  const sdMatch = /(<sheetData\b[^>]*>)([\s\S]*?)(<\/sheetData>)/i.exec(sheetXml);
   if (sdMatch) {
     const innerSd = sdMatch[2];
-    const rowScanRe = /<row\b[^>]*\br="(\d+)"[^>]*(?:\/>|>[\s\S]*?<\/row>)/gi;
-    let insertAt = innerSd.length;
+    const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/gi;
+    const parts: string[] = [];
+    let cursor = 0;
+    let tIdx = 0;
     let rm: RegExpExecArray | null;
-    while ((rm = rowScanRe.exec(innerSd)) !== null) {
-      if (parseInt(rm[1], 10) > row) {
-        insertAt = rm.index;
-        break;
+
+    while ((rm = rowRe.exec(innerSd)) !== null) {
+      const rMatch = rm[1].match(/\br="(\d+)"/i);
+      const rNum = rMatch ? parseInt(rMatch[1], 10) : -1;
+
+      if (rm.index > cursor) {
+        parts.push(innerSd.slice(cursor, rm.index));
       }
+
+      if (rNum > 0) {
+        while (tIdx < sortedTargetRows.length && sortedTargetRows[tIdx] < rNum) {
+          const newR = sortedTargetRows[tIdx++];
+          const rWrites = [...(writesByRow.get(newR) ?? [])].sort((a, b) => a.col - b.col);
+          const cellsXml = rWrites
+            .map((w) => {
+              writtenRefs.add(w.cellRef);
+              return buildCellXml(w.cellRef, w.value, w.preferredStyle);
+            })
+            .join("");
+          parts.push(`<row r="${newR}">${cellsXml}</row>`);
+        }
+
+        if (tIdx < sortedTargetRows.length && sortedTargetRows[tIdx] === rNum) {
+          tIdx += 1;
+          const rWrites = writesByRow.get(rNum) ?? [];
+          const nextInner = updateRowInnerWithWrites(
+            rm[2] || "",
+            rWrites,
+            skipIfFormula,
+            writtenRefs,
+            formulaSkippedRefs
+          );
+          parts.push(`<row${rm[1]}>${nextInner}</row>`);
+        } else {
+          parts.push(rm[0]);
+        }
+      } else {
+        parts.push(rm[0]);
+      }
+      cursor = rm.index + rm[0].length;
     }
-    const nextInnerSd = innerSd.slice(0, insertAt) + newRowXml + innerSd.slice(insertAt);
+
+    if (cursor < innerSd.length) {
+      parts.push(innerSd.slice(cursor));
+    }
+
+    while (tIdx < sortedTargetRows.length) {
+      const newR = sortedTargetRows[tIdx++];
+      const rWrites = [...(writesByRow.get(newR) ?? [])].sort((a, b) => a.col - b.col);
+      const cellsXml = rWrites
+        .map((w) => {
+          writtenRefs.add(w.cellRef);
+          return buildCellXml(w.cellRef, w.value, w.preferredStyle);
+        })
+        .join("");
+      parts.push(`<row r="${newR}">${cellsXml}</row>`);
+    }
+
     return {
       xml:
         sheetXml.slice(0, sdMatch.index) +
         sdMatch[1] +
-        nextInnerSd +
+        parts.join("") +
         sdMatch[3] +
         sheetXml.slice(sdMatch.index + sdMatch[0].length),
-      written: true,
+      writtenRefs,
+      formulaSkippedRefs,
     };
   }
 
-  const emptySdMatch = selfClosingSd.exec(sheetXml);
+  const emptySdMatch = /<sheetData\b[^>]*\/>/i.exec(sheetXml);
   if (emptySdMatch) {
+    const rowsXml = sortedTargetRows
+      .map((newR) => {
+        const rWrites = [...(writesByRow.get(newR) ?? [])].sort((a, b) => a.col - b.col);
+        const cellsXml = rWrites
+          .map((w) => {
+            writtenRefs.add(w.cellRef);
+            return buildCellXml(w.cellRef, w.value, w.preferredStyle);
+          })
+          .join("");
+        return `<row r="${newR}">${cellsXml}</row>`;
+      })
+      .join("");
     return {
       xml:
         sheetXml.slice(0, emptySdMatch.index) +
-        `<sheetData>${newRowXml}</sheetData>` +
+        `<sheetData>${rowsXml}</sheetData>` +
         sheetXml.slice(emptySdMatch.index + emptySdMatch[0].length),
-      written: true,
+      writtenRefs,
+      formulaSkippedRefs,
     };
   }
 
-  return { xml: sheetXml, written: false };
+  return { xml: sheetXml, writtenRefs, formulaSkippedRefs };
 }
 
 /**
@@ -300,6 +383,41 @@ async function readSharedStrings(zip: JSZip): Promise<string[]> {
   return items;
 }
 
+function findLastDataRow(sheetXml: string, headerRow: number, allowedCols?: Set<number>): number {
+  const rowRe = /<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/gi;
+  let lastData = headerRow;
+  let m: RegExpExecArray | null;
+  while ((m = rowRe.exec(sheetXml)) !== null) {
+    const rNum = parseInt(m[1], 10);
+    if (rNum <= headerRow) continue;
+    const inner = m[2];
+    if (!inner.includes("<v>") && !inner.includes("<t")) continue;
+    const cellRe = /<c\b([^>]*)>([\s\S]*?)<\/c>/gi;
+    let cm: RegExpExecArray | null;
+    let hasValue = false;
+    while ((cm = cellRe.exec(inner)) !== null) {
+      const attrs = cm[1];
+      const body = cm[2];
+      const rMatch = attrs.match(/\br="([A-Z]+)\d+"/i);
+      if (!rMatch) continue;
+      const cIdx = colLettersToIndex(rMatch[1].toUpperCase());
+      if (allowedCols && allowedCols.size > 0 && !allowedCols.has(cIdx)) continue;
+      if (/<f\b/i.test(body)) continue;
+      const vMatch = body.match(/<v>([\s\S]*?)<\/v>/i);
+      const tMatch = body.match(/<t[^>]*>([\s\S]*?)<\/t>/i);
+      const txt = ((vMatch?.[1] ?? "") + (tMatch?.[1] ?? "")).trim();
+      if (txt !== "") {
+        hasValue = true;
+        break;
+      }
+    }
+    if (hasValue && rNum > lastData) {
+      lastData = rNum;
+    }
+  }
+  return lastData;
+}
+
 function getPlainCellValue(cellXml: string, sharedStrings: string[]): string {
   const isShared = /\bt="s"/i.test(cellXml);
   if (isShared) {
@@ -314,23 +432,6 @@ function getPlainCellValue(cellXml: string, sharedStrings: string[]): string {
   return vMatch ? vMatch[1].trim() : "";
 }
 
-function readRowCellText(
-  sheetXml: string,
-  cellRef: string,
-  sharedStrings: string[]
-): { value: string; isFormula: boolean } {
-  const { row } = parseCellRef(cellRef);
-  const rowRe = new RegExp(`<row\\b[^>]*\\br="${row}"[^>]*>([\\s\\S]*?)</row>`, "i");
-  const rowMatch = sheetXml.match(rowRe);
-  if (!rowMatch) return { value: "", isFormula: false };
-  const cell = findCellInRowXml(rowMatch[1], cellRef);
-  if (!cell) return { value: "", isFormula: false };
-  return {
-    value: getPlainCellValue(cell.fullMatch, sharedStrings),
-    isFormula: cell.isFormula,
-  };
-}
-
 /**
  * Parses an inline "Label: Value" cell such as "CNIC: 35202-1234567-1" or "Title of Account:".
  * Ignores URLs (http:/https:), clock times (12:30), or overly long sentences.
@@ -338,6 +439,7 @@ function readRowCellText(
 export function parseInlineLabelValueCell(
   rawText: string
 ): { label: string; separator: string; value: string } | null {
+  if (!rawText.includes(":") && !rawText.includes("：") && !rawText.includes("=")) return null;
   const text = rawText.replace(/\u00A0/g, " ").trim();
   if (!text || text.length < 3 || text.length > 180) return null;
   if (/^https?:\/\//i.test(text)) return null;
@@ -356,6 +458,12 @@ export function parseInlineLabelValueCell(
   return { label, separator, value };
 }
 
+const EMPTY_SYNS_SENTINEL: CustomSynonymEntry[] = [];
+const safeLabelMatchCache = new WeakMap<
+  SheetTemplate,
+  WeakMap<CustomSynonymEntry[], Map<string, { fieldKey: string; confidence: number; reason: string } | null>>
+>();
+
 /**
  * Matches a cell label text to the safest template field key using the offline Semantic Brain AI,
  * with strict anti-swap guards (e.g. Father vs Mother, Present vs Permanent, Issue vs Expiry).
@@ -368,6 +476,20 @@ function matchLabelToFieldSafe(
   const cleanLabel = rawLabel.replace(/[:：=?\s]+$/g, "").trim();
   if (!cleanLabel || cleanLabel.length < 2) return null;
 
+  const synKey = customSynonyms.length === 0 ? EMPTY_SYNS_SENTINEL : customSynonyms;
+  let tplMap = safeLabelMatchCache.get(template);
+  if (!tplMap) {
+    tplMap = new WeakMap();
+    safeLabelMatchCache.set(template, tplMap);
+  }
+  let lblMap = tplMap.get(synKey);
+  if (!lblMap) {
+    lblMap = new Map();
+    tplMap.set(synKey, lblMap);
+  }
+  const cached = lblMap.get(cleanLabel);
+  if (cached !== undefined) return cached;
+
   let best: { fieldKey: string; confidence: number; reason: string } | null = null;
 
   for (const field of template.fields) {
@@ -379,14 +501,17 @@ function matchLabelToFieldSafe(
       customSynonyms,
       "balanced"
     );
-    let score = applyAntiSwapPenalty(cleanLabel, field.key, res.score);
+    const score = applyAntiSwapPenalty(cleanLabel, field.key, res.score);
 
     if (score > (best?.confidence ?? 0)) {
       best = { fieldKey: field.key, confidence: score, reason: res.reason };
     }
   }
 
-  return best && best.confidence >= 76 ? best : null;
+  const out = best && best.confidence >= 76 ? best : null;
+  if (lblMap.size >= 8000) lblMap.clear();
+  lblMap.set(cleanLabel, out);
+  return out;
 }
 
 function findMatchingRowByColumnValue(
@@ -400,13 +525,14 @@ function findMatchingRowByColumnValue(
   if (!needle || needle.length < 3) return null;
   const colLetter = columnIndexToLetter(colIndex);
   const rowRe = /<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/gi;
+  const cellPrefix = new RegExp(`<c\\b[^>]*\\br="${colLetter}\\d+"[^>]*(?:\\/>|>[\\s\\S]*?<\\/c>)`, "i");
   let m: RegExpExecArray | null;
   while ((m = rowRe.exec(sheetXml)) !== null) {
     const rNum = parseInt(m[1], 10);
     if (rNum <= headerRow) continue;
-    const cell = findCellInRowXml(m[2], `${colLetter}${rNum}`);
-    if (!cell || cell.isFormula) continue;
-    const val = getPlainCellValue(cell.fullMatch, sharedStrings).toLowerCase();
+    const cm = cellPrefix.exec(m[2]);
+    if (!cm || /<f\b/i.test(cm[0])) continue;
+    const val = getPlainCellValue(cm[0], sharedStrings).toLowerCase();
     if (val === needle) return rNum;
   }
   return null;
@@ -471,59 +597,80 @@ export interface SurgicalFillResult {
  * generating a single-customer form packet guarantees every Excel form updates with ONLY
  * the selected customer instead of leaving an old customer visible on row 2.
  */
+const primaryFormulaRowCache = new WeakMap<ArrayBuffer, Map<string, Promise<number | null>>>();
+
+/**
+ * Inspects every Form sheet's formulas to find the primary Data row they pull from
+ * (e.g. `=Data!B2`, `=Data!$C$2`, `INDEX(Data!..., 2)`). Cached per immutable buffer + profile.
+ */
 export async function detectPrimaryFormulaSourceRow(
   sourceBuffer: ArrayBuffer,
   profile: WorkbookProfile
 ): Promise<number | null> {
   const masterName = profile.masterSheetName;
   if (!masterName) return null;
-  const escaped = masterName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const directRe = new RegExp(`(?:'${escaped}'|${escaped})!\\$?[A-Z]+\\$?(\\d+)`, "gi");
-  const indexRe = new RegExp(
-    `INDEX\\s*\\(\\s*(?:'${escaped}'|${escaped})!\\$?[A-Z]+(?:\\$\\d+)?\\s*:\\s*\\$?[A-Z]+(?:\\$\\d+)?\\s*,\\s*(\\d+)`,
-    "gi"
-  );
+  const sig = `${profile.id}\0${masterName}\0${profile.headerRow}\0${profile.sheets.length}`;
+  let perSig = primaryFormulaRowCache.get(sourceBuffer);
+  if (!perSig) {
+    perSig = new Map();
+    primaryFormulaRowCache.set(sourceBuffer, perSig);
+  }
+  const cached = perSig.get(sig);
+  if (cached) return cached;
 
-  const counts = new Map<number, number>();
-  const bump = (rowNum: number) => {
-    if (!Number.isFinite(rowNum) || rowNum <= profile.headerRow) return;
-    counts.set(rowNum, (counts.get(rowNum) ?? 0) + 1);
-  };
+  const workPromise = (async (): Promise<number | null> => {
+    const escaped = masterName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const directRe = new RegExp(`(?:'${escaped}'|${escaped})!\\$?[A-Z]+\\$?(\\d+)`, "gi");
+    const indexRe = new RegExp(
+      `INDEX\\s*\\(\\s*(?:'${escaped}'|${escaped})!\\$?[A-Z]+(?:\\$\\d+)?\\s*:\\s*\\$?[A-Z]+(?:\\$\\d+)?\\s*,\\s*(\\d+)`,
+      "gi"
+    );
 
-  try {
-    const zip = await JSZip.loadAsync(sourceBuffer.slice(0));
-    const formSheets = profile.sheets.filter((s) => s.name !== masterName);
-    for (const sh of formSheets) {
-      const xml = await zip.file(sh.xmlPath)?.async("string");
-      if (!xml) continue;
-      const formulaRe = /<f\b[^>]*>([\s\S]*?)<\/f>/gi;
-      let fm: RegExpExecArray | null;
-      while ((fm = formulaRe.exec(xml)) !== null) {
-        const expr = fm[1];
-        let m: RegExpExecArray | null;
-        directRe.lastIndex = 0;
-        while ((m = directRe.exec(expr)) !== null) {
-          bump(parseInt(m[1], 10));
-        }
-        indexRe.lastIndex = 0;
-        while ((m = indexRe.exec(expr)) !== null) {
-          bump(parseInt(m[1], 10));
+    const counts = new Map<number, number>();
+    const bump = (rowNum: number) => {
+      if (!Number.isFinite(rowNum) || rowNum <= profile.headerRow) return;
+      counts.set(rowNum, (counts.get(rowNum) ?? 0) + 1);
+    };
+
+    try {
+      const zip = await JSZip.loadAsync(sourceBuffer.slice(0));
+      const formSheets = profile.sheets.filter((s) => s.name !== masterName);
+      for (const sh of formSheets) {
+        const xml = await zip.file(sh.xmlPath)?.async("string");
+        if (!xml || !xml.includes("<f")) continue;
+        const formulaRe = /<f\b[^>]*>([\s\S]*?)<\/f>/gi;
+        let fm: RegExpExecArray | null;
+        while ((fm = formulaRe.exec(xml)) !== null) {
+          const expr = fm[1];
+          if (!expr.includes("!")) continue;
+          let m: RegExpExecArray | null;
+          directRe.lastIndex = 0;
+          while ((m = directRe.exec(expr)) !== null) {
+            bump(parseInt(m[1], 10));
+          }
+          indexRe.lastIndex = 0;
+          while ((m = indexRe.exec(expr)) !== null) {
+            bump(parseInt(m[1], 10));
+          }
         }
       }
+    } catch {
+      return null;
     }
-  } catch {
-    return null;
-  }
 
-  let bestRow: number | null = null;
-  let bestCount = 0;
-  for (const [r, cnt] of counts.entries()) {
-    if (cnt > bestCount) {
-      bestCount = cnt;
-      bestRow = r;
+    let bestRow: number | null = null;
+    let bestCount = 0;
+    for (const [r, cnt] of counts.entries()) {
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        bestRow = r;
+      }
     }
-  }
-  return bestCount >= 2 ? bestRow : null;
+    return bestCount >= 2 ? bestRow : null;
+  })();
+
+  perSig.set(sig, workPromise);
+  return workPromise;
 }
 
 /**
@@ -535,6 +682,85 @@ export async function detectPrimaryFormulaSourceRow(
  * - Sets fullCalcOnLoad="1" so linked Form Sheets recalculate immediately when opened in Excel
  */
 const yieldUi = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+const PRESERVE_WHEN_EMPTY_ON_UPDATE = new Set<string>([
+  "branch",
+  "currency",
+  "opening_officer",
+  "opening_date",
+]);
+
+export function cleanAddressText(value: string): string {
+  return value
+    .replace(/\r?\n+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s*,\s*,+/g, ",")
+    .trim();
+}
+
+export function splitAddressIntoTwoLines(raw: string, maxLine1Len = 48): [string, string] {
+  const clean = cleanAddressText(raw);
+  if (!clean) return ["", ""];
+  if (clean.length <= maxLine1Len) return [clean, ""];
+
+  // Prefer splitting on a comma near characters 22..55
+  let splitIdx = -1;
+  const searchUpper = Math.min(clean.length - 1, Math.max(maxLine1Len + 7, 55));
+  for (let i = Math.min(clean.length - 1, maxLine1Len); i >= 22; i--) {
+    if (clean[i] === ",") {
+      splitIdx = i + 1;
+      break;
+    }
+  }
+  if (splitIdx === -1) {
+    const commaIdx = clean.indexOf(",", 22);
+    if (commaIdx !== -1 && commaIdx <= searchUpper) {
+      splitIdx = commaIdx + 1;
+    }
+  }
+  if (splitIdx === -1) {
+    const lastSpace = clean.lastIndexOf(" ", maxLine1Len);
+    if (lastSpace >= 16) {
+      splitIdx = lastSpace;
+    }
+  }
+  if (splitIdx === -1) {
+    splitIdx = maxLine1Len;
+  }
+
+  const line1 = clean.slice(0, splitIdx).replace(/,+\s*$/, "").trim();
+  const line2 = clean.slice(splitIdx).replace(/^,+\s*/, "").trim();
+  return [line1, line2];
+}
+
+function getFieldWriteSlotToken(header: string, fieldKey: string): string {
+  const norm = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+  if (/\b(address|adress)\s*line\s*1\b/.test(norm) || fieldKey === "present_address_1") {
+    return `${fieldKey}::line1`;
+  }
+  if (
+    /\b(address|adress)\s*line\s*2\b/.test(norm) ||
+    fieldKey === "present_address_2" ||
+    fieldKey === "excel_address_line_2"
+  ) {
+    return `${fieldKey}::line2`;
+  }
+  return fieldKey;
+}
+
+function resolveEffectiveColumnKey(col: AnalyzedSheetInfo["columns"][number]): string {
+  if (col.mappedFieldKey) return col.mappedFieldKey;
+  const norm = col.header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+  if (/\b(address|adress)\s*line\s*(1|2)\b/.test(norm)) return "present_address";
+  return "";
+}
+
+function isBankConstantHeader(header: string): boolean {
+  const norm = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+  return /^(branch(\s*name|\s*code)?|bank\s*name|currency|account\s*opening\s*officer|opening\s*officer|opening\s*date|dated?|sr\.?\s*no\.?|serial\s*no\.?)$/i.test(
+    norm
+  );
+}
 
 export async function fillWorkbookSurgically(
   opts: SurgicalFillOptions,
@@ -594,13 +820,13 @@ export async function fillWorkbookSurgically(
   const writtenChanges: CellWriteAudit[] = [];
   const skippedCells: CellWriteAudit[] = [];
   const writtenCellRefs = new Set<string>();
+  const writtenFieldKeys = new Set<string>();
+  const step1MappedFieldKeys = new Set<string>();
 
-  const mappedCols = masterSheet.columns.filter((c) => {
-    if (!c.mappedFieldKey || c.isFormulaColumn) return false;
-    if (!isColumnAllowedForActivePacket(c)) return false;
-    if (selectedFieldKeys && !selectedFieldKeys.has(c.mappedFieldKey)) return false;
-    return true;
-  });
+  const candidateStep1Cols = masterSheet.columns.filter(
+    (c) => Boolean(resolveEffectiveColumnKey(c)) && !c.isFormulaColumn
+  );
+  const mappedCols = candidateStep1Cols.filter((c) => isColumnAllowedForActivePacket(c));
 
   const isVerticalKv = masterSheet.layoutKind === "vertical-kv";
   const verticalProtectedRefs = new Set<string>();
@@ -617,29 +843,88 @@ export async function fillWorkbookSurgically(
   function resolveIncomingValueForHeader(
     header: string,
     fieldKey: string,
-    extractedValues: Record<string, string>
+    values: Record<string, string>
   ): string {
     const norm = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+
+    // Fix C: Clean newlines & split Address Line 1 / Line 2 when workbook uses two address cells
+    const isAddrLine1 =
+      /\b(address|adress)\s*line\s*1\b/i.test(norm) || fieldKey === "present_address_1";
+    const isAddrLine2 =
+      /\b(address|adress)\s*line\s*2\b/i.test(norm) ||
+      fieldKey === "present_address_2" ||
+      fieldKey === "excel_address_line_2";
+    if (isAddrLine1 || isAddrLine2) {
+      const explicitLine2 =
+        isAddrLine2 && fieldKey !== "present_address"
+          ? cleanAddressText(values[fieldKey] ?? "")
+          : "";
+      const rawPresent =
+        values.present_address?.trim() ||
+        values.present_address_1?.trim() ||
+        values[fieldKey]?.trim() ||
+        "";
+      if (!rawPresent && !explicitLine2) return "";
+      const [line1, line2] = splitAddressIntoTwoLines(rawPresent);
+      if (isAddrLine1) return line1;
+      if (explicitLine2 && explicitLine2 !== cleanAddressText(rawPresent)) {
+        return explicitLine2;
+      }
+      return line2;
+    }
+
     // Final hard anti-swap safety gate before writing ANY value to Excel
     if (applyAntiSwapPenalty(header, fieldKey, 100) < 60) {
       return "";
     }
-    const isAccountTitle = /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title)\b|^title$/.test(norm);
-    if (isAccountTitle && extractedValues.title_of_account?.trim()) {
-      return extractedValues.title_of_account.trim();
+
+    // Never allow business/employer name headers to receive customer personal name or account title
+    const isBusinessNameHeader =
+      /\b(business|company|firm|shop|store|enterprise|employer)\b/i.test(norm) &&
+      !/\b(address|adress|nature|type|phone|contact|email|income)\b/i.test(norm);
+    if (
+      isBusinessNameHeader &&
+      (fieldKey === "title_of_account" ||
+        fieldKey === "name_as_per_cnic" ||
+        fieldKey === "full_name")
+    ) {
+      return "";
+    }
+
+    // Fix B: Strict separation — Account Title vs Customer Name (NEVER cross-fill)
+    const isAccountTitle =
+      /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title)\b|^title$/i.test(
+        norm
+      );
+    if (isAccountTitle) {
+      return (values.title_of_account ?? "").trim();
     }
     const isIndividualName =
-      (/\b(customer\s+name|applicant\s+name|account\s+holder\s+name|holder\s+name|name\s+as\s+per\s+cnic|full\s+name)\b/.test(norm) ||
+      (/\b(customer\s+name|applicant\s+name|account\s+holder\s+name|holder\s+name|name\s+as\s+per\s+cnic|full\s+name)\b/i.test(
+        norm
+      ) ||
         /^name\s*[:\-]?$/i.test(norm)) &&
-      !/(father|husband|mother|kin|nominee|branch|bank|employer|company|business|firm|shop|provider|title|officer|manager)/.test(norm);
-    if (isIndividualName && extractedValues.name_as_per_cnic?.trim()) {
-      return extractedValues.name_as_per_cnic.trim();
+      !/(father|husband|mother|kin|nominee|branch|bank|employer|company|business|firm|shop|provider|title|officer|manager)/i.test(
+        norm
+      );
+    if (isIndividualName) {
+      if (values.name_as_per_cnic?.trim()) {
+        return values.name_as_per_cnic.trim();
+      }
+      return fieldKey !== "title_of_account" ? (values[fieldKey] ?? "").trim() : "";
     }
-    const val = (extractedValues[fieldKey] ?? "").trim();
+
+    let val = (values[fieldKey] ?? "").trim();
+    if (fieldKey.includes("address") || /\b(address|adress)\b/i.test(norm)) {
+      val = cleanAddressText(val);
+    }
+
     // Never write Operating Instructions / Marital Status words into a Designation cell
     if (
       fieldKey === "designation" &&
-      /^(single|joint|either\s*or\s*survivor|eos|married|divorced|widowed|current\s*account|saving\s*account|yes|no|male|female|muslim)$/i.test(val)
+      /^(single|joint|either\s*or\s*survivor|eos|married|divorced|widowed|current\s*account|saving\s*account|yes|no|male|female|muslim)$/i.test(
+        val
+      )
     ) {
       return "";
     }
@@ -660,75 +945,179 @@ export async function fillWorkbookSurgically(
     targetRow = 1;
     const totalPairs = Math.max(1, masterSheet.columns.length);
 
-    for (let i = 0; i < masterSheet.columns.length; i++) {
-      const col = masterSheet.columns[i];
-      // Protect EVERY label cell and reserve its adjacent value cell so Step 2b never treats a value as a label!
+    const targetRowsNeeded = new Set<number>();
+    for (const col of masterSheet.columns) {
+      const hasInlineValue = Boolean(parseInlineLabelValueCell(col.header)?.value);
       if (col.labelCellAddress) {
         verticalProtectedRefs.add(col.labelCellAddress.toUpperCase());
-        writtenCellRefs.add(col.labelCellAddress.toUpperCase());
+        if (!hasInlineValue) {
+          writtenCellRefs.add(col.labelCellAddress.toUpperCase());
+        }
       }
       if (col.valueCellAddress) {
-        verticalProtectedRefs.add(col.valueCellAddress.toUpperCase());
+        const upper = col.valueCellAddress.toUpperCase();
+        verticalProtectedRefs.add(upper);
+        targetRowsNeeded.add(parseCellRef(upper).row);
         if (col.rowNumber && typeof col.valueColIndex === "number") {
           reserveValueCell(col.rowNumber, col.valueColIndex);
         }
       }
+    }
 
-      if (!col.mappedFieldKey || col.isFormulaColumn || !col.valueCellAddress) continue;
-      if (!isColumnAllowedForActivePacket(col)) continue;
-      if (selectedFieldKeys && !selectedFieldKeys.has(col.mappedFieldKey)) continue;
+    const existingMap = inspectRowsInSheetXml(masterXml, targetRowsNeeded, sharedStrings);
+    const step1Writes: BatchCellWrite[] = [];
+    const pendingStep1Audits: CellWriteAudit[] = [];
 
-      const incomingVal = resolveIncomingValueForHeader(
-        col.header,
-        col.mappedFieldKey,
-        extractedValues
-      );
-      onProgress?.({
-        percent: 25 + Math.round(((i + 1) / totalPairs) * 35),
-        detail: `Writing "${col.header}" → ${col.valueCellAddress} (${i + 1}/${totalPairs})`,
-        current: i + 1,
-        total: totalPairs,
-      });
-      if (incomingVal === "") continue;
+    for (let i = 0; i < masterSheet.columns.length; i++) {
+      const col = masterSheet.columns[i];
+      if (col.isFormulaColumn || !col.valueCellAddress) continue;
 
       const cellRef = col.valueCellAddress.toUpperCase();
-      const prev = readRowCellText(masterXml, cellRef, sharedStrings);
-      if (prev.isFormula) {
-        skippedCells.push({
+      const prev = existingMap.get(cellRef);
+      if (prev?.isFormula) {
+        if (col.mappedFieldKey) {
+          skippedCells.push({
+            sheetName: masterSheet.name,
+            cellRef,
+            layoutKind: "row-label-value-pair",
+            matchedLabel: col.header,
+            fieldKey: col.mappedFieldKey,
+            previousValue: prev.value,
+            newValue: "",
+            matchConfidence: col.confidence || 100,
+            matchReason: `Vertical KV label "${col.header}"`,
+            skippedReason: "Protected formula cell",
+          });
+        }
+        continue;
+      }
+
+      const effectiveKey = resolveEffectiveColumnKey(col);
+      if (!effectiveKey) {
+        // Fix A: Clear stale unmapped customer cells in Vertical-KV on update (keep bank constants intact)
+        if (!prev || prev.value.trim() === "" || isBankConstantHeader(col.header)) {
+          continue;
+        }
+        const parsedRef = parseCellRef(cellRef);
+        step1Writes.push({
+          cellRef,
+          col: parsedRef.col,
+          row: parsedRef.row,
+          value: "",
+          preferredStyle: null,
+        });
+        pendingStep1Audits.push({
           sheetName: masterSheet.name,
           cellRef,
           layoutKind: "row-label-value-pair",
           matchedLabel: col.header,
-          fieldKey: col.mappedFieldKey,
+          fieldKey: "",
           previousValue: prev.value,
-          newValue: incomingVal,
-          matchConfidence: col.confidence || 100,
-          matchReason: `Vertical KV label "${col.header}"`,
-          skippedReason: "Protected formula cell",
+          newValue: "",
+          matchConfidence: 100,
+          matchReason: `Cleared stale value in "${col.header}" → ${cellRef}`,
         });
         continue;
       }
 
-      const res = setCellInSheetXml(masterXml, cellRef, incomingVal, null, true);
-      if (res.written) {
-        masterXml = res.xml;
+      const hasInlineValue = Boolean(parseInlineLabelValueCell(col.header)?.value);
+      if (hasInlineValue && (!prev || prev.value.trim() === "")) {
+        continue;
+      }
+
+      const isAllowed = isColumnAllowedForActivePacket(col);
+      step1MappedFieldKeys.add(effectiveKey);
+
+      const rawIncoming = isAllowed
+        ? resolveIncomingValueForHeader(col.header, effectiveKey, extractedValues)
+        : "";
+      const isCheckedByUser =
+        !selectedFieldKeys ||
+        selectedFieldKeys.has(effectiveKey) ||
+        (effectiveKey === "present_address" && selectedFieldKeys.has("present_address_1"));
+
+      // If user explicitly unchecked a NON-EMPTY field, keep existing cell untouched
+      if (isAllowed && !isCheckedByUser && rawIncoming !== "") {
+        continue;
+      }
+
+      const incomingVal = isAllowed && isCheckedByUser ? rawIncoming : "";
+      const slotToken = getFieldWriteSlotToken(col.header, effectiveKey);
+
+      if (incomingVal !== "") {
+        if (writtenFieldKeys.has(slotToken)) {
+          skippedCells.push({
+            sheetName: masterSheet.name,
+            cellRef,
+            layoutKind: "row-label-value-pair",
+            matchedLabel: col.header,
+            fieldKey: effectiveKey,
+            previousValue: prev?.value ?? "",
+            newValue: incomingVal,
+            matchConfidence: col.confidence || 90,
+            matchReason: `Vertical KV label "${col.header}"`,
+            skippedReason: "Duplicate field write prevented",
+          });
+          continue;
+        }
+      } else {
+        // Fix A: Clear old values on update (except preserved bank defaults when allowed & absent in PDF)
+        const preserveDefault =
+          (isAllowed && PRESERVE_WHEN_EMPTY_ON_UPDATE.has(effectiveKey)) ||
+          isBankConstantHeader(col.header);
+        if (preserveDefault || !prev || prev.value.trim() === "") {
+          continue;
+        }
+      }
+
+      if (incomingVal !== "") {
+        writtenFieldKeys.add(slotToken);
+        writtenFieldKeys.add(effectiveKey);
+      }
+
+      const parsedRef = parseCellRef(cellRef);
+      step1Writes.push({
+        cellRef,
+        col: parsedRef.col,
+        row: parsedRef.row,
+        value: incomingVal,
+        preferredStyle: null,
+      });
+      pendingStep1Audits.push({
+        sheetName: masterSheet.name,
+        cellRef,
+        layoutKind: "row-label-value-pair",
+        matchedLabel: col.header,
+        fieldKey: effectiveKey,
+        previousValue: prev?.value ?? "",
+        newValue: incomingVal,
+        matchConfidence: col.confidence || 90,
+        matchReason:
+          incomingVal === ""
+            ? `Cleared old value in "${col.header}" → ${cellRef}`
+            : `Vertical Data sheet "${col.header}" → ${cellRef}`,
+      });
+    }
+
+    onProgress?.({
+      percent: 45,
+      detail: `Writing ${step1Writes.length} vertical Data fields (${totalPairs} mapped)...`,
+      current: totalPairs,
+      total: totalPairs,
+    });
+
+    if (step1Writes.length > 0) {
+      const batchRes = applyBatchCellsToSheetXml(masterXml, step1Writes, true);
+      masterXml = batchRes.xml;
+      for (let idx = 0; idx < step1Writes.length; idx++) {
+        const w = step1Writes[idx];
+        if (!batchRes.writtenRefs.has(w.cellRef)) continue;
         updatedCells += 1;
         pairSlotsUpdated += 1;
-        writtenCellRefs.add(cellRef);
-        const parsedRef = parseCellRef(cellRef);
-        if (parsedRef.col > maxColWritten) maxColWritten = parsedRef.col;
-        if (parsedRef.row > maxRowWritten) maxRowWritten = parsedRef.row;
-        writtenChanges.push({
-          sheetName: masterSheet.name,
-          cellRef,
-          layoutKind: "row-label-value-pair",
-          matchedLabel: col.header,
-          fieldKey: col.mappedFieldKey,
-          previousValue: prev.value,
-          newValue: incomingVal,
-          matchConfidence: col.confidence || 90,
-          matchReason: `Vertical Data sheet "${col.header}" → ${cellRef}`,
-        });
+        writtenCellRefs.add(w.cellRef);
+        if (w.col > maxColWritten) maxColWritten = w.col;
+        if (w.row > maxRowWritten) maxRowWritten = w.row;
+        writtenChanges.push(pendingStep1Audits[idx]);
       }
     }
   } else {
@@ -762,63 +1151,165 @@ export async function fillWorkbookSurgically(
 
     const styleSourceRow = Math.max(profile.headerRow + 1, targetRow - 1);
     maxRowWritten = targetRow;
-    const totalCols = Math.max(1, mappedCols.length);
+    const colsForLoop =
+      resolvedMode === "update"
+        ? masterSheet.columns.filter((c) => !c.isFormulaColumn)
+        : mappedCols;
+    const totalCols = Math.max(1, colsForLoop.length);
 
-    for (let i = 0; i < mappedCols.length; i++) {
-      const col = mappedCols[i];
-      const incomingVal = resolveIncomingValueForHeader(
-        col.header,
-        col.mappedFieldKey,
-        extractedValues
-      );
-      onProgress?.({
-        percent: 25 + Math.round(((i + 1) / totalCols) * 30),
-        detail: `Writing "${col.header}" (${i + 1}/${totalCols})`,
-        current: i + 1,
-        total: totalCols,
-      });
-      if (incomingVal === "") continue;
+    const rowsToInspect = new Set<number>([targetRow]);
+    if (resolvedMode === "append") rowsToInspect.add(styleSourceRow);
+    const existingMap = inspectRowsInSheetXml(masterXml, rowsToInspect, sharedStrings);
 
+    const step1Writes: BatchCellWrite[] = [];
+    const pendingStep1Audits: CellWriteAudit[] = [];
+
+    for (let i = 0; i < colsForLoop.length; i++) {
+      const col = colsForLoop[i];
       const cellRef = `${col.letter}${targetRow}`;
-      const prev = readRowCellText(masterXml, cellRef, sharedStrings);
-      if (prev.isFormula) {
-        skippedCells.push({
-          sheetName: masterSheet.name,
-          cellRef,
-          layoutKind: "table-column",
-          matchedLabel: col.header,
-          fieldKey: col.mappedFieldKey,
-          previousValue: prev.value,
-          newValue: incomingVal,
-          matchConfidence: col.confidence || 100,
-          matchReason: "Column mapping",
-          skippedReason: "Protected formula cell",
-        });
+      const prev = existingMap.get(cellRef);
+      if (prev?.isFormula) {
+        if (col.mappedFieldKey) {
+          skippedCells.push({
+            sheetName: masterSheet.name,
+            cellRef,
+            layoutKind: "table-column",
+            matchedLabel: col.header,
+            fieldKey: col.mappedFieldKey,
+            previousValue: prev.value,
+            newValue: "",
+            matchConfidence: col.confidence || 100,
+            matchReason: "Column mapping",
+            skippedReason: "Protected formula cell",
+          });
+        }
         continue;
+      }
+
+      const effectiveKey = resolveEffectiveColumnKey(col);
+      if (!effectiveKey) {
+        if (
+          resolvedMode === "update" &&
+          prev &&
+          prev.value.trim() !== "" &&
+          !isBankConstantHeader(col.header)
+        ) {
+          step1Writes.push({
+            cellRef,
+            col: col.index,
+            row: targetRow,
+            value: "",
+            preferredStyle: null,
+          });
+          pendingStep1Audits.push({
+            sheetName: masterSheet.name,
+            cellRef,
+            layoutKind: "table-column",
+            matchedLabel: col.header,
+            fieldKey: "",
+            previousValue: prev.value,
+            newValue: "",
+            matchConfidence: 100,
+            matchReason: `Cleared stale column "${col.header}"`,
+          });
+        }
+        continue;
+      }
+
+      const isAllowed = isColumnAllowedForActivePacket(col);
+      step1MappedFieldKeys.add(effectiveKey);
+
+      const rawIncoming = isAllowed
+        ? resolveIncomingValueForHeader(col.header, effectiveKey, extractedValues)
+        : "";
+      const isCheckedByUser =
+        !selectedFieldKeys ||
+        selectedFieldKeys.has(effectiveKey) ||
+        (effectiveKey === "present_address" && selectedFieldKeys.has("present_address_1"));
+
+      if (isAllowed && !isCheckedByUser && rawIncoming !== "") {
+        continue;
+      }
+
+      const incomingVal = isAllowed && isCheckedByUser ? rawIncoming : "";
+      const slotToken = getFieldWriteSlotToken(col.header, effectiveKey);
+
+      if (incomingVal !== "") {
+        if (writtenFieldKeys.has(slotToken)) {
+          skippedCells.push({
+            sheetName: masterSheet.name,
+            cellRef,
+            layoutKind: "table-column",
+            matchedLabel: col.header,
+            fieldKey: effectiveKey,
+            previousValue: prev?.value ?? "",
+            newValue: incomingVal,
+            matchConfidence: col.confidence || 90,
+            matchReason: "Column mapping",
+            skippedReason: "Duplicate field write prevented",
+          });
+          continue;
+        }
+      } else {
+        if (resolvedMode !== "update") continue;
+        const preserveDefault =
+          (isAllowed && PRESERVE_WHEN_EMPTY_ON_UPDATE.has(effectiveKey)) ||
+          isBankConstantHeader(col.header);
+        if (preserveDefault || !prev || prev.value.trim() === "") {
+          continue;
+        }
+      }
+
+      if (incomingVal !== "") {
+        writtenFieldKeys.add(slotToken);
+        writtenFieldKeys.add(effectiveKey);
       }
 
       const inheritedStyle =
         resolvedMode === "append"
-          ? getStyleFromRow(masterXml, styleSourceRow, col.index)
+          ? existingMap.get(`${col.letter}${styleSourceRow}`)?.style ?? null
           : null;
 
-      const res = setCellInSheetXml(masterXml, cellRef, incomingVal, inheritedStyle, true);
-      if (res.written) {
-        masterXml = res.xml;
+      step1Writes.push({
+        cellRef,
+        col: col.index,
+        row: targetRow,
+        value: incomingVal,
+        preferredStyle: inheritedStyle,
+      });
+      pendingStep1Audits.push({
+        sheetName: masterSheet.name,
+        cellRef,
+        layoutKind: "table-column",
+        matchedLabel: col.header,
+        fieldKey: effectiveKey,
+        previousValue: prev?.value ?? "",
+        newValue: incomingVal,
+        matchConfidence: col.confidence || 90,
+        matchReason:
+          incomingVal === ""
+            ? `Cleared old value in column "${col.header}"`
+            : `Table column "${col.header}"`,
+      });
+    }
+
+    onProgress?.({
+      percent: 45,
+      detail: `Writing ${step1Writes.length} columns to row ${targetRow}...`,
+      current: totalCols,
+      total: totalCols,
+    });
+
+    if (step1Writes.length > 0) {
+      const batchRes = applyBatchCellsToSheetXml(masterXml, step1Writes, true);
+      masterXml = batchRes.xml;
+      for (let idx = 0; idx < step1Writes.length; idx++) {
+        const w = step1Writes[idx];
+        if (!batchRes.writtenRefs.has(w.cellRef)) continue;
         updatedCells += 1;
-        writtenCellRefs.add(cellRef);
-        writtenChanges.push({
-          sheetName: masterSheet.name,
-          cellRef,
-          layoutKind: "table-column",
-          matchedLabel: col.header,
-          fieldKey: col.mappedFieldKey,
-          previousValue: prev.value,
-          newValue: incomingVal,
-          matchConfidence: col.confidence || 90,
-          matchReason: `Table column "${col.header}"`,
-        });
-        if (col.index > maxColWritten) maxColWritten = col.index;
+        writtenCellRefs.add(w.cellRef);
+        writtenChanges.push(pendingStep1Audits[idx]);
+        if (w.col > maxColWritten) maxColWritten = w.col;
       }
     }
   }
@@ -836,10 +1327,16 @@ export async function fillWorkbookSurgically(
     }
     const rowCellsMap = new Map<number, ScannedCell[]>();
     let rm: RegExpExecArray | null;
+    const isHorizTable = !isVerticalKv && masterSheet.columns.length >= 3;
     while ((rm = rowRe.exec(masterXml)) !== null) {
       const rNum = parseInt(rm[1], 10);
-      if (rNum > 1000) continue; // Dynamic high bound for large Data sheets without choking on empty formatting rows
       const inner = rm[2];
+      // Fast-skip empty formatting-only rows without regex scanning cells
+      if (!inner.includes("<v") && !inner.includes("<t") && !inner.includes("<f")) continue;
+      // In multi-column horizontal tables, skip historical customer data rows unless they contain ":"/"=" inline/pair strips
+      if (isHorizTable && rNum > profile.headerRow && rNum !== targetRow) {
+        if (!inner.includes(":") && !inner.includes("：") && !inner.includes("=")) continue;
+      }
       const cells: ScannedCell[] = [];
       const cellScanRe = /<c\b[^>]*\br="([A-Z]+)(\d+)"[^>]*(?:\/>|>([\s\S]*?)<\/c>)/gi;
       let cm: RegExpExecArray | null;
@@ -862,7 +1359,7 @@ export async function fillWorkbookSurgically(
       audit: CellWriteAudit;
     }[] = [];
 
-    // 2a) Inline "Label: Value" cells anywhere in the Data sheet (including multiple per row!)
+    // 2a) Inline "Label: Value" cells anywhere in the Data sheet (only for fields not already mapped/written in Step 1!)
     for (const [rNum, cells] of rowCellsMap.entries()) {
       const byCol = new Map(cells.map((c) => [c.col, c]));
       for (const sc of cells) {
@@ -884,14 +1381,49 @@ export async function fillWorkbookSurgically(
 
         const hit = matchLabelToFieldSafe(inline.label, template, customSynonyms);
         if (!hit) continue;
-        if (packetType && packetType !== "remittance" && isRemittanceLabel(inline.label, hit.fieldKey)) continue;
-        if (selectedFieldKeys && !selectedFieldKeys.has(hit.fieldKey)) continue;
+        if (writtenFieldKeys.has(hit.fieldKey) || step1MappedFieldKeys.has(hit.fieldKey)) continue;
 
-        const incomingVal = (extractedValues[hit.fieldKey] ?? "").trim();
-        if (!incomingVal) continue;
+        const isRemit = Boolean(packetType && packetType !== "remittance" && isRemittanceLabel(inline.label, hit.fieldKey));
+        const rawIncoming = isRemit
+          ? ""
+          : resolveIncomingValueForHeader(inline.label, hit.fieldKey, extractedValues);
+        const isCheckedByUser = !selectedFieldKeys || selectedFieldKeys.has(hit.fieldKey);
+        if (!isRemit && !isCheckedByUser && rawIncoming !== "") continue;
+
+        const incomingVal = !isRemit && isCheckedByUser ? rawIncoming : "";
+        const sepTrimmed = inline.separator.trimEnd();
+
+        if (!incomingVal) {
+          // Clear stale inline value on update mode for target row / vertical sheet
+          const onTarget = resolvedMode === "update" && (isVerticalKv || rNum === targetRow);
+          if (!onTarget || !inline.value || PRESERVE_WHEN_EMPTY_ON_UPDATE.has(hit.fieldKey)) {
+            continue;
+          }
+          const clearedText = `${inline.label}${sepTrimmed}`;
+          if (clearedText === sc.text) continue;
+          pendingWrites.push({
+            cellRef: sc.ref,
+            col: sc.col,
+            row: rNum,
+            nextCellText: clearedText,
+            audit: {
+              sheetName: masterSheet.name,
+              cellRef: sc.ref,
+              layoutKind: "inline-label-value",
+              matchedLabel: inline.label,
+              fieldKey: hit.fieldKey,
+              previousValue: sc.text,
+              newValue: clearedText,
+              matchConfidence: hit.confidence,
+              matchReason: `Cleared inline Label:Value (${hit.reason})`,
+            },
+          });
+          continue;
+        }
+
+        writtenFieldKeys.add(hit.fieldKey);
 
         // Preserve exact label prefix + colon spacing from the user's cell
-        const sepTrimmed = inline.separator.trimEnd();
         const nextText = `${inline.label}${sepTrimmed} ${incomingVal}`;
         if (nextText === sc.text) continue;
 
@@ -918,10 +1450,9 @@ export async function fillWorkbookSurgically(
     // 2b) Multiple horizontal "Label | Value" pairs on the same row (e.g. A2=Name | B2=Val | C2=CNIC | D2=Val)
     // Skip entirely for Vertical KV sheets (all label/value addresses are already mapped cleanly in Step 1).
     if (!isVerticalKv) for (const [rNum, cells] of rowCellsMap.entries()) {
-      if (mappedCols.length >= 3 && rNum === profile.headerRow) continue;
-      // Avoid overwriting historical rows in a multi-row table unless explicitly targeted or row has <= 1 table hit
-      if (mappedCols.length >= 4 && rNum > profile.headerRow && rNum !== targetRow && resolvedMode === "append") {
-        // Still allow if the row clearly looks like a label-value form strip (at least 2 cells ending in ":")
+      if (masterSheet.columns.length >= 3 && rNum === profile.headerRow) continue;
+      // Avoid overwriting historical rows in a multi-row table unless explicitly targeted or row has >= 2 explicit ":" label strips
+      if (isHorizTable && rNum > profile.headerRow && rNum !== targetRow) {
         const colonCount = cells.filter((c) => /[:：]\s*$/.test(c.text.trim()) && !parseInlineLabelValueCell(c.text)?.value).length;
         if (colonCount < 2) continue;
       }
@@ -939,24 +1470,55 @@ export async function fillWorkbookSurgically(
         if (maybeInline && maybeInline.value !== "") continue;
 
         // Require either a trailing colon OR strong label match + non-header row context
-        // (allow row 1 on pure key-value sheets that have zero mapped table columns)
         if (!endsWithColon && !isVerticalKv && mappedCols.length > 0 && rNum === profile.headerRow) continue;
 
         const labelText = endsWithColon ? trimmed.replace(/[:：=]\s*$/, "").trim() : trimmed;
         const hit = matchLabelToFieldSafe(labelText, template, customSynonyms);
         if (!hit || hit.confidence < (endsWithColon ? 76 : 86)) continue;
-        if (selectedFieldKeys && !selectedFieldKeys.has(hit.fieldKey)) continue;
+        if (writtenFieldKeys.has(hit.fieldKey) || step1MappedFieldKeys.has(hit.fieldKey)) continue;
+        if (packetType && packetType !== "remittance" && isRemittanceLabel(labelText, hit.fieldKey)) continue;
 
-        const incomingVal = resolveIncomingValueForHeader(labelText, hit.fieldKey, extractedValues);
-        if (!incomingVal) continue;
+        const rawIncoming = resolveIncomingValueForHeader(labelText, hit.fieldKey, extractedValues);
+        const isCheckedByUser = !selectedFieldKeys || selectedFieldKeys.has(hit.fieldKey);
+        if (!isCheckedByUser && rawIncoming !== "") continue;
 
+        const incomingVal = isCheckedByUser ? rawIncoming : "";
         const targetCol = sc.col + 1;
         const targetRef = `${columnIndexToLetter(targetCol)}${rNum}`;
         if (writtenCellRefs.has(targetRef) || verticalProtectedRefs.has(targetRef)) continue;
-        // Reserve targetCol on this row so the value cell right next to this label is NEVER re-scanned as a label!
         reserveValueCell(rNum, targetCol);
 
         const adj = byCol.get(targetCol);
+        if (!incomingVal) {
+          if (
+            resolvedMode === "update" &&
+            rNum === targetRow &&
+            adj &&
+            !adj.isFormula &&
+            adj.text.trim() !== "" &&
+            !PRESERVE_WHEN_EMPTY_ON_UPDATE.has(hit.fieldKey)
+          ) {
+            pendingWrites.push({
+              cellRef: targetRef,
+              col: targetCol,
+              row: rNum,
+              nextCellText: "",
+              audit: {
+                sheetName: masterSheet.name,
+                cellRef: targetRef,
+                layoutKind: "row-label-value-pair",
+                matchedLabel: labelText,
+                fieldKey: hit.fieldKey,
+                previousValue: adj.text,
+                newValue: "",
+                matchConfidence: hit.confidence,
+                matchReason: `Cleared row pair "${labelText}" → ${targetRef}`,
+              },
+            });
+          }
+          continue;
+        }
+
         if (adj?.isFormula) {
           skippedCells.push({
             sheetName: masterSheet.name,
@@ -979,10 +1541,10 @@ export async function fillWorkbookSurgically(
           if (adjHit && adjHit.confidence >= 88 && adjHit.fieldKey !== hit.fieldKey) {
             continue;
           }
-          // Skip if it's already an inline "Label: Value" cell of its own
           if (parseInlineLabelValueCell(adj.text)) continue;
         }
 
+        writtenFieldKeys.add(hit.fieldKey);
         pendingWrites.push({
           cellRef: targetRef,
           col: targetCol,
@@ -1003,11 +1565,29 @@ export async function fillWorkbookSurgically(
       }
     }
 
+    const dedupedStep2: typeof pendingWrites = [];
+    const step2Seen = new Set<string>();
     for (const pw of pendingWrites) {
-      if (writtenCellRefs.has(pw.cellRef)) continue;
-      const res = setCellInSheetXml(masterXml, pw.cellRef, pw.nextCellText, null, true);
-      if (res.written) {
-        masterXml = res.xml;
+      if (writtenCellRefs.has(pw.cellRef) || step2Seen.has(pw.cellRef)) continue;
+      step2Seen.add(pw.cellRef);
+      dedupedStep2.push(pw);
+    }
+
+    if (dedupedStep2.length > 0) {
+      const batchRes = applyBatchCellsToSheetXml(
+        masterXml,
+        dedupedStep2.map((pw) => ({
+          cellRef: pw.cellRef,
+          col: pw.col,
+          row: pw.row,
+          value: pw.nextCellText,
+          preferredStyle: null,
+        })),
+        true
+      );
+      masterXml = batchRes.xml;
+      for (const pw of dedupedStep2) {
+        if (!batchRes.writtenRefs.has(pw.cellRef)) continue;
         writtenCellRefs.add(pw.cellRef);
         updatedCells += 1;
         if (pw.audit.layoutKind === "inline-label-value") inlineLabelCellsUpdated += 1;
@@ -1039,17 +1619,30 @@ export async function fillWorkbookSurgically(
       });
       if (enabledSlots.length === 0) continue;
 
-      let formXml = await zip.file(sheet.xmlPath)?.async("string");
+      const formXml = await zip.file(sheet.xmlPath)?.async("string");
       if (!formXml) continue;
 
-      let sheetChanged = false;
-      for (const slot of enabledSlots) {
-        const val = (extractedValues[slot.suggestedFieldKey] ?? "").trim();
-        const res = setCellInSheetXml(formXml, slot.cellAddress, val, null, true);
-        if (res.written) {
-          formXml = res.xml;
+      const slotWrites: BatchCellWrite[] = enabledSlots.map((slot) => {
+        const refUpper = slot.cellAddress.toUpperCase();
+        const parsed = parseCellRef(refUpper);
+        return {
+          cellRef: refUpper,
+          col: parsed.col,
+          row: parsed.row,
+          value: (extractedValues[slot.suggestedFieldKey] ?? "").trim(),
+          preferredStyle: null,
+        };
+      });
+
+      const batchFormRes = applyBatchCellsToSheetXml(formXml, slotWrites, true);
+      if (batchFormRes.writtenRefs.size > 0) {
+        zip.file(sheet.xmlPath, batchFormRes.xml);
+        touchedPaths.add(sheet.xmlPath);
+        for (let idx = 0; idx < enabledSlots.length; idx++) {
+          const slot = enabledSlots[idx];
+          const w = slotWrites[idx];
+          if (!batchFormRes.writtenRefs.has(w.cellRef)) continue;
           formCellsUpdated += 1;
-          sheetChanged = true;
           writtenChanges.push({
             sheetName: sheet.name,
             cellRef: slot.cellAddress,
@@ -1057,16 +1650,11 @@ export async function fillWorkbookSurgically(
             matchedLabel: slot.labelText,
             fieldKey: slot.suggestedFieldKey,
             previousValue: slot.currentValue,
-            newValue: val,
+            newValue: w.value,
             matchConfidence: slot.confidence,
             matchReason: `Direct form slot "${slot.labelText}"`,
           });
         }
-      }
-
-      if (sheetChanged) {
-        zip.file(sheet.xmlPath, formXml);
-        touchedPaths.add(sheet.xmlPath);
       }
     }
   }

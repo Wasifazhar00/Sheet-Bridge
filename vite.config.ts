@@ -187,6 +187,7 @@ export default defineConfig(() => {
           manualChunks(id: string) {
             if (!id.includes('node_modules')) return undefined;
             if (id.includes('pdfjs-dist')) return 'vendor-pdfjs';
+            if (id.includes('tesseract.js')) return 'vendor-ocr';
             if (id.includes('xlsx')) return 'vendor-xlsx';
             if (id.includes('jszip')) return 'vendor-jszip';
             if (id.includes('lucide-react')) return 'vendor-icons';

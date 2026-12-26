@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FileSpreadsheet,
   FileText,
@@ -83,6 +83,7 @@ import {
 import { computeAverageConfidence, normalizeBankingFieldValue, validateExtractedFields } from "./utils/validation";
 import { exportMasterWorkbook, importExistingMasterSheet } from "./utils/excelEngine";
 import { detectBestTemplate, extractFieldsFromDocument } from "./utils/extractor";
+import { getSuggestedPdfFilename } from "./utils/formPdfRenderer";
 import { extractAllApplicantsFromDocument } from "./utils/jointExtractor";
 import {
   discoverSynonymFromPdfValue,
@@ -124,17 +125,31 @@ import {
   saveRows,
   saveTemplates,
 } from "./utils/storage";
-import { BatchHistoryView } from "./components/BatchHistoryView";
 import { ExtractView } from "./components/ExtractView";
-import { FieldRulesView } from "./components/FieldRulesView";
-import { FormsPdfView } from "./components/FormsPdfView";
-import { MasterSheetView } from "./components/MasterSheetView";
-import { OnlineLookupView } from "./components/OnlineLookupView";
-import { PortableWindowsView } from "./components/PortableWindowsView";
 import { PWAInstallButton } from "./components/PWAInstallButton";
-import { StartupSplash } from "./components/StartupSplash";
 import { TaskProgressOverlay } from "./components/TaskProgressOverlay";
-import { WorkbookView } from "./components/WorkbookView";
+
+const BatchHistoryView = lazy(() =>
+  import("./components/BatchHistoryView").then((m) => ({ default: m.BatchHistoryView }))
+);
+const WorkbookView = lazy(() =>
+  import("./components/WorkbookView").then((m) => ({ default: m.WorkbookView }))
+);
+const FormsPdfView = lazy(() =>
+  import("./components/FormsPdfView").then((m) => ({ default: m.FormsPdfView }))
+);
+const MasterSheetView = lazy(() =>
+  import("./components/MasterSheetView").then((m) => ({ default: m.MasterSheetView }))
+);
+const FieldRulesView = lazy(() =>
+  import("./components/FieldRulesView").then((m) => ({ default: m.FieldRulesView }))
+);
+const OnlineLookupView = lazy(() =>
+  import("./components/OnlineLookupView").then((m) => ({ default: m.OnlineLookupView }))
+);
+const PortableWindowsView = lazy(() =>
+  import("./components/PortableWindowsView").then((m) => ({ default: m.PortableWindowsView }))
+);
 
 const NAV_ITEMS: { id: AppView; label: string; icon: typeof FileText }[] = [
   { id: "extract", label: "Extract PDF", icon: FileText },
@@ -260,8 +275,7 @@ export default function App() {
   const [isAiMapping, setIsAiMapping] = useState(false);
   const [aiAuditResult, setAiAuditResult] = useState<AiAuditResult | null>(null);
 
-  // Real startup hydration splash & active task progress bar state
-  const [bootState, setBootState] = useState({ visible: true, percent: 25, stage: "Loading local templates & rules..." });
+  // Active task progress bar state
   const [taskProgress, setTaskProgress] = useState<ProgressState | null>(null);
 
   const [lookupSeed, setLookupSeed] = useState<{ query: string; context: string }>({
@@ -270,31 +284,68 @@ export default function App() {
   });
 
   useEffect(() => {
-    let alive = true;
     initSemanticBrain().catch(() => {});
-    const t1 = window.setTimeout(() => {
-      if (alive) setBootState({ visible: true, percent: 65, stage: "Preparing offline Excel workbook index..." });
-    }, 60);
-    const t2 = window.setTimeout(() => {
-      if (alive) setBootState({ visible: true, percent: 94, stage: "Initializing offline Semantic AI pack..." });
-    }, 130);
-    const t3 = window.setTimeout(() => {
-      if (alive) setBootState({ visible: false, percent: 100, stage: "Ready" });
-    }, 220);
+  }, []);
+
+  // Debounce heavy localStorage JSON writes so typing/editing stays instantaneous, flushing on unload/hide
+  const pendingSavesRef = useRef<Map<string, () => void>>(new Map());
+  const saveTimersRef = useRef<Map<string, number>>(new Map());
+  const mountedSavesRef = useRef<Set<string>>(new Set());
+
+  const scheduleLocalSave = useCallback((key: string, fn: () => void, delayMs = 300) => {
+    if (!mountedSavesRef.current.has(key)) {
+      mountedSavesRef.current.add(key);
+      return;
+    }
+    pendingSavesRef.current.set(key, fn);
+    const existingTimer = saveTimersRef.current.get(key);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+    const timer = window.setTimeout(() => {
+      saveTimersRef.current.delete(key);
+      const task = pendingSavesRef.current.get(key);
+      if (task) {
+        pendingSavesRef.current.delete(key);
+        task();
+      }
+    }, delayMs);
+    saveTimersRef.current.set(key, timer);
+  }, []);
+
+  useEffect(() => {
+    const flushAllPendingSaves = () => {
+      saveTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+      saveTimersRef.current.clear();
+      if (pendingSavesRef.current.size === 0) return;
+      const tasks = Array.from(pendingSavesRef.current.values());
+      pendingSavesRef.current.clear();
+      for (const task of tasks) {
+        try {
+          task();
+        } catch {
+          // Ignore storage quota / flush errors
+        }
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") flushAllPendingSaves();
+    };
+    window.addEventListener("beforeunload", flushAllPendingSaves);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      alive = false;
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      window.clearTimeout(t3);
+      flushAllPendingSaves();
+      window.removeEventListener("beforeunload", flushAllPendingSaves);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, []);
 
-  useEffect(() => saveTemplates(templates), [templates]);
-  useEffect(() => saveRows(rows), [rows]);
-  useEffect(() => saveRawLogs(rawLogs), [rawLogs]);
-  useEffect(() => saveLearnedRules(learnedRules), [learnedRules]);
-  useEffect(() => saveAutoLearnCandidates(autoLearnCandidates), [autoLearnCandidates]);
-  useEffect(() => saveCustomSynonyms(customSynonyms), [customSynonyms]);
+  useEffect(() => scheduleLocalSave("templates", () => saveTemplates(templates)), [templates, scheduleLocalSave]);
+  useEffect(() => scheduleLocalSave("rows", () => saveRows(rows)), [rows, scheduleLocalSave]);
+  useEffect(() => scheduleLocalSave("rawLogs", () => saveRawLogs(rawLogs)), [rawLogs, scheduleLocalSave]);
+  useEffect(() => scheduleLocalSave("learnedRules", () => saveLearnedRules(learnedRules)), [learnedRules, scheduleLocalSave]);
+  useEffect(() => scheduleLocalSave("autoLearnCandidates", () => saveAutoLearnCandidates(autoLearnCandidates)), [autoLearnCandidates, scheduleLocalSave]);
+  useEffect(() => scheduleLocalSave("customSynonyms", () => saveCustomSynonyms(customSynonyms)), [customSynonyms, scheduleLocalSave]);
   useEffect(() => saveAiMiniToolsConfig(aiConfig), [aiConfig]);
   useEffect(() => saveActiveTemplateId(activeTemplateId), [activeTemplateId]);
   useEffect(() => saveAutoAppend(autoAppendRows), [autoAppendRows]);
@@ -305,12 +356,12 @@ export default function App() {
       // Ignore storage error
     }
   }, [autoSelectExcelOnly]);
-  useEffect(() => saveBoxLayoutProfiles(boxLayoutProfiles), [boxLayoutProfiles]);
-  useEffect(() => savePacketOverrides(packetOverrides), [packetOverrides]);
-  useEffect(() => saveWorkbookProfiles(workbookProfiles), [workbookProfiles]);
+  useEffect(() => scheduleLocalSave("boxLayoutProfiles", () => saveBoxLayoutProfiles(boxLayoutProfiles)), [boxLayoutProfiles, scheduleLocalSave]);
+  useEffect(() => scheduleLocalSave("packetOverrides", () => savePacketOverrides(packetOverrides)), [packetOverrides, scheduleLocalSave]);
+  useEffect(() => scheduleLocalSave("workbookProfiles", () => saveWorkbookProfiles(workbookProfiles)), [workbookProfiles, scheduleLocalSave]);
   useEffect(() => saveActiveWorkbookId(activeWorkbookId), [activeWorkbookId]);
-  useEffect(() => saveBatchItems(batchItems), [batchItems]);
-  useEffect(() => saveActivityLog(activityLog), [activityLog]);
+  useEffect(() => scheduleLocalSave("batchItems", () => saveBatchItems(batchItems)), [batchItems, scheduleLocalSave]);
+  useEffect(() => scheduleLocalSave("activityLog", () => saveActivityLog(activityLog)), [activityLog, scheduleLocalSave]);
 
   // Portable .exe folder hydration & auto-sync (keeps learning rules, templates, master profiles, and rows next to .exe)
   const portableHydratedRef = useRef(false);
@@ -1575,9 +1626,29 @@ export default function App() {
     }
   };
 
+  const [hasNativeExcel, setHasNativeExcel] = useState(false);
+
+  useEffect(() => {
+    const api =
+      typeof window !== "undefined"
+        ? (window as unknown as {
+            sheetBridgeDesktop?: {
+              isElectron?: boolean;
+              checkExcelAvailable?: () => Promise<{ available?: boolean }>;
+            };
+          }).sheetBridgeDesktop
+        : undefined;
+    if (!api?.isElectron || typeof api.checkExcelAvailable !== "function") return;
+    api
+      .checkExcelAvailable()
+      .then((res) => setHasNativeExcel(Boolean(res?.available)))
+      .catch(() => setHasNativeExcel(false));
+  }, []);
+
   const handleFillWorkbook = async (opts: {
     mode: "auto" | "append";
     keepUpdatingWorkbook: boolean;
+    autoExportExcelPdf?: boolean;
   }) => {
     if (!effectiveWorkbook || !currentExtraction) return;
     setIsFillingWorkbook(true);
@@ -1648,7 +1719,62 @@ export default function App() {
       const outFileName = getOutputWorkbookFileName(effectiveWorkbook.fileName);
       await downloadExcelBuffer(res.buffer, outFileName);
 
-      const summary = `${res.mode === "update" ? "Updated" : "Added"} row ${res.rowNumber} in "${res.sheetName}" (${res.updatedCells} cells) → saved copy "${outFileName}". ${res.untouchedSheets.length} form/other ${res.untouchedSheets.length === 1 ? "sheet" : "sheets"} kept read-only.`;
+      let summary = `${res.mode === "update" ? "Updated" : "Added"} row ${res.rowNumber} in "${res.sheetName}" (${res.updatedCells} cells) → saved copy "${outFileName}". ${res.untouchedSheets.length} form/other ${res.untouchedSheets.length === 1 ? "sheet" : "sheets"} kept read-only.`;
+
+      const desktopApi =
+        typeof window !== "undefined"
+          ? (window as unknown as {
+              sheetBridgeDesktop?: {
+                isElectron?: boolean;
+                exportPdfNativeExcel?: (payload: {
+                  data: Uint8Array;
+                  fileName: string;
+                  sheetNames: string[];
+                  autoSaveInExportsDir?: boolean;
+                }) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
+              };
+            }).sheetBridgeDesktop
+          : undefined;
+
+      if (
+        opts.autoExportExcelPdf &&
+        desktopApi?.isElectron &&
+        typeof desktopApi.exportPdfNativeExcel === "function"
+      ) {
+        setTaskProgress({
+          active: true,
+          label: "Exporting native Excel PDF",
+          detail: "Running Microsoft Excel in background...",
+          percent: 96,
+        });
+        const formSheets =
+          activePacketFormSheetNames && activePacketFormSheetNames.size > 0
+            ? Array.from(activePacketFormSheetNames)
+            : effectiveWorkbook.sheets
+                .filter((s) => s.name !== effectiveWorkbook.masterSheetName)
+                .map((s) => s.name);
+        const suggestedPdf = getSuggestedPdfFilename(
+          effectiveWorkbook.fileName,
+          currentExtraction.rowValues.name_as_per_cnic ||
+            currentExtraction.rowValues.title_of_account ||
+            currentExtraction.fileName
+        );
+        const pdfRes = await desktopApi.exportPdfNativeExcel({
+          data: new Uint8Array(res.buffer),
+          fileName: suggestedPdf,
+          sheetNames: formSheets,
+          autoSaveInExportsDir: true,
+        });
+        if (pdfRes.saved) {
+          summary += ` Auto-exported native Excel PDF: ${pdfRes.filePath || suggestedPdf}.`;
+          setActivityLog((prev) =>
+            appendActivity(prev, "forms-pdf-exported", `Auto-exported native Excel PDF (${formSheets.length} sheets)`, suggestedPdf)
+          );
+        } else if (pdfRes.error) {
+          setWorkbookError(`Workbook saved, but native Excel PDF auto-export failed: ${pdfRes.error}`);
+        }
+      }
+
       setWorkbookNotice(summary);
       setBatchNotice(summary);
     } catch (err) {
@@ -2330,7 +2456,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex bg-[#F6F7F9] text-[#0F172A]">
-      <StartupSplash visible={bootState.visible} percent={bootState.percent} stage={bootState.stage} />
       <TaskProgressOverlay progress={taskProgress} />
 
       {sidebarOpen && (
@@ -2508,6 +2633,13 @@ export default function App() {
 
         <main className="flex-1 lg:overflow-y-auto p-4 lg:p-6">
           <div key={view} className="max-w-[1440px] w-full mx-auto animate-view-in">
+          <Suspense
+            fallback={
+              <div className="bg-white border border-[#E2E6EC] rounded-lg px-6 py-12 text-center text-xs text-[#64748B]">
+                Loading {VIEW_TITLES[view]}...
+              </div>
+            }
+          >
           {view === "extract" && (
             <ExtractView
               templates={templates}
@@ -2637,6 +2769,7 @@ export default function App() {
               onGoToForms={() => setView("forms")}
               isAiMapping={isAiMapping}
               onAiMapColumns={handleAiMapColumns}
+              canNativeExcelExport={hasNativeExcel}
             />
           )}
 
@@ -2733,6 +2866,7 @@ export default function App() {
               onImportBackup={handleImportBackup}
             />
           )}
+          </Suspense>
           </div>
         </main>
       </div>

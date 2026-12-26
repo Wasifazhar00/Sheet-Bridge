@@ -36,11 +36,16 @@ interface WorkbookViewProps {
   onUpdateProfile: (next: WorkbookProfile) => void;
   onChangeMasterSheet: (sheetName: string) => void;
   onRestudyWorkbook: () => void;
-  onFillAndDownload: (opts: { mode: "auto" | "append"; keepUpdatingWorkbook: boolean }) => void;
+  onFillAndDownload: (opts: {
+    mode: "auto" | "append";
+    keepUpdatingWorkbook: boolean;
+    autoExportExcelPdf?: boolean;
+  }) => void;
   onGoToExtract: () => void;
   onGoToForms?: () => void;
   isAiMapping: boolean;
   onAiMapColumns: () => void;
+  canNativeExcelExport?: boolean;
 }
 
 export const WorkbookView: React.FC<WorkbookViewProps> = ({
@@ -64,11 +69,13 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
   onGoToForms,
   isAiMapping,
   onAiMapColumns,
+  canNativeExcelExport = false,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [fillMode, setFillMode] = useState<"auto" | "append">("auto");
   const [keepUpdatingWorkbook, setKeepUpdatingWorkbook] = useState(true);
+  const [autoExportExcelPdf, setAutoExportExcelPdf] = useState(false);
   const [expandedFormSheet, setExpandedFormSheet] = useState<string | null>(null);
 
   const masterSheet = useMemo(
@@ -302,6 +309,21 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                 <span>Keep for next PDF</span>
               </label>
 
+              {canNativeExcelExport && (
+                <label
+                  className="inline-flex items-center gap-1.5 text-xs text-[#475569] cursor-pointer px-2 select-none"
+                  title="After filling Master Data, silently run Microsoft Excel to export form sheets as PDF"
+                >
+                  <input
+                    type="checkbox"
+                    checked={autoExportExcelPdf}
+                    onChange={(e) => setAutoExportExcelPdf(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#106C43]"
+                  />
+                  <span>Auto-export PDF via Excel</span>
+                </label>
+              )}
+
               {!currentExtraction ? (
                 <button
                   type="button"
@@ -313,7 +335,13 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
               ) : (
                 <button
                   type="button"
-                  onClick={() => onFillAndDownload({ mode: fillMode, keepUpdatingWorkbook })}
+                  onClick={() =>
+                    onFillAndDownload({
+                      mode: fillMode,
+                      keepUpdatingWorkbook,
+                      autoExportExcelPdf,
+                    })
+                  }
                   disabled={isFilling || readyToFillCount === 0}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap disabled:opacity-50"
                 >

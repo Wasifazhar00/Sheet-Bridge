@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -14,6 +14,76 @@ import {
 import type { MasterRow, RawTextLogEntry, SheetTemplate } from "../types";
 import { columnIndexToLetter, exportMasterCsv } from "../utils/excelEngine";
 import { getDuplicateSignatures } from "../utils/validation";
+
+interface MasterSheetRowItemProps {
+  row: MasterRow;
+  rowNum: number;
+  isDup: boolean;
+  fields: SheetTemplate["fields"];
+  onCellChange: (rowId: string, fieldKey: string, value: string) => void;
+  onDuplicate: (rowId: string) => void;
+  onDelete: (rowId: string) => void;
+}
+
+const MasterSheetRowItem: React.FC<MasterSheetRowItemProps> = React.memo(
+  ({ row, rowNum, isDup, fields, onCellChange, onDuplicate, onDelete }) => (
+    <tr
+      className={`transition-colors h-[38px] ${
+        isDup ? "bg-[#FFFBEB]/60 hover:bg-[#FEF3C7]/40" : "hover:bg-[#F8FAFC]"
+      }`}
+    >
+      <td
+        title={isDup ? "Possible duplicate Account #, IBAN, or CNIC" : undefined}
+        className={`px-2 text-center font-mono border-r border-[#E2E6EC] tabular-nums ${
+          isDup ? "text-[#B45309] font-semibold bg-[#FEF3C7]/60" : "text-[#64748B] bg-[#FAFBFD]"
+        }`}
+      >
+        {rowNum}
+      </td>
+      {fields.map((field) => {
+        const isNum = field.type === "currency" || field.type === "number";
+        return (
+          <td key={`${row.id}-${field.key}`} className="p-0 border-r border-[#ECEFF4]">
+            <input
+              type="text"
+              dir="auto"
+              value={row.values[field.key] ?? ""}
+              onChange={(e) => onCellChange(row.id, field.key, e.target.value)}
+              className={`w-full h-[38px] px-3 bg-transparent text-xs text-[#0F172A] focus:bg-[#ECFDF3]/50 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#106C43] ${
+                isNum ? "text-right font-mono tabular-nums" : "text-start"
+              }`}
+            />
+          </td>
+        );
+      })}
+      <td className="px-3 text-[#475569] border-r border-[#ECEFF4] max-w-[200px] truncate">
+        {row.sourceFile}
+      </td>
+      <td className="px-2 text-center whitespace-nowrap">
+        <div className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onDuplicate(row.id)}
+            title="Duplicate row"
+            aria-label={`Duplicate row ${rowNum}`}
+            className="p-1 text-[#94A3B8] hover:text-[#106C43] transition-colors"
+          >
+            <Copy className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(row.id)}
+            title="Delete row"
+            aria-label={`Delete row ${rowNum}`}
+            className="p-1 text-[#94A3B8] hover:text-[#DC2626] transition-colors"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </td>
+    </tr>
+  )
+);
 
 interface MasterSheetViewProps {
   templates: SheetTemplate[];
@@ -54,6 +124,18 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [copiedTsv, setCopiedTsv] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+
+  const rowCallbacksRef = useRef({ onUpdateCell, onDuplicateRow, onDeleteRow });
+  rowCallbacksRef.current = { onUpdateCell, onDuplicateRow, onDeleteRow };
+  const handleRowCellChange = useCallback((rowId: string, fieldKey: string, value: string) => {
+    rowCallbacksRef.current.onUpdateCell(rowId, fieldKey, value);
+  }, []);
+  const handleRowDuplicate = useCallback((rowId: string) => {
+    rowCallbacksRef.current.onDuplicateRow(rowId);
+  }, []);
+  const handleRowDelete = useCallback((rowId: string) => {
+    rowCallbacksRef.current.onDeleteRow(rowId);
+  }, []);
 
   const templateRows = useMemo(
     () => rows.filter((r) => r.templateId === activeTemplate.id),
@@ -413,73 +495,18 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ECEFF4]">
-                  {filteredRows.map((row, rIdx) => {
-                    const isDup = duplicateRowIds.has(row.id);
-                    return (
-                      <tr
-                        key={row.id}
-                        className={`transition-colors h-[38px] ${
-                          isDup ? "bg-[#FFFBEB]/60 hover:bg-[#FEF3C7]/40" : "hover:bg-[#F8FAFC]"
-                        }`}
-                      >
-                        <td
-                          title={isDup ? "Possible duplicate Account #, IBAN, or CNIC" : undefined}
-                          className={`px-2 text-center font-mono border-r border-[#E2E6EC] tabular-nums ${
-                            isDup ? "text-[#B45309] font-semibold bg-[#FEF3C7]/60" : "text-[#64748B] bg-[#FAFBFD]"
-                          }`}
-                        >
-                          {rIdx + 2}
-                        </td>
-                        {activeTemplate.fields.map((field) => {
-                          const isNum =
-                            field.type === "currency" || field.type === "number";
-                          return (
-                            <td
-                              key={`${row.id}-${field.key}`}
-                              className="p-0 border-r border-[#ECEFF4]"
-                            >
-                              <input
-                                type="text"
-                                dir="auto"
-                                value={row.values[field.key] ?? ""}
-                                onChange={(e) =>
-                                  onUpdateCell(row.id, field.key, e.target.value)
-                                }
-                                className={`w-full h-[38px] px-3 bg-transparent text-xs text-[#0F172A] focus:bg-[#ECFDF3]/50 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#106C43] ${
-                                  isNum ? "text-right font-mono tabular-nums" : "text-start"
-                                }`}
-                              />
-                            </td>
-                          );
-                        })}
-                        <td className="px-3 text-[#475569] border-r border-[#ECEFF4] max-w-[200px] truncate">
-                          {row.sourceFile}
-                        </td>
-                        <td className="px-2 text-center whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => onDuplicateRow(row.id)}
-                              title="Duplicate row"
-                              aria-label={`Duplicate row ${rIdx + 2}`}
-                              className="p-1 text-[#94A3B8] hover:text-[#106C43] transition-colors"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteRow(row.id)}
-                              title="Delete row"
-                              aria-label={`Delete row ${rIdx + 2}`}
-                              className="p-1 text-[#94A3B8] hover:text-[#DC2626] transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {filteredRows.map((row, rIdx) => (
+                    <MasterSheetRowItem
+                      key={row.id}
+                      row={row}
+                      rowNum={rIdx + 2}
+                      isDup={duplicateRowIds.has(row.id)}
+                      fields={activeTemplate.fields}
+                      onCellChange={handleRowCellChange}
+                      onDuplicate={handleRowDuplicate}
+                      onDelete={handleRowDelete}
+                    />
+                  ))}
                 </tbody>
                 {/* Live summary row matching Excel formula export */}
                 <tfoot>

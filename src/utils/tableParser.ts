@@ -64,7 +64,11 @@ function groupTokensIntoRows(tokens: PdfTextToken[]): RawRow[] {
       rows.push({ y: t.y, tokens: [t] });
     } else {
       last.tokens.push(t);
-      last.tokens.sort((a, b) => a.x - b.x);
+    }
+  }
+  for (const r of rows) {
+    if (r.tokens.length > 1) {
+      r.tokens.sort((a, b) => a.x - b.x);
     }
   }
   return rows;

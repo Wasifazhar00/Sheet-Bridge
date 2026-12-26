@@ -110,9 +110,12 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
     "nadra id", "citizen id", "shanakhti card", "shanakhti number", "شناختی کارڈ", "شناختی نمبر",
   ],
   title_of_account: [
-    "title of account", "account title", "account name", "holder name", "applicant name",
-    "customer name", "client name", "full name", "name as per cnic", "name of applicant",
-    "name of customer", "account holder", "signatory name", "نام", "اکاؤنٹ ٹائٹل",
+    "title of account", "account title", "a/c title", "act title", "اکاؤنٹ ٹائٹل",
+  ],
+  name_as_per_cnic: [
+    "name as per cnic", "customer name", "applicant name", "holder name", "account holder name",
+    "full name", "client name", "name of applicant", "name of customer", "account holder",
+    "signatory name", "name", "نام",
   ],
   father_husband_name: [
     "father husband name", "father name", "fathers name", "husband name", "guardian name",
@@ -243,9 +246,135 @@ let honorificSet = new Set<string>([
   "mr", "mrs", "ms", "miss", "mst", "dr", "engr", "prof", "syed", "haji", "hafiz",
 ]);
 
+interface ConflictMasks {
+  onlyALo: number;
+  onlyBLo: number;
+  onlyAHi: number;
+  onlyBHi: number;
+}
+
+const CONFLICT_TOKEN_MAP = new Map<string, { aLo: number; bLo: number; aHi: number; bHi: number }>();
+for (let idx = 0; idx < CONFLICTING_TOKEN_PAIRS.length; idx++) {
+  const [groupA, groupB] = CONFLICTING_TOKEN_PAIRS[idx];
+  const isHi = idx >= 30;
+  const bit = 1 << (isHi ? idx - 30 : idx);
+  for (const tok of groupA) {
+    let entry = CONFLICT_TOKEN_MAP.get(tok);
+    if (!entry) {
+      entry = { aLo: 0, bLo: 0, aHi: 0, bHi: 0 };
+      CONFLICT_TOKEN_MAP.set(tok, entry);
+    }
+    if (isHi) entry.aHi |= bit;
+    else entry.aLo |= bit;
+  }
+  for (const tok of groupB) {
+    let entry = CONFLICT_TOKEN_MAP.get(tok);
+    if (!entry) {
+      entry = { aLo: 0, bLo: 0, aHi: 0, bHi: 0 };
+      CONFLICT_TOKEN_MAP.set(tok, entry);
+    }
+    if (isHi) entry.bHi |= bit;
+    else entry.bLo |= bit;
+  }
+}
+
+function computeConflictMasks(words: string[]): ConflictMasks {
+  let inALo = 0;
+  let inBLo = 0;
+  let inAHi = 0;
+  let inBHi = 0;
+  for (let i = 0; i < words.length; i++) {
+    const m = CONFLICT_TOKEN_MAP.get(words[i]);
+    if (m) {
+      inALo |= m.aLo;
+      inBLo |= m.bLo;
+      inAHi |= m.aHi;
+      inBHi |= m.bHi;
+    }
+  }
+  return {
+    onlyALo: inALo & ~inBLo,
+    onlyBLo: inBLo & ~inALo,
+    onlyAHi: inAHi & ~inBHi,
+    onlyBHi: inBHi & ~inAHi,
+  };
+}
+
+function hasConflictMaskOverlap(a: ConflictMasks, b: ConflictMasks): boolean {
+  return (
+    ((a.onlyALo & b.onlyBLo) |
+      (a.onlyBLo & b.onlyALo) |
+      (a.onlyAHi & b.onlyBHi) |
+      (a.onlyBHi & b.onlyAHi)) !== 0
+  );
+}
+
+function computeAsciiCharMask(s: string): number {
+  let mask = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code >= 97 && code <= 122) mask |= 1 << ((code - 97) & 30);
+    else if (code >= 48 && code <= 57) mask |= 1 << 26;
+    else if (code > 127) return -1; // Non-ASCII (e.g. Urdu): skip bitmask shortcut
+  }
+  return mask;
+}
+
+interface CanonicalPhraseResult {
+  normalized: string;
+  expanded: string;
+  tokens: string[];
+  meaningfulTokens: string[];
+  meaningfulCharMasks: number[];
+  initialism: string;
+  rawWords: string[];
+  tokenConflicts: ConflictMasks;
+  rawConflicts: ConflictMasks;
+  isIbanLike: boolean;
+  wholeCharMask: number;
+}
+
+interface FieldEvalPlan {
+  canFieldId: CanonicalPhraseResult;
+  candidates: { raw: string; can: CanonicalPhraseResult }[];
+}
+
+const MAX_SEMANTIC_CACHE = 4000;
+const normalizeBasicCache = new Map<string, string>();
+const canonicalizeCache = new Map<string, CanonicalPhraseResult>();
+const embedPhraseCache = new Map<string, Float64Array | null>();
+const fieldEvalPlanCache = new Map<string, FieldEvalPlan>();
+const EMPTY_SYNONYMS: CustomSynonymEntry[] = [];
+let semanticScoreCache = new WeakMap<CustomSynonymEntry[], Map<string, SemanticMatchResult>>();
+const customSynonymIndexCache = new WeakMap<
+  CustomSynonymEntry[],
+  Map<string, { norm: string; phrase: string; targetLabel: string }[]>
+>();
+
+function lruGet<K, V>(cache: Map<K, V>, key: K): V | undefined {
+  if (!cache.has(key)) return undefined;
+  const val = cache.get(key) as V;
+  cache.delete(key);
+  cache.set(key, val);
+  return val;
+}
+
+function lruSet<K, V>(cache: Map<K, V>, key: K, val: V, max = MAX_SEMANTIC_CACHE): void {
+  if (cache.has(key)) cache.delete(key);
+  else if (cache.size >= max) {
+    const first = cache.keys().next().value;
+    if (first !== undefined) cache.delete(first);
+  }
+  cache.set(key, val);
+}
+
 function hydratePack(pack: SemanticPackJson, sizeBytes: number): void {
   loadedPack = pack;
   loadedSizeBytes = sizeBytes;
+  canonicalizeCache.clear();
+  embedPhraseCache.clear();
+  fieldEvalPlanCache.clear();
+  semanticScoreCache = new WeakMap<CustomSynonymEntry[], Map<string, SemanticMatchResult>>();
   if (pack.gazetteer?.cities?.length) citySet = new Set(pack.gazetteer.cities);
   if (pack.gazetteer?.banks?.length) bankSet = new Set(pack.gazetteer.banks);
   if (pack.gazetteer?.occupations?.length) occupationSet = new Set(pack.gazetteer.occupations);
@@ -420,24 +549,76 @@ export function saveAiMiniToolsConfig(cfg: AiMiniToolsConfig): void {
 // ---------- Normalization, Acronym Expansion & Initialisms ----------
 
 export function normalizeBasic(raw: string): string {
-  return normalizeForMatching(raw)
+  const cached = lruGet(normalizeBasicCache, raw);
+  if (cached !== undefined) return cached;
+  const normalized = normalizeForMatching(raw)
     .toLowerCase()
     .replace(/([a-z])\.([a-z])/g, "$1$2") // c.n.i.c -> cnic
     .replace(/[:?()\[\]{}/\\.,;_#*]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+  lruSet(normalizeBasicCache, raw, normalized);
+  return normalized;
 }
 
-export function canonicalizePhrase(raw: string): {
-  normalized: string;
-  expanded: string;
-  tokens: string[];
-  meaningfulTokens: string[];
-  initialism: string;
-} {
+const CORE_CONCEPT_NORM_SETS: Record<string, Set<string>> = Object.fromEntries(
+  Object.entries(CORE_CONCEPT_CLUSTERS).map(([key, phrases]) => [
+    key,
+    new Set(phrases.map((p) => normalizeBasic(p)).filter(Boolean)),
+  ])
+);
+
+function getIndexedSynonyms(
+  customSynonyms: CustomSynonymEntry[],
+  targetKey?: string
+): { norm: string; phrase: string; targetLabel: string }[] {
+  if (!targetKey || customSynonyms.length === 0) return [];
+  let byKey = customSynonymIndexCache.get(customSynonyms);
+  if (!byKey) {
+    byKey = new Map();
+    for (const syn of customSynonyms) {
+      const norm = normalizeBasic(syn.phrase);
+      if (!norm) continue;
+      let list = byKey.get(syn.targetKey);
+      if (!list) {
+        list = [];
+        byKey.set(syn.targetKey, list);
+      }
+      list.push({ norm, phrase: syn.phrase, targetLabel: syn.targetLabel });
+    }
+    customSynonymIndexCache.set(customSynonyms, byKey);
+  }
+  return byKey.get(targetKey) ?? [];
+}
+
+export function canonicalizePhrase(raw: string): CanonicalPhraseResult {
+  const cached = lruGet(canonicalizeCache, raw);
+  if (cached !== undefined) return cached;
+
   const normalized = normalizeBasic(raw);
   if (!normalized) {
-    return { normalized: "", expanded: "", tokens: [], meaningfulTokens: [], initialism: "" };
+    const emptyMasks: ConflictMasks = { onlyALo: 0, onlyBLo: 0, onlyAHi: 0, onlyBHi: 0 };
+    const empty: CanonicalPhraseResult = {
+      normalized: "",
+      expanded: "",
+      tokens: [],
+      meaningfulTokens: [],
+      meaningfulCharMasks: [],
+      initialism: "",
+      rawWords: [],
+      tokenConflicts: emptyMasks,
+      rawConflicts: emptyMasks,
+      isIbanLike: false,
+      wholeCharMask: 0,
+    };
+    lruSet(canonicalizeCache, raw, empty);
+    return empty;
+  }
+
+  const cachedNorm = normalized !== raw ? lruGet(canonicalizeCache, normalized) : undefined;
+  if (cachedNorm !== undefined) {
+    lruSet(canonicalizeCache, raw, cachedNorm);
+    return cachedNorm;
   }
 
   const acronymDict = loadedPack?.acronyms || FALLBACK_ACRONYMS;
@@ -472,19 +653,31 @@ export function canonicalizePhrase(raw: string): {
   }
 
   const meaningfulTokens = expandedTokens.filter((t) => t.length >= 2 && !STOPWORDS.has(t));
+  const finalMeaningful = meaningfulTokens.length > 0 ? meaningfulTokens : expandedTokens;
+  const meaningfulCharMasks = finalMeaningful.map((t) => computeAsciiCharMask(t));
   const initialismSource = expandedTokens.filter((t) => /^[a-z]{2,}$/.test(t) && !STOPWORDS.has(t));
   const initialism =
     initialismSource.length >= 2 && initialismSource.length <= 6
       ? initialismSource.map((w) => w[0]).join("")
       : "";
+  const expanded = expandedTokens.join(" ");
 
-  return {
+  const result: CanonicalPhraseResult = {
     normalized,
-    expanded: expandedTokens.join(" "),
+    expanded,
     tokens: expandedTokens,
-    meaningfulTokens: meaningfulTokens.length > 0 ? meaningfulTokens : expandedTokens,
+    meaningfulTokens: finalMeaningful,
+    meaningfulCharMasks,
     initialism,
+    rawWords: rawTokens,
+    tokenConflicts: computeConflictMasks(expandedTokens),
+    rawConflicts: computeConflictMasks(rawTokens),
+    isIbanLike: rawTokens.includes("iban") || expanded.includes("international bank account"),
+    wholeCharMask: computeAsciiCharMask(normalized),
   };
+  lruSet(canonicalizeCache, raw, result);
+  if (normalized !== raw) lruSet(canonicalizeCache, normalized, result);
+  return result;
 }
 
 function jaroWinkler(a: string, b: string): number {
@@ -524,25 +717,15 @@ function jaroWinkler(a: string, b: string): number {
   return jaro + prefix * 0.1 * (1 - jaro);
 }
 
-function hasConflictingTokens(aWords: string[], bWords: string[]): boolean {
-  const aSet = new Set(aWords);
-  const bSet = new Set(bWords);
-  for (const [groupA, groupB] of CONFLICTING_TOKEN_PAIRS) {
-    const aHas1 = groupA.some((t) => aSet.has(t));
-    const aHas2 = groupB.some((t) => aSet.has(t));
-    const bHas1 = groupA.some((t) => bSet.has(t));
-    const bHas2 = groupB.some((t) => bSet.has(t));
-    if ((aHas1 && !aHas2 && bHas2 && !bHas1) || (aHas2 && !aHas1 && bHas1 && !bHas2)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // ---------- 32-Axis Vector Semantic Similarity ----------
 
 function embedPhrase(phraseTokens: string[], normalized: string): Float64Array | null {
   if (!loadedPack) return null;
+  const cacheKey = `${normalized}\0${phraseTokens.join(" ")}`;
+  if (embedPhraseCache.has(cacheKey)) {
+    return lruGet(embedPhraseCache, cacheKey) ?? null;
+  }
+
   const vocab = loadedPack.vocabVectors;
   const trigrams = loadedPack.trigramVectors;
   const phrases = loadedPack.phraseContextWeights;
@@ -587,8 +770,9 @@ function embedPhrase(phraseTokens: string[], normalized: string): Float64Array |
     }
   }
 
-  if (totalWt === 0) return null;
-  return vec;
+  const out = totalWt === 0 ? null : vec;
+  lruSet(embedPhraseCache, cacheKey, out);
+  return out;
 }
 
 function vectorCosineScore(a: Float64Array, b: Float64Array): number {
@@ -623,38 +807,40 @@ export interface SemanticMatchResult {
   reason: string;
 }
 
-export function scoreSemanticLabelPair(
+function scoreCanonicalLabelPair(
   pdfLabel: string,
+  canA: CanonicalPhraseResult,
+  pdfHasSlash: boolean,
   targetCandidate: string,
+  canB: CanonicalPhraseResult,
   targetKey?: string,
   customSynonyms: CustomSynonymEntry[] = [],
-  mode: AiMiniToolsConfig["matchingMode"] = "balanced"
+  mode: AiMiniToolsConfig["matchingMode"] = "balanced",
+  skipCustomSynonymCheck = false
 ): SemanticMatchResult {
-  const canA = canonicalizePhrase(pdfLabel);
-  const canB = canonicalizePhrase(targetCandidate);
   if (!canA.normalized || !canB.normalized) {
     return { score: 0, mechanism: "none", reason: "" };
   }
 
   // 0. Instant user-taught custom synonyms for targetKey
-  if (targetKey && customSynonyms.length > 0) {
-    for (const syn of customSynonyms) {
-      if (syn.targetKey !== targetKey) continue;
-      const synNorm = normalizeBasic(syn.phrase);
-      if (!synNorm) continue;
-      if (synNorm === canA.normalized) {
-        return {
-          score: 99,
-          mechanism: "custom-synonym",
-          reason: `Taught synonym · "${pdfLabel}" → "${syn.targetLabel}"`,
-        };
-      }
-      if (jaroWinkler(synNorm, canA.normalized) >= 0.91 && synNorm.length >= 4) {
-        return {
-          score: 95,
-          mechanism: "custom-synonym",
-          reason: `Taught synonym · "${pdfLabel}" ≈ "${syn.phrase}"`,
-        };
+  if (!skipCustomSynonymCheck) {
+    const keySynonyms = getIndexedSynonyms(customSynonyms, targetKey);
+    if (keySynonyms.length > 0) {
+      for (const syn of keySynonyms) {
+        if (syn.norm === canA.normalized) {
+          return {
+            score: 99,
+            mechanism: "custom-synonym",
+            reason: `Taught synonym · "${pdfLabel}" → "${syn.targetLabel}"`,
+          };
+        }
+        if (syn.norm.length >= 4 && jaroWinkler(syn.norm, canA.normalized) >= 0.91) {
+          return {
+            score: 95,
+            mechanism: "custom-synonym",
+            reason: `Taught synonym · "${pdfLabel}" ≈ "${syn.phrase}"`,
+          };
+        }
       }
     }
   }
@@ -670,20 +856,14 @@ export function scoreSemanticLabelPair(
 
   // Guard against opposing semantic modifiers (Present vs Permanent, Title vs Number, etc.)
   if (
-    hasConflictingTokens(canA.tokens, canB.tokens) ||
-    hasConflictingTokens(canA.normalized.split(" "), canB.normalized.split(" "))
+    hasConflictMaskOverlap(canA.tokenConflicts, canB.tokenConflicts) ||
+    hasConflictMaskOverlap(canA.rawConflicts, canB.rawConflicts)
   ) {
     return { score: 0, mechanism: "conflict-blocked", reason: "" };
   }
 
   // Prevent expanded "IBAN" ("international bank account number") from colliding with plain "A/C No."
-  const aIsIban =
-    canA.normalized.split(" ").includes("iban") ||
-    canA.expanded.includes("international bank account");
-  const bIsIban =
-    canB.normalized.split(" ").includes("iban") ||
-    canB.expanded.includes("international bank account");
-  if (aIsIban !== bIsIban && !pdfLabel.includes(" / ")) {
+  if (canA.isIbanLike !== canB.isIbanLike && !pdfHasSlash) {
     return { score: 0, mechanism: "conflict-blocked", reason: "" };
   }
 
@@ -715,42 +895,46 @@ export function scoreSemanticLabelPair(
     };
   }
 
-  // 3. Shared core concept cluster hit
-  if (targetKey && CORE_CONCEPT_CLUSTERS[targetKey]) {
-    const cluster = CORE_CONCEPT_CLUSTERS[targetKey];
-    for (const c of cluster) {
-      const cNorm = normalizeBasic(c);
-      if (cNorm === canA.normalized) {
-        return {
-          score: 95,
-          mechanism: "concept-cluster",
-          reason: `Banking concept match · "${pdfLabel}"`,
-        };
-      }
-      if (cNorm === canA.expanded) {
-        return {
-          score: 94,
-          mechanism: "acronym",
-          reason: `Expanded banking term · "${pdfLabel}"`,
-        };
-      }
+  // 3. Shared core concept cluster hit (O(1) Set lookup)
+  if (targetKey && CORE_CONCEPT_NORM_SETS[targetKey]) {
+    const normSet = CORE_CONCEPT_NORM_SETS[targetKey];
+    if (normSet.has(canA.normalized)) {
+      return {
+        score: 95,
+        mechanism: "concept-cluster",
+        reason: `Banking concept match · "${pdfLabel}"`,
+      };
+    }
+    if (normSet.has(canA.expanded)) {
+      return {
+        score: 94,
+        mechanism: "acronym",
+        reason: `Expanded banking term · "${pdfLabel}"`,
+      };
     }
   }
 
   // 4. Meaningful token overlap & Jaro-Winkler alignment (stopword-cleaned)
   const aM = canA.meaningfulTokens;
   const bM = canB.meaningfulTokens;
+  const aMasks = canA.meaningfulCharMasks;
+  const bMasks = canB.meaningfulCharMasks;
   if (aM.length > 0 && bM.length > 0) {
     let hits = 0;
     let jwSum = 0;
-    for (const aw of aM) {
+    for (let ai = 0; ai < aM.length; ai++) {
+      const aw = aM[ai];
+      const aMask = aMasks[ai];
       let best = 0;
-      for (const bw of bM) {
+      for (let bi = 0; bi < bM.length; bi++) {
+        const bw = bM[bi];
         if (aw === bw) {
           best = 1;
           break;
         }
         if (aw.length >= 3 && bw.length >= 3) {
+          const bMask = bMasks[bi];
+          if (aMask !== -1 && bMask !== -1 && (aMask & bMask) === 0) continue;
           const jw = jaroWinkler(aw, bw);
           if (jw > best) best = jw;
         }
@@ -804,33 +988,116 @@ export function scoreSemanticLabelPair(
   }
 
   // 6. Multi-MB Offline Quantized 32-Axis Vector Semantic Similarity
-  const vecA = embedPhrase(canA.meaningfulTokens, canA.normalized);
-  const vecB = embedPhrase(canB.meaningfulTokens, canB.normalized);
-  if (vecA && vecB) {
-    const semScore = vectorCosineScore(vecA, vecB);
-    const minCutoff = mode === "strict" ? 84 : mode === "broad" ? 68 : 76;
-    if (semScore >= minCutoff) {
-      return {
-        score: semScore,
-        mechanism: "vector-semantic",
-        reason: `Semantic AI (${semScore}%) · "${pdfLabel}" ≈ "${targetCandidate}"`,
-      };
+  if (loadedPack) {
+    const vecA = embedPhrase(canA.meaningfulTokens, canA.normalized);
+    const vecB = embedPhrase(canB.meaningfulTokens, canB.normalized);
+    if (vecA && vecB) {
+      const semScore = vectorCosineScore(vecA, vecB);
+      const minCutoff = mode === "strict" ? 84 : mode === "broad" ? 68 : 76;
+      if (semScore >= minCutoff) {
+        return {
+          score: semScore,
+          mechanism: "vector-semantic",
+          reason: `Semantic AI (${semScore}%) · "${pdfLabel}" ≈ "${targetCandidate}"`,
+        };
+      }
     }
   }
 
   // 7. Full-string typo resilience fallback (e.g., "cnci" -> "cnic", "emial" -> "email")
-  const wholeJw = jaroWinkler(canA.normalized, canB.normalized);
-  const jwThreshold = mode === "strict" ? 0.9 : mode === "broad" ? 0.8 : 0.85;
-  if (wholeJw >= jwThreshold && Math.min(canA.normalized.length, canB.normalized.length) >= 4) {
-    const fuzzyVal = Math.round(wholeJw * 92);
-    return {
-      score: fuzzyVal,
-      mechanism: "fuzzy",
-      reason: `Typo-tolerant match · "${pdfLabel}" ≈ "${targetCandidate}"`,
-    };
+  const lenA = canA.normalized.length;
+  const lenB = canB.normalized.length;
+  const minWholeLen = lenA < lenB ? lenA : lenB;
+  const maxWholeLen = lenA > lenB ? lenA : lenB;
+  if (
+    minWholeLen >= 4 &&
+    (canA.wholeCharMask === -1 || canB.wholeCharMask === -1 || (canA.wholeCharMask & canB.wholeCharMask) !== 0)
+  ) {
+    const jwThreshold = mode === "strict" ? 0.9 : mode === "broad" ? 0.8 : 0.85;
+    const minRatio =
+      canA.normalized.charCodeAt(0) === canB.normalized.charCodeAt(0)
+        ? 3 * ((jwThreshold - 0.4) / 0.6) - 2
+        : 3 * jwThreshold - 2;
+    if (minWholeLen >= maxWholeLen * minRatio) {
+      const wholeJw = jaroWinkler(canA.normalized, canB.normalized);
+      if (wholeJw >= jwThreshold) {
+        const fuzzyVal = Math.round(wholeJw * 92);
+        return {
+          score: fuzzyVal,
+          mechanism: "fuzzy",
+          reason: `Typo-tolerant match · "${pdfLabel}" ≈ "${targetCandidate}"`,
+        };
+      }
+    }
   }
 
   return { score: 0, mechanism: "none", reason: "" };
+}
+
+export function scoreSemanticLabelPair(
+  pdfLabel: string,
+  targetCandidate: string,
+  targetKey?: string,
+  customSynonyms: CustomSynonymEntry[] = [],
+  mode: AiMiniToolsConfig["matchingMode"] = "balanced"
+): SemanticMatchResult {
+  const synCacheArr = customSynonyms.length === 0 ? EMPTY_SYNONYMS : customSynonyms;
+  let pairCache = semanticScoreCache.get(synCacheArr);
+  if (!pairCache) {
+    pairCache = new Map();
+    semanticScoreCache.set(synCacheArr, pairCache);
+  }
+  const hasSlash = pdfLabel.includes(" / ");
+  const cacheKey = `${mode}\0${targetKey ?? ""}\0${hasSlash ? "1" : "0"}\0${pdfLabel}\0${targetCandidate}`;
+  const cachedScore = lruGet(pairCache, cacheKey);
+  if (cachedScore !== undefined) return cachedScore;
+
+  const res = scoreCanonicalLabelPair(
+    pdfLabel,
+    canonicalizePhrase(pdfLabel),
+    hasSlash,
+    targetCandidate,
+    canonicalizePhrase(targetCandidate),
+    targetKey,
+    customSynonyms,
+    mode,
+    false
+  );
+  lruSet(pairCache, cacheKey, res);
+  return res;
+}
+
+function getFieldEvalPlan(
+  fieldKey: string,
+  fieldLabel: string,
+  anchors: string[]
+): FieldEvalPlan {
+  const planKey = `${fieldKey}\0${fieldLabel}\0${anchors.join("\u0001")}`;
+  let plan = fieldEvalPlanCache.get(planKey);
+  if (plan) return plan;
+
+  const canFieldId = canonicalizePhrase(`${fieldLabel} ${fieldKey.replace(/_/g, " ")}`);
+  const seen = new Set<string>();
+  const candidates: { raw: string; can: CanonicalPhraseResult }[] = [];
+  const addCand = (raw: string) => {
+    const trimmed = raw.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      candidates.push({ raw: trimmed, can: canonicalizePhrase(trimmed) });
+    }
+  };
+  addCand(fieldLabel);
+  addCand(fieldKey.replace(/_/g, " "));
+  for (const a of anchors) addCand(a);
+  const cluster = CORE_CONCEPT_CLUSTERS[fieldKey];
+  if (cluster) {
+    const limit = Math.min(12, cluster.length);
+    for (let i = 0; i < limit; i++) addCand(cluster[i]);
+  }
+  plan = { canFieldId, candidates };
+  if (fieldEvalPlanCache.size >= 512) fieldEvalPlanCache.clear();
+  fieldEvalPlanCache.set(planKey, plan);
+  return plan;
 }
 
 export function explainFieldToLabel(
@@ -847,19 +1114,17 @@ export function explainFieldToLabel(
   }
 
   // 0. Check explicit user-taught custom synonyms first (always honored for this field)
-  if (fieldKey && customSynonyms.length > 0) {
-    for (const syn of customSynonyms) {
-      if (syn.targetKey !== fieldKey) continue;
-      const synNorm = normalizeBasic(syn.phrase);
-      if (!synNorm) continue;
-      if (synNorm === canPdf.normalized) {
+  const keySynonyms = getIndexedSynonyms(customSynonyms, fieldKey);
+  if (keySynonyms.length > 0) {
+    for (const syn of keySynonyms) {
+      if (syn.norm === canPdf.normalized) {
         return {
           score: 99,
           mechanism: "custom-synonym",
           reason: `Taught synonym · "${pdfLabel}" → "${syn.targetLabel}"`,
         };
       }
-      if (jaroWinkler(synNorm, canPdf.normalized) >= 0.91 && synNorm.length >= 4) {
+      if (syn.norm.length >= 4 && jaroWinkler(syn.norm, canPdf.normalized) >= 0.91) {
         return {
           score: 95,
           mechanism: "custom-synonym",
@@ -869,29 +1134,31 @@ export function explainFieldToLabel(
     }
   }
 
-  // Guard field primary identity against opposing modifiers even if a generic anchor (e.g. "address", "پتہ") exists
-  const canFieldId = canonicalizePhrase(`${fieldLabel} ${fieldKey.replace(/_/g, " ")}`);
+  const plan = getFieldEvalPlan(fieldKey, fieldLabel, anchors);
+
+  // Guard field primary identity against opposing modifiers even if a generic anchor exists
   if (
-    hasConflictingTokens(canPdf.tokens, canFieldId.tokens) ||
-    hasConflictingTokens(canPdf.normalized.split(" "), canFieldId.normalized.split(" "))
+    hasConflictMaskOverlap(canPdf.tokenConflicts, plan.canFieldId.tokenConflicts) ||
+    hasConflictMaskOverlap(canPdf.rawConflicts, plan.canFieldId.rawConflicts)
   ) {
     return { score: 0, mechanism: "conflict-blocked", reason: "" };
   }
 
-  const candidates = Array.from(
-    new Set([
-      fieldLabel,
-      fieldKey.replace(/_/g, " "),
-      ...anchors,
-      ...(CORE_CONCEPT_CLUSTERS[fieldKey] ?? []).slice(0, 12),
-    ])
-  )
-    .map((c) => c.trim())
-    .filter(Boolean);
-
+  const pdfHasSlash = pdfLabel.includes(" / ");
   let best: SemanticMatchResult = { score: 0, mechanism: "none", reason: "" };
-  for (const cand of candidates) {
-    const hit = scoreSemanticLabelPair(pdfLabel, cand, fieldKey, customSynonyms, mode);
+  for (let i = 0; i < plan.candidates.length; i++) {
+    const cand = plan.candidates[i];
+    const hit = scoreCanonicalLabelPair(
+      pdfLabel,
+      canPdf,
+      pdfHasSlash,
+      cand.raw,
+      cand.can,
+      fieldKey,
+      customSynonyms,
+      mode,
+      true
+    );
     if (hit.score > best.score) {
       best = hit;
     }

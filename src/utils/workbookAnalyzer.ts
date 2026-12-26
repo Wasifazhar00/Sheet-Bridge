@@ -23,10 +23,62 @@ function decodeXmlEntities(text: string): string {
     .replace(/&apos;/g, "'");
 }
 
+const xmlAttrRegexCache = new Map<string, RegExp>();
+
 function getXmlAttr(tag: string, attrName: string): string {
-  const re = new RegExp(`\\b${attrName}\\s*=\\s*"([^"]*)"`, "i");
+  let re = xmlAttrRegexCache.get(attrName);
+  if (!re) {
+    re = new RegExp(`\\b${attrName}\\s*=\\s*"([^"]*)"`, "i");
+    xmlAttrRegexCache.set(attrName, re);
+  }
   const m = tag.match(re);
   return m ? decodeXmlEntities(m[1]) : "";
+}
+
+const populatedBoundsCache = new WeakMap<XLSX.WorkSheet, { maxRow: number; maxCol: number }>();
+const rowMergesCache = new WeakMap<XLSX.WorkSheet, Map<number, XLSX.Range[]>>();
+
+function getPopulatedBounds(ws: XLSX.WorkSheet): { maxRow: number; maxCol: number } {
+  const cached = populatedBoundsCache.get(ws);
+  if (cached) return cached;
+  let maxRow = 0;
+  let maxCol = 0;
+  for (const key of Object.keys(ws)) {
+    if (key.startsWith("!")) continue;
+    const cell = ws[key] as XLSX.CellObject | undefined;
+    if (!cell) continue;
+    if (cell.f || (cell.v !== undefined && cell.v !== null && String(cell.v).trim() !== "")) {
+      const pos = XLSX.utils.decode_cell(key);
+      if (pos.r > maxRow) maxRow = pos.r;
+      if (pos.c > maxCol) maxCol = pos.c;
+    }
+  }
+  for (const mg of ws["!merges"] ?? []) {
+    if (mg.e.r > maxRow && mg.e.r <= 50000) maxRow = mg.e.r;
+    if (mg.e.c > maxCol && mg.e.c <= 16384) maxCol = mg.e.c;
+  }
+  const res = { maxRow, maxCol };
+  populatedBoundsCache.set(ws, res);
+  return res;
+}
+
+function getRowMergesMap(ws: XLSX.WorkSheet): Map<number, XLSX.Range[]> {
+  let map = rowMergesCache.get(ws);
+  if (map) return map;
+  map = new Map<number, XLSX.Range[]>();
+  for (const mg of ws["!merges"] ?? []) {
+    if (mg.e.r - mg.s.r > 200) continue;
+    for (let r = mg.s.r; r <= mg.e.r; r++) {
+      let arr = map.get(r);
+      if (!arr) {
+        arr = [];
+        map.set(r, arr);
+      }
+      arr.push(mg);
+    }
+  }
+  rowMergesCache.set(ws, map);
+  return map;
 }
 
 /**
@@ -110,10 +162,18 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   // Business / company / shop / employer / firm vs individual customer name, father/mother, or account title
   const isBusinessEntity =
     /\b(business|company|firm|shop|store|enterprise|employer|organization|org|institution|entity)\b/.test(low);
-  if (isBusinessEntity && (fk === "name_as_per_cnic" || fk === "title_of_account" || fk.includes("father") || fk.includes("husband") || fk.includes("mother"))) {
-    score -= 85;
+  if (
+    isBusinessEntity &&
+    (fk === "name_as_per_cnic" ||
+      fk === "title_of_account" ||
+      fk === "full_name" ||
+      fk.includes("father") ||
+      fk.includes("husband") ||
+      fk.includes("mother"))
+  ) {
+    score -= 90;
   }
-  // Bare "Name" / "Customer Name" / "Applicant Name" / "Full Name" MUST NOT map to Father/Husband/Mother/Kin/Employer/Type fields!
+  // Bare "Name" / "Customer Name" / "Applicant Name" / "Full Name" MUST NOT map to Father/Husband/Mother/Kin/Employer/Title fields!
   const isPrimaryNameLabel =
     /^name$|\b(customer\s*name|applicant\s*name|holder\s*name|name\s*as\s*per\s*cnic|full\s*name)\b/.test(low) &&
     !/(father|husband|mother|kin|nominee|business|company|firm|shop|employer|branch|bank|provider|officer|manager|title)/.test(low);
@@ -138,7 +198,7 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
     score += 24;
   }
   if (isPrimaryNameLabel && fk === "title_of_account") {
-    score -= 10; // Softly prefer name_as_per_cnic / full_name if template has one; otherwise cleanly maps to title_of_account!
+    score -= 60; // Never cross-fill Customer Name into Title of Account
   }
   // Exact "Title" / "Account Title" maps cleanly to title_of_account
   if (/(account\s*title|title\s*of|^title$)/.test(low) && fk === "title_of_account") {
@@ -148,9 +208,16 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   if (/\b(address\s*line|business\s*address|office\s*address|residential\s*address|present\s*address|permanent\s*address|postal\s*address|mailing\s*address|street\s*address)\b/.test(low) && fk.includes("email")) {
     score -= 95;
   }
-  // "Address line 2" should not collide with primary present_address (keep line 1 for present_address)
-  if (/\baddress\s*line\s*2\b/.test(low) && fk === "present_address") {
-    score -= 60;
+  // "Address line 2" should not collide with primary present_address, permanent_address, business_address, city, or email
+  if (
+    /\baddress\s*line\s*2\b/.test(low) &&
+    (fk === "present_address" ||
+      fk === "permanent_address" ||
+      fk === "business_address" ||
+      fk.includes("city") ||
+      fk.includes("email"))
+  ) {
+    score -= 85;
   }
   // Funds provider / third party / beneficial owner vs primary applicant
   const isFundsProvider =
@@ -166,8 +233,8 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   if (/\bsource\s+of\s+funds?\b/.test(low) && fk === "occupation") {
     score -= 10; // Softly prefer source_of_income / source_of_funds if present
   }
-  if (/\bnature\s+of\s+(customer'?s?\s+)?business\b/.test(low) && (fk === "name_as_per_cnic" || fk === "title_of_account")) {
-    score -= 85;
+  if (/\bnature\s+of\s+(customer'?s?\s+)?business\b/.test(low) && (fk === "name_as_per_cnic" || fk === "title_of_account" || fk === "full_name")) {
+    score -= 90;
   }
   // Address line 1 / Address line 2 / Business address / Mailing address vs City / Tehsil / District
   const isFullAddressLabel =
@@ -209,10 +276,16 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
     score -= 95;
   }
   // Account Title vs Customer Name
-  if (/(account\s*title|title\s*of|^title$)/.test(low) && fk === "name_as_per_cnic") score -= 60;
+  if (/(account\s*title|title\s*of|^title$)/.test(low) && fk === "name_as_per_cnic") score -= 65;
 
   return score;
 }
+
+const EMPTY_CUSTOM_SYNONYMS: CustomSynonymEntry[] = [];
+const labelSuggestionCache = new WeakMap<
+  SheetTemplate,
+  WeakMap<CustomSynonymEntry[], Map<string, { fieldKey: string; confidence: number }>>
+>();
 
 /**
  * Unified Offline Semantic AI matcher: picks the best PDF field key for a given
@@ -223,19 +296,39 @@ export function suggestFieldKeyForLabel(
   template: SheetTemplate,
   customSynonyms: CustomSynonymEntry[] = []
 ): { fieldKey: string; confidence: number } {
+  const cleanLabel = label.replace(/\s+/g, " ").trim();
+  if (!cleanLabel || cleanLabel.length < 2) return { fieldKey: "", confidence: 0 };
+
+  const synKey = customSynonyms.length === 0 ? EMPTY_CUSTOM_SYNONYMS : customSynonyms;
+  let tplMap = labelSuggestionCache.get(template);
+  if (!tplMap) {
+    tplMap = new WeakMap();
+    labelSuggestionCache.set(template, tplMap);
+  }
+  let labelMap = tplMap.get(synKey);
+  if (!labelMap) {
+    labelMap = new Map();
+    tplMap.set(synKey, labelMap);
+  }
+  const cached = labelMap.get(cleanLabel);
+  if (cached !== undefined) return cached;
+
   let bestKey = "";
   let bestScore = 0;
 
   for (const field of template.fields) {
-    const rawScore = scoreLabelMatch(label, field.key, field.label, field.anchors, customSynonyms);
-    const score = applyAntiSwapPenalty(label, field.key, rawScore);
+    const rawScore = scoreLabelMatch(cleanLabel, field.key, field.label, field.anchors, customSynonyms);
+    const score = applyAntiSwapPenalty(cleanLabel, field.key, rawScore);
     if (score > bestScore) {
       bestScore = score;
       bestKey = field.key;
     }
   }
 
-  return bestScore >= 64 ? { fieldKey: bestKey, confidence: bestScore } : { fieldKey: "", confidence: 0 };
+  const res = bestScore >= 64 ? { fieldKey: bestKey, confidence: bestScore } : { fieldKey: "", confidence: 0 };
+  if (labelMap.size >= 8000) labelMap.clear();
+  labelMap.set(cleanLabel, res);
+  return res;
 }
 
 /**
@@ -246,10 +339,12 @@ function detectHeaderRow(ws: XLSX.WorkSheet): { headerRow: number; rowCount: num
   const ref = ws["!ref"];
   if (!ref) return { headerRow: 1, rowCount: 0, colCount: 0 };
   const range = XLSX.utils.decode_range(ref);
-  const rowCount = range.e.r + 1;
-  const colCount = range.e.c + 1;
+  const pop = getPopulatedBounds(ws);
+  const rowCount = Math.max(range.e.r + 1, pop.maxRow + 1);
+  const colCount = Math.min(range.e.c + 1, pop.maxCol + 1);
 
-  const scanLimit = Math.min(range.e.r, 11);
+  const scanLimit = Math.min(Math.max(range.e.r, pop.maxRow), 11);
+  const colLimit = Math.min(range.e.c, pop.maxCol);
   let bestRow = range.s.r;
   let bestScore = -1;
 
@@ -259,7 +354,7 @@ function detectHeaderRow(ws: XLSX.WorkSheet): { headerRow: number; rowCount: num
     const seen = new Set<string>();
     let nonEmptyBelow = 0;
 
-    for (let c = range.s.c; c <= Math.min(range.e.c, 512); c++) {
+    for (let c = range.s.c; c <= colLimit; c++) {
       const addr = XLSX.utils.encode_cell({ r, c });
       const cell = ws[addr];
       const txt = cell?.v !== undefined && cell?.v !== null ? String(cell.v).trim() : "";
@@ -308,125 +403,164 @@ function isSectionDividerText(text: string): boolean {
 function detectVerticalKeyValueSheet(
   ws: XLSX.WorkSheet,
   template: SheetTemplate,
-  customSynonyms: CustomSynonymEntry[] = []
+  customSynonyms: CustomSynonymEntry[] = [],
+  precomputedHeaderRow?: number
 ): { isVertical: boolean; columns: WorkbookColumnInfo[]; labelColCount: number } {
   const ref = ws["!ref"];
   if (!ref) return { isVertical: false, columns: [], labelColCount: 0 };
   const range = XLSX.utils.decode_range(ref);
-  const maxR = Math.min(range.e.r, 500);
-  const maxC = Math.min(range.e.c, 40);
+  const pop = getPopulatedBounds(ws);
+  const maxR = Math.max(range.e.r, pop.maxRow);
+  const maxC = Math.min(Math.max(range.e.c, pop.maxCol), pop.maxCol);
 
-  // First check if the sheet clearly looks like a WIDE horizontal multi-row table
-  // (>= 5 short unique headers on a top row AND >= 2 data rows filled underneath across >= 4 cols)
-  const { headerRow } = detectHeaderRow(ws);
+  // First check if the sheet clearly looks like a horizontal multi-row table
+  // (>= 5 short unique headers with >= 4 multi-row columns, OR >= 4 distinct field-mapped headers with >= 3 multi-row columns)
+  const headerRow = precomputedHeaderRow ?? detectHeaderRow(ws).headerRow;
   const hIdx = headerRow - 1;
   let horizHeaders = 0;
+  let horizMappedHeaders = 0;
   let multiRowFilledCols = 0;
-  for (let c = range.s.c; c <= Math.min(range.e.c, 80); c++) {
+  const seenHorizKeys = new Set<string>();
+  const horizScanCols = Math.min(range.e.c, pop.maxCol);
+  for (let c = range.s.c; c <= horizScanCols; c++) {
     const hCell = ws[XLSX.utils.encode_cell({ r: hIdx, c })];
     const ht = hCell?.v !== undefined && hCell?.v !== null ? String(hCell.v).trim() : "";
     if (!ht || ht.length > 42 || /^\d+$/.test(ht)) continue;
     horizHeaders += 1;
     let belowCount = 0;
-    for (let r = hIdx + 1; r <= Math.min(range.e.r, hIdx + 4); r++) {
+    for (let r = hIdx + 1; r <= Math.min(maxR, hIdx + 4); r++) {
       const bc = ws[XLSX.utils.encode_cell({ r, c })];
       if (bc && bc.v !== undefined && String(bc.v).trim() !== "") belowCount += 1;
     }
-    if (belowCount >= 2) multiRowFilledCols += 1;
+    if (belowCount >= 2) {
+      multiRowFilledCols += 1;
+      const mapped = suggestFieldKeyForLabel(ht, template, customSynonyms);
+      if (mapped.fieldKey && !seenHorizKeys.has(mapped.fieldKey)) {
+        seenHorizKeys.add(mapped.fieldKey);
+        horizMappedHeaders += 1;
+      }
+    }
   }
-  if (horizHeaders >= 5 && multiRowFilledCols >= 4) {
+  if ((horizHeaders >= 5 && multiRowFilledCols >= 4) || (horizMappedHeaders >= 4 && multiRowFilledCols >= 3)) {
     return { isVertical: false, columns: [], labelColCount: 0 };
   }
 
-  // Score every column as a potential vertical label column
-  const merges = ws["!merges"] ?? [];
+  // Score populated columns in a single sparse O(populated) pass over ws keys
+  const rowMerges = getRowMergesMap(ws);
   const mergeEndCol = (r: number, c: number): number => {
-    for (const mg of merges) {
-      if (r >= mg.s.r && r <= mg.e.r && c >= mg.s.c && c <= mg.e.c) return mg.e.c;
+    const list = rowMerges.get(r);
+    if (!list) return c;
+    for (let i = 0; i < list.length; i++) {
+      const mg = list[i];
+      if (c >= mg.s.c && c <= mg.e.c) return mg.e.c;
     }
     return c;
   };
-  const isMergedWide = (r: number, c: number): boolean => mergeEndCol(r, c) - c >= 1;
 
   interface CandidateColStats {
     col: number;
     labelRows: number;
     mappedRows: number;
+    distinctLabels: Set<string>;
+    distinctMapped: Set<string>;
     items: WorkbookColumnInfo[];
   }
   const colStats = new Map<number, CandidateColStats>();
 
-  for (let c = range.s.c; c <= maxC; c++) {
-    let labelRows = 0;
-    let mappedRows = 0;
-    const items: WorkbookColumnInfo[] = [];
+  for (const addr of Object.keys(ws)) {
+    if (addr.startsWith("!")) continue;
+    const cell = ws[addr] as XLSX.CellObject | undefined;
+    if (!cell || cell.f || cell.v === undefined || cell.v === null) continue;
+    const rawText = String(cell.v).replace(/\s+/g, " ").trim();
+    if (!rawText || rawText.length < 2 || rawText.length > 64) continue;
+    if (/^[\d.,/\-:+\s]+$/.test(rawText)) continue;
+    if (isSectionDividerText(rawText)) continue;
 
-    for (let r = range.s.r; r <= maxR; r++) {
-      const cell = ws[XLSX.utils.encode_cell({ r, c })];
-      if (!cell || cell.f) continue;
-      const rawText = String(cell.v ?? "").replace(/\s+/g, " ").trim();
-      if (!rawText || rawText.length < 2 || rawText.length > 64) continue;
-      if (/^[\d.,/\-:+\s]+$/.test(rawText)) continue;
-      if (isSectionDividerText(rawText)) continue;
-      // Skip full-width merged title banner rows
-      if (isMergedWide(r, c) && mergeEndCol(r, c) - c >= 2) continue;
+    const { r, c } = XLSX.utils.decode_cell(addr);
+    if (r < range.s.r || r > maxR || c < range.s.c || c > maxC) continue;
+    const endCol = mergeEndCol(r, c);
+    // Skip full-width merged title banner rows
+    if (endCol - c >= 2) continue;
 
-      const valueCol = mergeEndCol(r, c) + 1;
-      if (valueCol > maxC + 2) continue;
-      const valCell = ws[XLSX.utils.encode_cell({ r, c: valueCol })];
-      const valText =
-        valCell && !valCell.f && valCell.v !== undefined && valCell.v !== null
-          ? String(valCell.w ?? valCell.v).trim()
-          : "";
-      const isFormulaVal = Boolean(valCell?.f);
+    const valueCol = endCol + 1;
+    if (valueCol > maxC + 2) continue;
+    const valueAddr = XLSX.utils.encode_cell({ r, c: valueCol });
+    const valCell = ws[valueAddr] as XLSX.CellObject | undefined;
+    const valText =
+      valCell && !valCell.f && valCell.v !== undefined && valCell.v !== null
+        ? String(valCell.w ?? valCell.v).trim()
+        : "";
+    const isFormulaVal = Boolean(valCell?.f);
 
-      // Value cell should NOT look like a trailing-colon label of its own
-      if (valText && /[:：]\s*$/.test(valText)) continue;
+    // Value cell should NOT look like a trailing-colon label of its own
+    if (valText && /[:：]\s*$/.test(valText)) continue;
 
-      const suggestion = suggestFieldKeyForLabel(rawText, template, customSynonyms);
-      const looksLikeLabel =
-        suggestion.confidence >= 64 ||
-        /[:：]\s*$/.test(rawText) ||
-        /\b(name|cnic|nic|account|title|address|adress|father|mother|husband|business|source|fund|funds|provider|relation|capacity|branch|mobile|phone|email|dob|birth|gender|city|district|tehsil|iban|cif|occupation|salary|income|designation|employer|nominee|kin|religion|marital|nationality|passport|ntn)\b/i.test(
-          rawText
-        );
+    const hasColon = /[:：]\s*$/.test(rawText);
+    const hasHintWord =
+      /\b(name|cnic|nic|account|title|address|adress|father|mother|husband|business|source|fund|funds|provider|relation|capacity|branch|mobile|phone|email|dob|birth|gender|city|district|tehsil|iban|cif|occupation|salary|income|designation|employer|nominee|kin|religion|marital|nationality|passport|ntn)\b/i.test(
+        rawText
+      );
+    const suggestion = suggestFieldKeyForLabel(rawText, template, customSynonyms);
+    const looksLikeLabel = suggestion.confidence >= 64 || hasColon || hasHintWord;
+    if (!looksLikeLabel) continue;
 
-      if (!looksLikeLabel) continue;
-      labelRows += 1;
-      if (suggestion.fieldKey) mappedRows += 1;
-
-      items.push({
-        index: c,
-        letter: columnIndexToLetter(valueCol),
-        header: rawText.replace(/[:：]\s*$/, "").trim(),
-        sampleValues: valText ? [valText] : [],
-        mappedFieldKey: suggestion.fieldKey,
-        isFormulaColumn: isFormulaVal,
-        confidence: suggestion.confidence,
-        labelCellAddress: XLSX.utils.encode_cell({ r, c }),
-        valueCellAddress: XLSX.utils.encode_cell({ r, c: valueCol }),
-        rowNumber: r + 1,
-        valueColIndex: valueCol,
-      });
+    let stats = colStats.get(c);
+    if (!stats) {
+      stats = {
+        col: c,
+        labelRows: 0,
+        mappedRows: 0,
+        distinctLabels: new Set<string>(),
+        distinctMapped: new Set<string>(),
+        items: [],
+      };
+      colStats.set(c, stats);
+    }
+    const cleanHeader = rawText.replace(/[:：]\s*$/, "").trim();
+    stats.labelRows += 1;
+    stats.distinctLabels.add(cleanHeader.toLowerCase());
+    if (suggestion.fieldKey) {
+      stats.mappedRows += 1;
+      stats.distinctMapped.add(suggestion.fieldKey);
     }
 
-    if (labelRows >= 4 && mappedRows >= 2) {
-      colStats.set(c, { col: c, labelRows, mappedRows, items });
-    }
+    stats.items.push({
+      index: c,
+      letter: columnIndexToLetter(valueCol),
+      header: cleanHeader,
+      sampleValues: valText ? [valText] : [],
+      mappedFieldKey: suggestion.fieldKey,
+      isFormulaColumn: isFormulaVal,
+      confidence: suggestion.confidence,
+      labelCellAddress: addr.toUpperCase(),
+      valueCellAddress: valueAddr,
+      rowNumber: r + 1,
+      valueColIndex: valueCol,
+    });
   }
 
-  if (colStats.size === 0) {
+  const validCols: CandidateColStats[] = [];
+  for (const cand of colStats.values()) {
+    if (cand.distinctLabels.size >= 4 && cand.distinctMapped.size >= 2) {
+      validCols.push(cand);
+    }
+  }
+  if (validCols.length === 0) {
     return { isVertical: false, columns: [], labelColCount: 0 };
   }
 
   // Pick dominant label column(s) — e.g. Col D, or a 2-column vertical KV layout (Col A + Col D)
   // Exclude any column that is immediately to the right of a stronger label column (that's the value column!)
-  const sorted = Array.from(colStats.values()).sort((a, b) => b.labelRows - a.labelRows || b.mappedRows - a.mappedRows);
+  validCols.sort(
+    (a, b) =>
+      b.distinctMapped.size - a.distinctMapped.size ||
+      b.labelRows - a.labelRows ||
+      b.mappedRows - a.mappedRows
+  );
   const chosenCols: CandidateColStats[] = [];
   const reservedValueCols = new Set<number>();
-  for (const cand of sorted) {
+  for (const cand of validCols) {
     if (reservedValueCols.has(cand.col)) continue;
-    // Also skip if cand.col is 1 column right of an already-chosen label col
     if (chosenCols.some((ch) => cand.col === ch.col + 1)) continue;
     chosenCols.push(cand);
     reservedValueCols.add(cand.col + 1);
@@ -437,9 +571,13 @@ function detectVerticalKeyValueSheet(
   // Sort by row order then column order for clean display
   columns.sort((a, b) => (a.rowNumber ?? 0) - (b.rowNumber ?? 0) || a.index - b.index);
 
-  const totalLabelRows = columns.length;
-  const totalMapped = columns.filter((c) => Boolean(c.mappedFieldKey)).length;
-  const isVertical = totalLabelRows >= 5 && totalMapped >= 3;
+  const distinctAll = new Set<string>();
+  const distinctMappedAll = new Set<string>();
+  for (const col of columns) {
+    distinctAll.add(col.header.toLowerCase());
+    if (col.mappedFieldKey) distinctMappedAll.add(col.mappedFieldKey);
+  }
+  const isVertical = distinctAll.size >= 5 && distinctMappedAll.size >= 3;
 
   return {
     isVertical,
@@ -524,16 +662,19 @@ function extractMasterCellRefsFromFormula(formula: string, masterSheetName: stri
  * Finds the nearest concise human label to the left (or directly above) a formula cell on a Form sheet.
  */
 function findNearbyFormLabel(ws: XLSX.WorkSheet, row: number, col: number): string {
-  const merges = ws["!merges"] ?? [];
+  const rowMerges = getRowMergesMap(ws);
   const getCellText = (r: number, c: number): string => {
     if (r < 0 || c < 0) return "";
     let rr = r;
     let cc = c;
-    for (const mg of merges) {
-      if (r >= mg.s.r && r <= mg.e.r && c >= mg.s.c && c <= mg.e.c) {
-        rr = mg.s.r;
-        cc = mg.s.c;
-        break;
+    const list = rowMerges.get(r);
+    if (list) {
+      for (const mg of list) {
+        if (c >= mg.s.c && c <= mg.e.c) {
+          rr = mg.s.r;
+          cc = mg.s.c;
+          break;
+        }
       }
     }
     const cell = ws[XLSX.utils.encode_cell({ r: rr, c: cc })] as XLSX.CellObject | undefined;
@@ -564,10 +705,12 @@ function extractMasterColumns(
   const ref = ws["!ref"];
   if (!ref) return [];
   const range = XLSX.utils.decode_range(ref);
+  const pop = getPopulatedBounds(ws);
+  const colLimit = Math.min(range.e.c, pop.maxCol);
   const hIdx = headerRow - 1;
   const cols: WorkbookColumnInfo[] = [];
 
-  for (let c = range.s.c; c <= Math.min(range.e.c, 512); c++) {
+  for (let c = range.s.c; c <= colLimit; c++) {
     const hAddr = XLSX.utils.encode_cell({ r: hIdx, c });
     const hCell = ws[hAddr];
     const header = hCell?.v !== undefined && hCell?.v !== null ? String(hCell.v).trim() : "";
@@ -616,13 +759,17 @@ function extractFormSlots(
   const ref = ws["!ref"];
   if (!ref) return [];
   const range = XLSX.utils.decode_range(ref);
-  const merges = ws["!merges"] ?? [];
-  const maxR = Math.min(range.e.r, 600);
-  const maxC = Math.min(range.e.c, 256);
+  const pop = getPopulatedBounds(ws);
+  const rowMerges = getRowMergesMap(ws);
+  const maxR = Math.min(range.e.r, pop.maxRow);
+  const maxC = Math.min(range.e.c, pop.maxCol);
 
   const findMergeEndCol = (r: number, c: number): number => {
-    for (const m of merges) {
-      if (r >= m.s.r && r <= m.e.r && c >= m.s.c && c <= m.e.c) {
+    const list = rowMerges.get(r);
+    if (!list) return c;
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      if (c >= m.s.c && c <= m.e.c) {
         return m.e.c;
       }
     }
@@ -632,55 +779,57 @@ function extractFormSlots(
   const slots: FormSheetSlot[] = [];
   const seenAddr = new Set<string>();
 
-  for (let r = range.s.r; r <= maxR; r++) {
-    for (let c = range.s.c; c <= maxC; c++) {
-      const addr = XLSX.utils.encode_cell({ r, c });
-      const cell = ws[addr];
-      if (!cell || cell.f) continue;
-      const rawText = String(cell.v ?? "").trim();
-      if (!rawText || rawText.length < 2 || rawText.length > 48) continue;
-      // Skip numbers/dates/codes acting as values
-      if (/^[\d.,/\-:+\s]+$/.test(rawText)) continue;
+  for (const addr of Object.keys(ws)) {
+    if (addr.startsWith("!")) continue;
+    const cell = ws[addr] as XLSX.CellObject | undefined;
+    if (!cell || cell.f || cell.v === undefined || cell.v === null) continue;
+    const rawText = String(cell.v).trim();
+    if (!rawText || rawText.length < 2 || rawText.length > 48) continue;
+    // Skip numbers/dates/codes acting as values
+    if (/^[\d.,/\-:+\s]+$/.test(rawText)) continue;
 
-      const suggestion = suggestFieldKeyForLabel(rawText, template, customSynonyms);
-      if (!suggestion.fieldKey || suggestion.confidence < 72) continue;
+    const { r, c } = XLSX.utils.decode_cell(addr);
+    if (r < range.s.r || r > maxR || c < range.s.c || c > maxC) continue;
 
-      // Target value cell is immediately after the merged span of this label cell
-      const targetCol = findMergeEndCol(r, c) + 1;
-      if (targetCol > maxC + 4) continue;
-      const targetAddr = XLSX.utils.encode_cell({ r, c: targetCol });
-      if (seenAddr.has(targetAddr)) continue;
+    const suggestion = suggestFieldKeyForLabel(rawText, template, customSynonyms);
+    if (!suggestion.fieldKey || suggestion.confidence < 72) continue;
 
-      const targetCell = ws[targetAddr];
-      const hasFormula = Boolean(targetCell?.f);
-      const formula = targetCell?.f ? String(targetCell.f) : undefined;
-      const currentValue = targetCell?.v !== undefined && targetCell?.v !== null ? String(targetCell.v).trim() : "";
+    // Target value cell is immediately after the merged span of this label cell
+    const targetCol = findMergeEndCol(r, c) + 1;
+    if (targetCol > maxC + 4) continue;
+    const targetAddr = XLSX.utils.encode_cell({ r, c: targetCol });
+    if (seenAddr.has(targetAddr)) continue;
 
-      // Don't pick another text label as a value cell
-      if (!hasFormula && currentValue) {
-        const nextMatch = suggestFieldKeyForLabel(currentValue, template, customSynonyms);
-        if (nextMatch.confidence >= 84 && nextMatch.fieldKey !== suggestion.fieldKey) {
-          continue;
-        }
+    const targetCell = ws[targetAddr];
+    const hasFormula = Boolean(targetCell?.f);
+    const formula = targetCell?.f ? String(targetCell.f) : undefined;
+    const currentValue = targetCell?.v !== undefined && targetCell?.v !== null ? String(targetCell.v).trim() : "";
+
+    // Don't pick another text label as a value cell
+    if (!hasFormula && currentValue) {
+      const nextMatch = suggestFieldKeyForLabel(currentValue, template, customSynonyms);
+      if (nextMatch.confidence >= 84 && nextMatch.fieldKey !== suggestion.fieldKey) {
+        continue;
       }
-
-      seenAddr.add(targetAddr);
-      slots.push({
-        cellAddress: targetAddr,
-        row: r + 1,
-        col: targetCol,
-        labelText: rawText,
-        currentValue,
-        hasFormula,
-        formula,
-        referencesMaster: Boolean(formula && formulaReferencesSheet(formula, masterSheetName)),
-        suggestedFieldKey: suggestion.fieldKey,
-        confidence: suggestion.confidence,
-        enabled: !hasFormula, // Only enable direct fill on non-formula slots
-      });
     }
+
+    seenAddr.add(targetAddr);
+    slots.push({
+      cellAddress: targetAddr,
+      row: r + 1,
+      col: targetCol,
+      labelText: rawText,
+      currentValue,
+      hasFormula,
+      formula,
+      referencesMaster: Boolean(formula && formulaReferencesSheet(formula, masterSheetName)),
+      suggestedFieldKey: suggestion.fieldKey,
+      confidence: suggestion.confidence,
+      enabled: !hasFormula, // Only enable direct fill on non-formula slots
+    });
   }
 
+  slots.sort((a, b) => a.row - b.row || a.col - b.col);
   return slots;
 }
 
@@ -753,6 +902,7 @@ export async function analyzeExcelWorkbook(
 
     let totalFormulas = cellFormulaMap.size;
     for (const f of cellFormulaMap.values()) {
+      if (!f.includes("!")) continue;
       for (const other of sheetPaths) {
         if (other.name === sp.name) continue;
         if (formulaReferencesSheet(f, other.name)) {
@@ -769,6 +919,7 @@ export async function analyzeExcelWorkbook(
         if (cell?.f && !cellFormulaMap.has(key.toUpperCase())) {
           totalFormulas += 1;
           const f = String(cell.f);
+          if (!f.includes("!")) continue;
           for (const other of sheetPaths) {
             if (other.name === sp.name) continue;
             if (formulaReferencesSheet(f, other.name)) {
@@ -781,6 +932,36 @@ export async function analyzeExcelWorkbook(
     formulaCountsBySheet.set(sp.name, totalFormulas);
   }
 
+  // Memoize per-sheet structural analysis so scoring and final profile assembly never recompute the same sheet twice
+  const headerInfoBySheet = new Map<string, ReturnType<typeof detectHeaderRow>>();
+  const verticalInfoBySheet = new Map<string, ReturnType<typeof detectVerticalKeyValueSheet>>();
+  const horizColsBySheet = new Map<string, WorkbookColumnInfo[]>();
+
+  const getHeaderInfo = (name: string, ws: XLSX.WorkSheet) => {
+    let info = headerInfoBySheet.get(name);
+    if (!info) {
+      info = detectHeaderRow(ws);
+      headerInfoBySheet.set(name, info);
+    }
+    return info;
+  };
+  const getVerticalInfo = (name: string, ws: XLSX.WorkSheet, headerRow: number) => {
+    let info = verticalInfoBySheet.get(name);
+    if (!info) {
+      info = detectVerticalKeyValueSheet(ws, template, customSynonyms, headerRow);
+      verticalInfoBySheet.set(name, info);
+    }
+    return info;
+  };
+  const getHorizColumns = (name: string, ws: XLSX.WorkSheet, headerRow: number) => {
+    let cols = horizColsBySheet.get(name);
+    if (!cols) {
+      cols = extractMasterColumns(ws, headerRow, template, customSynonyms);
+      horizColsBySheet.set(name, cols);
+    }
+    return cols;
+  };
+
   // Score sheets to find the Master Data Sheet
   let bestMasterName = forcedMasterSheetName || sheetPaths[0]?.name || "";
   if (!forcedMasterSheetName) {
@@ -788,11 +969,11 @@ export async function analyzeExcelWorkbook(
     for (const sp of sheetPaths) {
       const ws = wb.Sheets[sp.name];
       if (!ws) continue;
-      const { headerRow, rowCount } = detectHeaderRow(ws);
-      const verticalCheck = detectVerticalKeyValueSheet(ws, template, customSynonyms);
+      const { headerRow, rowCount } = getHeaderInfo(sp.name, ws);
+      const verticalCheck = getVerticalInfo(sp.name, ws, headerRow);
       const cols = verticalCheck.isVertical
         ? verticalCheck.columns
-        : extractMasterColumns(ws, headerRow, template, customSynonyms);
+        : getHorizColumns(sp.name, ws, headerRow);
       const mappedCount = cols.filter((c) => Boolean(c.mappedFieldKey)).length;
       const incoming = incomingLinkCounts.get(sp.name) ?? 0;
       const hasMerges = (ws["!merges"]?.length ?? 0) > 0;
@@ -824,7 +1005,7 @@ export async function analyzeExcelWorkbook(
     await yieldUi();
     const ws = wb.Sheets[sp.name];
     if (!ws) continue;
-    const { headerRow, rowCount, colCount } = detectHeaderRow(ws);
+    const { headerRow, rowCount, colCount } = getHeaderInfo(sp.name, ws);
     const hasMergedCells = (ws["!merges"]?.length ?? 0) > 0;
     const hasDrawings = await sheetHasDrawingsOrMedia(zip, sp.xmlPath);
     const formulaCount = formulaCountsBySheet.get(sp.name) ?? 0;
@@ -867,14 +1048,14 @@ export async function analyzeExcelWorkbook(
 
     const verticalInfo =
       role === "master"
-        ? detectVerticalKeyValueSheet(ws, template, customSynonyms)
+        ? getVerticalInfo(sp.name, ws, headerRow)
         : { isVertical: false, columns: [], labelColCount: 0 };
     const layoutKind = role === "master" ? (verticalInfo.isVertical ? "vertical-kv" : "horizontal-table") : undefined;
     const columns =
       role === "master"
         ? verticalInfo.isVertical
           ? verticalInfo.columns
-          : extractMasterColumns(ws, headerRow, template, customSynonyms)
+          : getHorizColumns(sp.name, ws, headerRow)
         : [];
     const formSlots = role === "form" ? extractFormSlots(ws, template, bestMasterName, customSynonyms) : [];
 
@@ -946,6 +1127,7 @@ export async function analyzeExcelWorkbook(
     }
     for (const key of Object.keys(ws)) {
       if (key.startsWith("!")) continue;
+      if (fMap?.has(key.toUpperCase())) continue;
       const cell = ws[key] as XLSX.CellObject | undefined;
       if (cell?.f) processFormulaCell(key, String(cell.f));
     }

@@ -290,48 +290,81 @@ function createFormulaEvaluator(
   const getWs = (name: string): XLSX.WorkSheet | undefined =>
     sheetCache.get(name) || sheetCache.get(name.toLowerCase());
 
+  const dimCache = new Map<XLSX.WorkSheet, { maxRow: number; maxCol: number }>();
   const getRangeDim = (ws: XLSX.WorkSheet): { maxRow: number; maxCol: number } => {
+    const cached = dimCache.get(ws);
+    if (cached) return cached;
     const ref = ws["!ref"];
-    if (!ref) return { maxRow: 0, maxCol: 0 };
+    if (!ref) {
+      const zero = { maxRow: 0, maxCol: 0 };
+      dimCache.set(ws, zero);
+      return zero;
+    }
     const decoded = XLSX.utils.decode_range(ref);
-    return { maxRow: decoded.e.r, maxCol: decoded.e.c };
+    if (decoded.e.r <= 2000 && decoded.e.c <= 256) {
+      const res = { maxRow: decoded.e.r, maxCol: decoded.e.c };
+      dimCache.set(ws, res);
+      return res;
+    }
+    let maxRow = 0;
+    let maxCol = 0;
+    for (const key of Object.keys(ws)) {
+      if (key.startsWith("!")) continue;
+      const cell = ws[key] as XLSX.CellObject | undefined;
+      if (!cell) continue;
+      if (cell.f || (cell.v !== undefined && cell.v !== null && String(cell.v).trim() !== "")) {
+        const pos = XLSX.utils.decode_cell(key);
+        if (pos.r > maxRow) maxRow = pos.r;
+        if (pos.c > maxCol) maxCol = pos.c;
+      }
+    }
+    const res = { maxRow, maxCol };
+    dimCache.set(ws, res);
+    return res;
   };
+
+  const topLevelCellCache = new Map<string, string>();
+  const topLevelExprCache = new Map<string, string>();
 
   const getRawCell = (sheetName: string, row: number, col: number, depth: number): string => {
     if (depth > 8) return "";
+    const cellKey = depth === 0 ? `${sheetName}\0${row}\0${col}` : "";
+    if (depth === 0) {
+      const cached = topLevelCellCache.get(cellKey);
+      if (cached !== undefined) return cached;
+    }
+
+    const cacheAndReturn = (val: string): string => {
+      if (depth === 0) topLevelCellCache.set(cellKey, val);
+      return val;
+    };
 
     const isMaster = sheetName.toLowerCase() === masterSheetName.toLowerCase();
     // Vertical KV Data sheet: resolve exact row:col value cell cleanly without leaking across rows
     if (isMaster && injected.isVerticalKv && injectedRowIndex !== null) {
       const exactKey = `${row}:${col}`;
       if (injected.cells.has(exactKey)) {
-        return injected.cells.get(exactKey) ?? "";
-      }
-      // If this cell is a mapped value column whose field is blank for the current applicant, return ""
-      if (isolateToSingleRecord && col > 0) {
-        const leftKey = `${row}:${col - 1}`;
-        // Still allow reading static labels or untouched cells below
-        void leftKey;
+        return cacheAndReturn(injected.cells.get(exactKey) ?? "");
       }
     } else if (isMaster && injectedRowIndex !== null && row >= headerRowCount) {
       // Horizontal table Master sheet: isolate ALL Master Sheet data rows to the single selected record
       if (isolateToSingleRecord || row === injectedRowIndex) {
-        return injected.cols.get(col) ?? "";
+        return cacheAndReturn(injected.cols.get(col) ?? "");
       }
     }
 
     const ws = getWs(sheetName);
-    if (!ws) return "";
+    if (!ws) return cacheAndReturn("");
     const addr = XLSX.utils.encode_cell({ r: row, c: col });
     const cell = ws[addr] as XLSX.CellObject | undefined;
-    if (!cell) return "";
+    if (!cell) return cacheAndReturn("");
     if (cell.f) {
       const evaluated = evalExpr(cell.f, sheetName, depth + 1);
-      if (evaluated !== "") return evaluated;
+      if (evaluated !== "") return cacheAndReturn(evaluated);
     }
-    if (cell.w !== undefined && cell.w !== null) return String(cell.w);
-    if (cell.v !== undefined && cell.v !== null) return String(cell.v);
-    return "";
+    if (cell.w !== undefined && cell.w !== null) return cacheAndReturn(String(cell.w));
+    if (cell.v !== undefined && cell.v !== null) return cacheAndReturn(String(cell.v));
+    return cacheAndReturn("");
   };
 
   const countNonEmptyInRange = (rawRange: string, currentSheet: string, depth: number): number => {
@@ -358,7 +391,7 @@ function createFormulaEvaluator(
       const c2 = colLettersToIndex(colOnly[2].toUpperCase());
       let count = 0;
       const limitRow = Math.max(dim.maxRow, injectedRowIndex ?? 0);
-      for (let r = 0; r <= Math.min(limitRow, 5000); r++) {
+      for (let r = 0; r <= limitRow; r++) {
         for (let c = c1; c <= c2; c++) {
           if (getRawCell(sheet, r, c, depth + 1).trim() !== "") count += 1;
         }
@@ -373,8 +406,9 @@ function createFormulaEvaluator(
       const r1 = parseInt(std[2], 10) - 1;
       const c2 = colLettersToIndex(std[3].toUpperCase());
       const r2 = parseInt(std[4], 10) - 1;
+      const boundedR2 = Math.min(r2, Math.max(dim.maxRow, r1));
       let count = 0;
-      for (let r = r1; r <= Math.min(r2, 5000); r++) {
+      for (let r = r1; r <= boundedR2; r++) {
         for (let c = c1; c <= c2; c++) {
           if (getRawCell(sheet, r, c, depth + 1).trim() !== "") count += 1;
         }
@@ -400,12 +434,14 @@ function createFormulaEvaluator(
     const clean = rangePart.replace(/\$/g, "");
     const std = clean.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
     if (!std) return 0;
+    const ws = getWs(sheet);
+    const dim = ws ? getRangeDim(ws) : { maxRow: 0, maxCol: 0 };
     const c1 = colLettersToIndex(std[1].toUpperCase());
     const r1 = parseInt(std[2], 10) - 1;
     const c2 = colLettersToIndex(std[3].toUpperCase());
-    const r2 = parseInt(std[4], 10) - 1;
+    const r2 = Math.min(parseInt(std[4], 10) - 1, Math.max(dim.maxRow, r1));
     let total = 0;
-    for (let r = r1; r <= Math.min(r2, 5000); r++) {
+    for (let r = r1; r <= r2; r++) {
       for (let c = c1; c <= c2; c++) {
         const num = Number(getRawCell(sheet, r, c, depth + 1).replace(/,/g, ""));
         if (Number.isFinite(num)) total += num;
@@ -416,23 +452,32 @@ function createFormulaEvaluator(
 
   const evalExpr = (raw: string, currentSheet: string, depth: number): string => {
     if (depth > 8) return "";
+    const topKey = depth === 0 ? `${currentSheet}\0${raw}` : "";
+    if (depth === 0) {
+      const cached = topLevelExprCache.get(topKey);
+      if (cached !== undefined) return cached;
+    }
+    const storeExpr = (val: string): string => {
+      if (depth === 0) topLevelExprCache.set(topKey, val);
+      return val;
+    };
     const expr = raw.trim().replace(/^=/, "");
-    if (!expr) return "";
+    if (!expr) return storeExpr("");
 
     // String literal
     if (expr.startsWith('"') && expr.endsWith('"') && !expr.slice(1, -1).includes('"')) {
-      return expr.slice(1, -1);
+      return storeExpr(expr.slice(1, -1));
     }
 
     // Numeric literal
     if (/^-?\d+(?:\.\d+)?$/.test(expr)) {
-      return expr;
+      return storeExpr(expr);
     }
 
     // Concatenation operator &
     const concatParts = splitTopLevelConcat(expr);
     if (concatParts.length > 1) {
-      return concatParts.map((p) => evalExpr(p, currentSheet, depth + 1)).join("");
+      return storeExpr(concatParts.map((p) => evalExpr(p, currentSheet, depth + 1)).join(""));
     }
 
     // Function calls
@@ -600,8 +645,10 @@ function createFormulaEvaluator(
               const c1 = colLettersToIndex(std[1].toUpperCase());
               const r1 = parseInt(std[2], 10) - 1;
               const c2 = colLettersToIndex(std[3].toUpperCase());
-              const r2 = parseInt(std[4], 10) - 1;
-              for (let r = r1; r <= Math.min(r2, 5000); r++) {
+              const wsRange = getWs(sheet);
+              const wsDim = wsRange ? getRangeDim(wsRange) : { maxRow: r1, maxCol: c1 };
+              const r2 = Math.min(parseInt(std[4], 10) - 1, Math.max(wsDim.maxRow, r1));
+              for (let r = r1; r <= r2; r++) {
                 for (let c = c1; c <= c2; c++) {
                   const s = getRawCell(sheet, r, c, depth + 1).replace(/,/g, "").trim();
                   if (s !== "" && Number.isFinite(Number(s))) nums.push(Number(s));
@@ -698,7 +745,8 @@ function createFormulaEvaluator(
           const c1 = colLettersToIndex((colOnly ? colOnly[1] : std![1]).toUpperCase());
           const c2 = colLettersToIndex((colOnly ? colOnly[2] : std![3]).toUpperCase());
           const r1 = std ? parseInt(std[2], 10) - 1 : 0;
-          const r2 = std ? Math.min(parseInt(std[4], 10) - 1, 5000) : Math.min(getRangeDim(wsTarget).maxRow, 5000);
+          const dimMaxR = getRangeDim(wsTarget).maxRow;
+          const r2 = std ? Math.min(parseInt(std[4], 10) - 1, Math.max(dimMaxR, r1)) : dimMaxR;
           const isMasterTarget = targetSheet.toLowerCase() === masterSheetName.toLowerCase();
           if (isMasterTarget && isolateToSingleRecord && injectedRowIndex !== null && c1 === c2) {
             return String(headerRowCount - r1 + 1);
@@ -773,7 +821,8 @@ function createFormulaEvaluator(
         if (wsTarget && (colOnly || std)) {
           const cStart = colLettersToIndex((colOnly ? colOnly[1] : std![1]).toUpperCase());
           const rStart = std ? parseInt(std[2], 10) - 1 : 0;
-          const rEnd = std ? Math.min(parseInt(std[4], 10) - 1, 5000) : Math.min(getRangeDim(wsTarget).maxRow, 5000);
+          const dimMaxR = getRangeDim(wsTarget).maxRow;
+          const rEnd = std ? Math.min(parseInt(std[4], 10) - 1, Math.max(dimMaxR, rStart)) : dimMaxR;
           const isMasterTarget = targetSheet.toLowerCase() === masterSheetName.toLowerCase();
           if (isMasterTarget && isolateToSingleRecord && injectedRowIndex !== null) {
             return getRawCell(targetSheet, headerRowCount, cStart + colIdxOffset, depth + 1);
@@ -796,10 +845,10 @@ function createFormulaEvaluator(
     // Simple cell reference
     const ref = parseFullRef(expr, currentSheet);
     if (ref) {
-      return getRawCell(ref.sheet, ref.row, ref.col, depth + 1);
+      return storeExpr(getRawCell(ref.sheet, ref.row, ref.col, depth + 1));
     }
 
-    return "";
+    return storeExpr("");
   };
 
   return { evalExpr, getRawCell };
@@ -846,6 +895,61 @@ export interface RenderFormsOptions {
   targetRowOverride?: number;
 }
 
+const parsedWorkbookCache = new WeakMap<ArrayBuffer, XLSX.WorkBook>();
+
+function getReadOnlyWorkbook(sourceBuffer: ArrayBuffer): XLSX.WorkBook {
+  let wb = parsedWorkbookCache.get(sourceBuffer);
+  if (!wb) {
+    wb = XLSX.read(sourceBuffer.slice(0), {
+      type: "array",
+      cellFormula: true,
+      cellStyles: true,
+      sheetStubs: true,
+    });
+    parsedWorkbookCache.set(sourceBuffer, wb);
+  }
+  return wb;
+}
+
+function computePopulatedSheetBounds(
+  ws: XLSX.WorkSheet,
+  range: XLSX.Range,
+  sheetVisuals?: WorkbookSheetVisuals
+): { maxRow: number; maxCol: number } {
+  if (range.e.r <= 1000 && range.e.c <= 256) {
+    return { maxRow: range.e.r, maxCol: range.e.c };
+  }
+  let maxRow = 0;
+  let maxCol = 0;
+  for (const key of Object.keys(ws)) {
+    if (key.startsWith("!")) continue;
+    const cell = ws[key] as XLSX.CellObject | undefined;
+    if (!cell) continue;
+    if (cell.f || (cell.v !== undefined && cell.v !== null && String(cell.v).trim() !== "")) {
+      const pos = XLSX.utils.decode_cell(key);
+      if (pos.r > maxRow) maxRow = pos.r;
+      if (pos.c > maxCol) maxCol = pos.c;
+    }
+  }
+  if (sheetVisuals?.cellStyleByAddr) {
+    for (const addr of Object.keys(sheetVisuals.cellStyleByAddr)) {
+      const pos = XLSX.utils.decode_cell(addr);
+      if (pos.r <= 50000 && pos.r > maxRow) maxRow = pos.r;
+      if (pos.c <= 1024 && pos.c > maxCol) maxCol = pos.c;
+    }
+  }
+  for (const img of sheetVisuals?.images ?? []) {
+    const rEnd = img.toRow ?? img.fromRow;
+    const cEnd = img.toCol ?? img.fromCol;
+    if (rEnd > maxRow) maxRow = rEnd;
+    if (cEnd > maxCol) maxCol = cEnd;
+  }
+  return {
+    maxRow: Math.min(range.e.r, maxRow),
+    maxCol: Math.min(range.e.c, maxCol),
+  };
+}
+
 /**
  * Renders selected Excel workbook sheets into paginated, previewable HTML table models
  * with live formula evaluation, strict blank preservation, and one-click per-form/per-field filtering — 100% offline.
@@ -864,12 +968,7 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
   } = opts;
   if (selectedSheetNames.length === 0) return [];
 
-  const wb = XLSX.read(sourceBuffer.slice(0), {
-    type: "array",
-    cellFormula: true,
-    cellStyles: true,
-    sheetStubs: true,
-  });
+  const wb = getReadOnlyWorkbook(sourceBuffer);
 
   const masterInfo = profile.sheets.find((s) => s.name === profile.masterSheetName);
   const masterWs = wb.Sheets[profile.masterSheetName];
@@ -942,14 +1041,15 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
       const colMeta = ws["!cols"] || [];
       const merges = ws["!merges"] || [];
 
+      const sheetBounds = computePopulatedSheetBounds(ws, range, sheetVisuals);
       for (const areaStr of areaList) {
       let startRow = 0;
       let startCol = 0;
-      let maxRow = Math.min(
-        Math.max(range.e.r, sheetName === profile.masterSheetName && injectedRowIdx !== null ? injectedRowIdx : 0),
-        1000
+      let maxRow = Math.max(
+        sheetBounds.maxRow,
+        sheetName === profile.masterSheetName && injectedRowIdx !== null ? injectedRowIdx : 0
       );
-      let maxCol = Math.min(range.e.c, 256);
+      let maxCol = sheetBounds.maxCol;
 
       // Respect Excel's defined Print_Area strictly when using Excel print setup
       if (areaStr) {
@@ -957,8 +1057,8 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
           const pa = XLSX.utils.decode_range(areaStr);
           startRow = Math.max(0, pa.s.r);
           startCol = Math.max(0, pa.s.c);
-          maxRow = Math.min(Math.max(startRow, pa.e.r), 1000);
-          maxCol = Math.min(Math.max(startCol, pa.e.c), 256);
+          maxRow = Math.max(startRow, pa.e.r);
+          maxCol = Math.max(startCol, pa.e.c);
         } catch {
           // Ignore malformed print area
         }
