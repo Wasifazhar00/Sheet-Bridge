@@ -250,12 +250,13 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
   return (
     <div className="space-y-4">
       {/* Header Switcher */}
-      <div className="bg-white border border-[#E2E6EC] rounded-lg px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-0.5 bg-[#F1F5F9] rounded-md">
+      <div className="bg-white border border-[#E2E8F0] rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1 p-0.5 bg-[#E2E8F0]/60 rounded-lg">
           <button
             type="button"
             onClick={() => setTab("batch")}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors ${
+            title="View all queued PDFs waiting for review, approval, or transfer into Excel"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
               tab === "batch" ? "bg-white text-[#0F172A] shadow-sm" : "text-[#475569] hover:text-[#0F172A]"
             }`}
           >
@@ -265,7 +266,8 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
           <button
             type="button"
             onClick={() => setTab("history")}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors ${
+            title="View a timestamped audit log of every extraction, approval, Excel fill, and PDF export"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
               tab === "history" ? "bg-white text-[#0F172A] shadow-sm" : "text-[#475569] hover:text-[#0F172A]"
             }`}
           >
@@ -279,7 +281,8 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
             <button
               type="button"
               onClick={handleExportBatchCsv}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] whitespace-nowrap"
+              title="Download this batch queue summary as a CSV spreadsheet for daily branch reporting"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] whitespace-nowrap transition-colors"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               CSV
@@ -289,9 +292,10 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
               <button
                 type="button"
                 onClick={onApproveAllClean}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] whitespace-nowrap"
+                title="Approve every pending PDF that has zero errors or review warnings in one click"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] whitespace-nowrap transition-colors"
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                <ShieldCheck className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
                 Approve {cleanPendingCount} clean
               </button>
             )}
@@ -300,7 +304,8 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
               type="button"
               onClick={onTransferApprovedToSheet}
               disabled={approvedItems.length === 0 || isTransferringBatch}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
+              title="Append all approved queued customers as rows inside your local Master Sheet register"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap transition-colors"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
               Add {approvedItems.length} Approved to Sheet
@@ -311,7 +316,8 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                 type="button"
                 onClick={onTransferApprovedToWorkbook}
                 disabled={approvedItems.length === 0 || isTransferringBatch}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] disabled:opacity-45 whitespace-nowrap"
+                title="Write all approved batch records into your active Excel workbook (.xlsx) in one go"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] disabled:opacity-45 whitespace-nowrap transition-colors"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 {isTransferringBatch
@@ -325,18 +331,23 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
 
       {/* Batch Register Table */}
       {tab === "batch" && (
-        <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
+        <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
           {batchItems.length === 0 ? (
             <div className="px-6 py-14 text-center">
-              <p className="text-sm font-semibold text-[#0F172A]">No documents in batch queue</p>
-              <p className="mt-1.5 text-xs text-[#64748B] max-w-md mx-auto">
-                Drop one or multiple PDF account-opening forms on the Extract PDF screen. Every document appears here for review, duplicate checking, role assignment, operator approval, and safe batch transfer to Excel.
+              <div className="w-12 h-12 mx-auto rounded-xl bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center">
+                <ListChecks className="w-6 h-6" aria-hidden="true" />
+              </div>
+              <p className="mt-4 text-base font-semibold text-[#0F172A] tracking-tight">
+                No documents in batch queue
+              </p>
+              <p className="mt-1.5 text-xs text-[#64748B] max-w-md mx-auto leading-relaxed">
+                Drop one or multiple PDF forms in Extract PDF. Every document appears here for review, duplicate checking, approval, and safe transfer to Excel.
               </p>
             </div>
           ) : (
             <>
-              {/* Filter + Search + Live KPI Summary */}
-              <div className="px-4 py-3 border-b border-[#ECEFF4] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-3">
+              {/* Filter + Search + Live Summary */}
+              <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
@@ -345,10 +356,10 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                       value={batchSearch}
                       onChange={(e) => setBatchSearch(e.target.value)}
                       placeholder="Filter file, CNIC, account..."
-                      className="w-48 sm:w-56 pl-8 pr-2.5 py-1.5 text-xs bg-white border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                      className="w-48 sm:w-56 pl-8 pr-2.5 py-1.5 text-xs bg-white border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
                     />
                   </div>
-                  <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md">
+                  <div className="flex items-center gap-0.5 p-0.5 bg-[#E2E8F0]/60 rounded-lg">
                     {(
                       [
                         { id: "all", label: `All (${batchItems.length})` },
@@ -362,7 +373,8 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                         key={f.id}
                         type="button"
                         onClick={() => setBatchFilter(f.id)}
-                        className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                        title={`Show only ${f.id === "all" ? "all queued PDFs" : f.id === "issues" ? "PDFs with errors or warnings" : f.id === "transferred" ? "already transferred PDFs" : `${f.id} PDFs`}`}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
                           batchFilter === f.id
                             ? "bg-white text-[#0F172A] shadow-sm"
                             : "text-[#475569] hover:text-[#0F172A]"
@@ -384,7 +396,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
-                  <thead className="bg-[#FAFBFD] border-b border-[#ECEFF4]">
+                  <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0]">
                     <tr>
                       <th className="py-2.5 px-4 font-medium text-[#64748B]">Document</th>
                       <th className="py-2.5 px-3 font-medium text-[#64748B]">Applicant Role</th>
@@ -414,7 +426,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                           "";
                         const dupReason = duplicateReasons.get(item.id);
                         return (
-                          <tr key={item.id} className={dupReason ? "bg-[#FFFBEB]/60 hover:bg-[#FEF3C7]/40" : "hover:bg-[#FAFBFD]"}>
+                          <tr key={item.id} className={dupReason ? "bg-[#FFFBEB]/60 hover:bg-[#FEF3C7]/40" : "hover:bg-[#F8FAFC]"}>
                             <td className="py-2.5 px-4 font-medium text-[#0F172A] max-w-[210px]">
                               <p className="truncate">{item.fileName}</p>
                               <p className="text-[11px] font-normal text-[#64748B] tabular-nums">
@@ -430,7 +442,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                                 disabled={item.status === "transferred"}
                                 onChange={(e) => onUpdateBatchItemRole(item.id, e.target.value as ApplicantRole)}
                                 aria-label={`Applicant role for ${item.fileName}`}
-                                className="px-2 py-1 text-[11px] text-[#334155] bg-white border border-[#E2E6EC] rounded disabled:opacity-60"
+                                className="px-2 py-1 text-[11px] text-[#334155] bg-white border border-[#E2E8F0] rounded-lg disabled:opacity-60 focus:outline-none focus:border-[#0C6B41]"
                               >
                                 {APPLICANT_ROLES.map((role) => (
                                   <option key={role} value={role}>
@@ -442,7 +454,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                                 <p
                                   title={item.incomeStatus.reason}
                                   className={`mt-1 text-[10px] font-medium ${
-                                    item.incomeStatus.isDependent ? "text-[#B45309]" : "text-[#106C43]"
+                                    item.incomeStatus.isDependent ? "text-[#B45309]" : "text-[#0C6B41]"
                                   }`}
                                 >
                                   {item.incomeStatus.statusLabel}
@@ -475,7 +487,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                                     {item.warningCount} review
                                   </span>
                                 ) : (
-                                  <span className="text-[#106C43] font-medium block">Valid</span>
+                                  <span className="text-[#0C6B41] font-medium block">Valid</span>
                                 )}
                                 {dupReason && (
                                   <span className="text-[10px] font-medium text-[#B45309] block">
@@ -491,7 +503,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                               <span
                                 className={`text-[11px] font-medium ${
                                   item.status === "transferred" || item.status === "approved"
-                                    ? "text-[#106C43]"
+                                    ? "text-[#0C6B41]"
                                     : item.status === "needs-ocr"
                                     ? "text-[#991B1B]"
                                     : "text-[#64748B]"
@@ -506,7 +518,8 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => onReviewBatchItem(item)}
-                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded hover:bg-[#F1F5F9]"
+                                    title="Open this PDF inside Extract PDF to inspect, fix, or teach its extracted fields"
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F1F5F9]"
                                   >
                                     <Eye className="w-3 h-3" />
                                     Review
@@ -517,7 +530,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                                     type="button"
                                     onClick={() => onReprintBatchItem(item)}
                                     title="Re-open saved customer in Forms PDF to edit fields or regenerate packet without re-uploading PDF"
-                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded hover:bg-[#DCFCE7]"
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] rounded-md hover:bg-[#DEF2E7]"
                                   >
                                     <Printer className="w-3 h-3" />
                                     Forms
@@ -527,7 +540,8 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => onApproveBatchItem(item.id)}
-                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#106C43] bg-[#ECFDF3] rounded hover:bg-[#D1FAE5]"
+                                    title="Mark this customer record as verified and ready to transfer into Excel"
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#0C6B41] bg-[#EDF7F2] rounded-md hover:bg-[#DEF2E7]"
                                   >
                                     <Check className="w-3 h-3" />
                                     Approve
@@ -536,6 +550,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => onRemoveBatchItem(item.id)}
+                                  title={`Remove "${item.fileName}" from this batch queue (does not affect already-exported Excel files)`}
                                   aria-label={`Remove ${item.fileName}`}
                                   className="p-1 text-[#94A3B8] hover:text-[#DC2626]"
                                 >
@@ -550,13 +565,14 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                   </tbody>
                 </table>
               </div>
-              <div className="px-4 py-2.5 border-t border-[#ECEFF4] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
+              <div className="px-4 py-2.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
                 <span>
                   Human-controlled transfer: only approved records move into Excel · Use Alt+← / Alt+→ inside Extract view to step through queued PDFs.
                 </span>
                 <button
                   type="button"
                   onClick={onClearBatch}
+                  title="Remove all items from this batch queue to start a fresh set of PDFs"
                   className="text-[#64748B] hover:text-[#DC2626]"
                 >
                   Clear queue
@@ -569,8 +585,8 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
 
       {/* Activity History Audit Log */}
       {tab === "history" && (
-        <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
-          <div className="px-4 py-3 border-b border-[#ECEFF4] flex flex-wrap items-center justify-between gap-2">
+        <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
               <div className="relative flex-1 max-w-xs">
                 <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -579,14 +595,14 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                   value={historyFilter}
                   onChange={(e) => setHistoryFilter(e.target.value)}
                   placeholder="Search actions or files..."
-                  className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                  className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41] focus:bg-white"
                 />
               </div>
               <select
                 value={actionFilter}
                 onChange={(e) => setActionFilter(e.target.value)}
                 aria-label="Filter by action"
-                className="px-2.5 py-1.5 text-xs bg-white border border-[#D4DAE3] rounded-md"
+                className="px-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
               >
                 <option value="all">All events</option>
                 {Object.entries(ACTION_LABELS).map(([k, label]) => (
@@ -602,7 +618,8 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                 <button
                   type="button"
                   onClick={handleExportHistoryCsv}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC]"
+                  title="Download the timestamped activity history log as a CSV spreadsheet for audit records"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC]"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   Export CSV
@@ -610,6 +627,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                 <button
                   type="button"
                   onClick={onClearActivityLog}
+                  title="Clear all saved activity history entries from this device"
                   className="text-xs text-[#64748B] hover:text-[#DC2626]"
                 >
                   Clear log
@@ -625,25 +643,25 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
           ) : (
             <div className="overflow-x-auto max-h-[540px]">
               <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-[#FAFBFD] border-b border-[#ECEFF4] sticky top-0 z-10">
+                <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] sticky top-0 z-10">
                   <tr>
-                    <th className="py-2 px-4 font-medium text-[#64748B] w-40">Time</th>
-                    <th className="py-2 px-3 font-medium text-[#64748B] w-36">Action</th>
-                    <th className="py-2 px-3 font-medium text-[#64748B]">Details</th>
-                    <th className="py-2 px-4 font-medium text-[#64748B]">Target</th>
+                    <th className="py-2.5 px-4 font-medium text-[#64748B] w-40">Time</th>
+                    <th className="py-2.5 px-3 font-medium text-[#64748B] w-36">Action</th>
+                    <th className="py-2.5 px-3 font-medium text-[#64748B]">Details</th>
+                    <th className="py-2.5 px-4 font-medium text-[#64748B]">Target</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1F5F9]">
                   {filteredHistory.map((entry) => (
-                    <tr key={entry.id} className="hover:bg-[#FAFBFD]">
-                      <td className="py-2 px-4 font-mono text-[11px] text-[#64748B] whitespace-nowrap">
+                    <tr key={entry.id} className="hover:bg-[#F8FAFC]">
+                      <td className="py-2.5 px-4 font-mono text-[11px] text-[#64748B] whitespace-nowrap">
                         {new Date(entry.timestamp).toLocaleString()}
                       </td>
-                      <td className="py-2 px-3 font-medium text-[#0F172A] whitespace-nowrap">
+                      <td className="py-2.5 px-3 font-medium text-[#0F172A] whitespace-nowrap">
                         {ACTION_LABELS[entry.action] || entry.action}
                       </td>
-                      <td className="py-2 px-3 text-[#334155]">{entry.summary}</td>
-                      <td className="py-2 px-4 font-mono text-[11px] text-[#64748B] truncate max-w-[180px]">
+                      <td className="py-2.5 px-3 text-[#334155]">{entry.summary}</td>
+                      <td className="py-2.5 px-4 font-mono text-[11px] text-[#64748B] truncate max-w-[180px]">
                         {entry.target || "—"}
                       </td>
                     </tr>

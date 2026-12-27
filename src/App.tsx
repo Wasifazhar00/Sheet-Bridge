@@ -1,7 +1,9 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpen,
   FileSpreadsheet,
   FileText,
+  HelpCircle,
   Layers,
   ListChecks,
   Menu,
@@ -133,6 +135,7 @@ import {
   saveTemplates,
 } from "./utils/storage";
 import { ExtractView } from "./components/ExtractView";
+import { HoverTooltip } from "./components/HoverTooltip";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { TaskProgressOverlay } from "./components/TaskProgressOverlay";
 
@@ -154,15 +157,19 @@ const FieldRulesView = lazy(() =>
 const PortableWindowsView = lazy(() =>
   import("./components/PortableWindowsView").then((m) => ({ default: m.PortableWindowsView }))
 );
+const HelpManualView = lazy(() =>
+  import("./components/HelpManualView").then((m) => ({ default: m.HelpManualView }))
+);
 
-const NAV_ITEMS: { id: AppView; label: string; icon: typeof FileText }[] = [
-  { id: "extract", label: "Extract PDF", icon: FileText },
-  { id: "batch", label: "Batch & Log", icon: ListChecks },
-  { id: "workbook", label: "Workbook (.xlsx)", icon: Layers },
-  { id: "forms", label: "Forms PDF", icon: Printer },
-  { id: "sheet", label: "Master Sheet", icon: FileSpreadsheet },
-  { id: "rules", label: "Rules & Memory", icon: SlidersHorizontal },
-  { id: "portable", label: "Windows & Offline", icon: Monitor },
+const NAV_ITEMS: { id: AppView; label: string; icon: typeof FileText; tip: string }[] = [
+  { id: "extract", label: "Extract PDF", icon: FileText, tip: "Upload customer PDFs, inspect extracted fields side-by-side, run AI Check, and fill your workbook" },
+  { id: "batch", label: "Batch & Log", icon: ListChecks, tip: "Review queued multi-PDF batches, approve clean records, transfer in bulk, and inspect activity logs" },
+  { id: "workbook", label: "Workbook (.xlsx)", icon: Layers, tip: "Upload and study your real Excel workbook, map/audit columns, fill data surgically, or clear workspace" },
+  { id: "forms", label: "Forms PDF", icon: Printer, tip: "Select account packet form sheets, quick-edit records, preview forms, and export/print filled PDFs" },
+  { id: "sheet", label: "Master Sheet", icon: FileSpreadsheet, tip: "View, search, sort, edit inline, import, or export your saved customer register rows" },
+  { id: "rules", label: "Rules & Memory", icon: SlidersHorizontal, tip: "Edit templates, field anchors, regex rules, learned PDF memory, and blocked column mappings" },
+  { id: "portable", label: "Windows & Offline", icon: Monitor, tip: "Check offline readiness, open portable data folder, and export/import verified .json backups" },
+  { id: "help", label: "Help & Manual", icon: BookOpen, tip: "Open the step-by-step User Manual, every-button guide, Mini Brain rules, shortcuts, and FAQ" },
 ];
 
 const VIEW_TITLES: Record<AppView, string> = {
@@ -173,6 +180,7 @@ const VIEW_TITLES: Record<AppView, string> = {
   sheet: "Master Sheet",
   rules: "Rules & Memory",
   portable: "Windows & Offline",
+  help: "User Manual & Help",
 };
 
 interface ElectronPortableStateApi {
@@ -2563,160 +2571,214 @@ export default function App() {
   }, []);
 
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex bg-[#F6F7F9] text-[#0F172A]">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex bg-[#F4F6F8] text-[#0F172A]">
       <TaskProgressOverlay progress={taskProgress} />
 
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-30 bg-slate-900/35 lg:hidden"
+          className="fixed inset-0 z-30 bg-slate-900/30 backdrop-blur-[1px] lg:hidden"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-[236px] bg-white border-r border-[#E2E6EC] flex flex-col shrink-0 transition-transform duration-200 lg:static lg:translate-x-0 ${
-          sidebarOpen ? "translate-x-0" : "-translate-x-full"
+        className={`fixed inset-y-0 left-0 z-40 w-[244px] bg-white border-r border-[#E2E8F0] flex flex-col shrink-0 transition-transform duration-200 lg:static lg:translate-x-0 ${
+          sidebarOpen ? "translate-x-0 shadow-xl lg:shadow-none" : "-translate-x-full"
         }`}
       >
-        <div className="h-14 px-5 border-b border-[#E2E6EC] flex items-center justify-between shrink-0">
+        <div className="h-[60px] px-5 border-b border-[#EEF2F6] flex items-center justify-between shrink-0">
           <button
             type="button"
             onClick={() => {
               setView("extract");
               setSidebarOpen(false);
             }}
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
+            title="Return to the Extract PDF home screen to load a new PDF or continue reviewing fields."
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 group"
           >
             <img
               src={`${(typeof import.meta !== "undefined" && import.meta.env?.BASE_URL) || "/"}icon.svg`}
               alt=""
-              className="w-6 h-6 rounded"
+              className="w-7 h-7 rounded-lg shadow-xs ring-1 ring-black/5"
               referrerPolicy="no-referrer"
             />
-            <span className="text-[15px] font-bold tracking-tight text-[#0F172A]">
+            <span className="text-[15px] font-bold tracking-tight text-[#0F172A] group-hover:text-[#0C6B41] transition-colors">
               SheetBridge
             </span>
           </button>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
+            title="Close the navigation menu sidebar"
             aria-label="Close navigation"
-            className="lg:hidden p-1 text-[#64748B] hover:text-[#0F172A]"
+            className="lg:hidden p-1.5 text-[#475569] hover:text-[#0F172A] rounded-md hover:bg-[#F1F5F9]"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item, navIdx) => {
-            const Icon = item.icon;
-            const active = view === item.id;
-            const showDivider = item.id === "portable";
-            return (
-              <div key={item.id}>
-                {showDivider && (
-                  <div className="my-2.5 pt-2.5 border-t border-[#ECEFF4] px-3 text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-                    Tools
-                  </div>
-                )}
+        <nav className="flex-1 px-3 py-4 overflow-y-auto space-y-5">
+          <div className="space-y-0.5">
+            <p className="px-3 pb-1.5 text-[11px] font-medium text-[#94A3B8]">
+              Workspace
+            </p>
+            {NAV_ITEMS.filter((i) => !["portable", "help"].includes(i.id)).map((item) => {
+              const navIdx = NAV_ITEMS.indexOf(item);
+              const Icon = item.icon;
+              const active = view === item.id;
+              const count =
+                item.id === "batch"
+                  ? batchItems.length
+                  : item.id === "workbook"
+                  ? workbookProfiles.length
+                  : item.id === "sheet"
+                  ? rows.length
+                  : item.id === "rules"
+                  ? learnedRules.length
+                  : 0;
+              return (
                 <button
+                  key={item.id}
                   type="button"
-                  title={`${item.label} (Ctrl+${navIdx + 1})`}
+                  title={`${item.tip} (Ctrl+${navIdx + 1})`}
                   onClick={() => {
                     setView(item.id);
                     setSidebarOpen(false);
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-sm rounded-md transition-colors whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-[13px] rounded-lg transition-colors whitespace-nowrap ${
                     active
-                      ? "bg-[#ECFDF3] text-[#106C43] font-semibold"
-                      : "text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] font-medium"
+                      ? "bg-[#EDF7F2] text-[#0C6B41] font-semibold"
+                      : "text-[#475569] hover:bg-[#F4F6F8] hover:text-[#0F172A] font-medium"
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${active ? "text-[#0C6B41]" : "text-[#64748B]"}`}
+                      aria-hidden="true"
+                    />
                     <span className="truncate">{item.label}</span>
                   </span>
-                  {item.id === "batch" && batchItems.length > 0 && (
-                    <span className="text-xs font-mono tabular-nums text-[#106C43]">
-                      {batchItems.length}
-                    </span>
-                  )}
-                  {item.id === "workbook" && workbookProfiles.length > 0 && (
-                    <span className="text-xs font-mono tabular-nums text-[#106C43]">
-                      {workbookProfiles.length}
-                    </span>
-                  )}
-                  {item.id === "sheet" && rows.length > 0 && (
-                    <span className="text-xs font-mono tabular-nums text-[#64748B]">
-                      {rows.length}
-                    </span>
-                  )}
-                  {item.id === "rules" && learnedRules.length > 0 && (
-                    <span className="text-xs font-mono tabular-nums text-[#106C43]">
-                      {learnedRules.length}
+                  {count > 0 && (
+                    <span
+                      className={`text-[11px] font-mono tabular-nums ${
+                        active ? "text-[#0C6B41]" : "text-[#94A3B8]"
+                      }`}
+                    >
+                      {count}
                     </span>
                   )}
                 </button>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
+
+          <div className="space-y-0.5 pt-4 border-t border-[#EEF2F6]">
+            <p className="px-3 pb-1.5 text-[11px] font-medium text-[#94A3B8]">
+              System &amp; Guide
+            </p>
+            {NAV_ITEMS.filter((i) => ["portable", "help"].includes(i.id)).map((item) => {
+              const navIdx = NAV_ITEMS.indexOf(item);
+              const Icon = item.icon;
+              const active = view === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  title={`${item.tip} (Ctrl+${navIdx + 1})`}
+                  onClick={() => {
+                    setView(item.id);
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-[13px] rounded-lg transition-colors whitespace-nowrap ${
+                    active
+                      ? "bg-[#EDF7F2] text-[#0C6B41] font-semibold"
+                      : "text-[#475569] hover:bg-[#F4F6F8] hover:text-[#0F172A] font-medium"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${active ? "text-[#0C6B41]" : "text-[#64748B]"}`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </nav>
 
-        <div className="px-4 py-3.5 border-t border-[#ECEFF4] text-xs text-[#64748B] shrink-0">
+        <div className="px-4 py-3.5 border-t border-[#EEF2F6] text-[11px] text-[#64748B] shrink-0">
           {taskProgress?.active ? (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2 tabular-nums">
                 <span className="truncate text-[#0F172A] font-medium">{taskProgress.label}</span>
-                <span className="font-mono text-[#106C43] font-semibold">
+                <span className="font-mono text-[#0C6B41] font-semibold">
                   {Math.round(taskProgress.percent)}%
                 </span>
               </div>
-              <div className="h-1 w-full bg-[#E2E6EC] rounded-full overflow-hidden">
+              <div className="h-1.5 w-full bg-[#E2E8F0] rounded-full overflow-hidden">
                 <div
-                  className="h-full w-full bg-[#106C43] origin-left transition-transform duration-150"
+                  className="h-full w-full bg-[#0C6B41] origin-left transition-transform duration-150"
                   style={{ transform: `scaleX(${Math.max(0, Math.min(1, taskProgress.percent / 100))})` }}
                 />
               </div>
             </div>
           ) : (
-            <p className="leading-snug">
-              100% Offline Mini Brain · Ctrl+S Export
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate">Offline workspace</span>
+              <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">Ctrl+S</span>
+            </div>
           )}
         </div>
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0 lg:h-screen lg:overflow-hidden">
-        <header className="relative h-14 bg-white border-b border-[#E2E6EC] px-4 lg:px-6 flex items-center justify-between gap-4 shrink-0 sticky top-0 z-20">
+        <header className="relative h-[60px] bg-white/95 backdrop-blur-sm border-b border-[#E2E8F0] px-4 lg:px-7 flex items-center justify-between gap-6 shrink-0 sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
+              title="Open the navigation menu to switch screens"
               aria-label="Open navigation"
-              className="lg:hidden p-1.5 -ml-1.5 text-[#475569] hover:text-[#0F172A]"
+              className="lg:hidden p-1.5 -ml-1.5 text-[#475569] hover:text-[#0F172A] rounded-md hover:bg-[#F1F5F9]"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 min-w-0 text-sm">
-              <span className="hidden sm:inline text-[#64748B] whitespace-nowrap">
+            <div className="flex items-center gap-2 min-w-0 text-[13px]">
+              <span className="hidden sm:inline text-[#64748B] whitespace-nowrap truncate max-w-[260px]">
                 {activeTemplate.name}
               </span>
               <span className="hidden sm:inline text-[#CBD5E1]" aria-hidden="true">
                 /
               </span>
-              <h1 className="font-semibold text-[#0F172A] truncate">
+              <h1 className="text-[15px] font-semibold text-[#0F172A] truncate">
                 {VIEW_TITLES[view]}
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton />
             <button
               type="button"
+              onClick={() => setView("help")}
+              title="Open the complete step-by-step User Manual, every-button guide, shortcuts, and troubleshooting FAQ (Ctrl+8)"
+              aria-label="Open User Manual and Help"
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                view === "help"
+                  ? "bg-[#EDF7F2] text-[#0C6B41] border-[#BDE2CF]"
+                  : "bg-white text-[#334155] border-[#E2E8F0] hover:bg-[#F8FAFC] hover:border-[#CBD5E1]"
+              }`}
+            >
+              <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Help</span>
+            </button>
+            <button
+              type="button"
               onClick={handleExportExcel}
-              title="Export Master Sheet to Excel (Ctrl+S)"
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap shrink-0"
+              title="Download all saved Master Sheet customer rows as an Excel .xlsx file immediately (Ctrl+S)"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors whitespace-nowrap shrink-0 shadow-xs"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
               Export Excel
@@ -2725,9 +2787,9 @@ export default function App() {
 
           {/* Crisp top hairline determinate progress bar during active tasks */}
           {taskProgress?.active && (
-            <div className="absolute inset-x-0 bottom-0 h-[2px] bg-[#E2E6EC] overflow-hidden">
+            <div className="absolute inset-x-0 bottom-0 h-[2px] bg-[#E2E8F0] overflow-hidden">
               <div
-                className="h-full w-full bg-[#106C43] origin-left transition-transform duration-150"
+                className="h-full w-full bg-[#0C6B41] origin-left transition-transform duration-150"
                 style={{ transform: `scaleX(${Math.max(0, Math.min(1, taskProgress.percent / 100))})` }}
               />
             </div>
@@ -2738,7 +2800,7 @@ export default function App() {
           <div key={view} className="max-w-[1440px] w-full mx-auto animate-view-in">
           <Suspense
             fallback={
-              <div className="bg-white border border-[#E2E6EC] rounded-lg px-6 py-12 text-center text-xs text-[#64748B]">
+              <div className="bg-white border border-[#E2E8F0] rounded-lg px-6 py-12 text-center text-xs text-[#64748B]">
                 Loading {VIEW_TITLES[view]}...
               </div>
             }
@@ -2976,10 +3038,15 @@ export default function App() {
               onImportBackup={handleImportBackup}
             />
           )}
+
+          {view === "help" && (
+            <HelpManualView onNavigate={(next) => setView(next)} />
+          )}
           </Suspense>
           </div>
         </main>
       </div>
+      <HoverTooltip />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 export type FieldType = "text" | "number" | "currency" | "date" | "email" | "phone";
 
-export type AppView = "extract" | "batch" | "workbook" | "forms" | "sheet" | "rules" | "portable";
+export type AppView = "extract" | "batch" | "workbook" | "forms" | "sheet" | "rules" | "portable" | "help";
 
 export type ApplicantRole =
   | "Primary Applicant"

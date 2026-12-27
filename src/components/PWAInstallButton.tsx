@@ -15,7 +15,8 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={install}
-        className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F1F4F8] transition-colors whitespace-nowrap shrink-0"
+        title="Install SheetBridge as a standalone offline app window on your desktop or taskbar"
+        className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F1F4F8] transition-colors whitespace-nowrap shrink-0"
       >
         <Download className="w-3.5 h-3.5" aria-hidden="true" />
         Install App
@@ -29,7 +30,8 @@ export const PWAInstallButton: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F1F4F8] transition-colors whitespace-nowrap shrink-0"
+          title="View instructions to add SheetBridge to your home screen for standalone offline use"
+          className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F1F4F8] transition-colors whitespace-nowrap shrink-0"
         >
           <Download className="w-3.5 h-3.5" aria-hidden="true" />
           Install App
@@ -37,7 +39,7 @@ export const PWAInstallButton: React.FC = () => {
 
         {showIOSGuide && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-            <div className="w-full max-w-sm bg-white border border-[#E2E6EC] rounded-lg p-6 shadow-lg">
+            <div className="w-full max-w-sm bg-white border border-[#E2E8F0] rounded-lg p-6 shadow-lg">
               <div className="flex items-start justify-between gap-4">
                 <h3 className="text-base font-semibold text-[#0F172A]">
                   Install SheetBridge
@@ -45,6 +47,7 @@ export const PWAInstallButton: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
+                  title="Close the installation instructions popup"
                   aria-label="Close"
                   className="text-[#64748B] hover:text-[#0F172A] p-1"
                 >
@@ -59,7 +62,8 @@ export const PWAInstallButton: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full py-2 px-4 text-sm font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors"
+                title="Close this guide and return to SheetBridge"
+                className="mt-5 w-full py-2 px-4 text-sm font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534] transition-colors"
               >
                 Got it
               </button>

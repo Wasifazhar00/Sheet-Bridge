@@ -110,14 +110,14 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
       onClick={onClose}
     >
       <div
-        className="bg-white border border-[#E2E6EC] rounded-lg w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden"
+        className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-[#ECEFF4] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#106C43] shrink-0" aria-hidden="true" />
+              <Sparkles className="w-4 h-4 text-[#0C6B41] shrink-0" aria-hidden="true" />
               <h2 className="text-sm font-semibold text-[#0F172A]">
                 Offline AI Mini Tools &amp; Synonym Memory
               </h2>
@@ -132,6 +132,7 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
+            title="Close the Offline AI Mini Tools drawer (all changes are already saved locally)"
             aria-label="Close AI options"
             className="p-1.5 text-[#64748B] hover:text-[#0F172A] rounded-md"
           >
@@ -158,6 +159,13 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
                     key={mode}
                     type="button"
                     onClick={() => onChangeAiConfig({ ...aiConfig, matchingMode: mode })}
+                    title={
+                      mode === "strict"
+                        ? "Strict mode: matches only exact or near-exact labels to minimize any chance of false matches"
+                        : mode === "balanced"
+                        ? "Balanced mode: recommended mix of accuracy and abbreviation/Urdu recognition"
+                        : "Broad mode: catches looser wording and partial phrases on messy or unusual PDF forms"
+                    }
                     className={`px-2.5 py-1 text-[11px] font-medium rounded capitalize transition-colors whitespace-nowrap shrink-0 ${
                       aiConfig.matchingMode === mode
                         ? "bg-white text-[#0F172A] shadow-sm"
@@ -171,14 +179,14 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs text-[#334155]">
-              <label className="flex items-start gap-2.5 p-2.5 border border-[#E2E6EC] rounded-md cursor-pointer hover:bg-[#FAFBFD]">
+              <label className="flex items-start gap-2.5 p-2.5 border border-[#E2E8F0] rounded-md cursor-pointer hover:bg-[#FAFBFD]">
                 <input
                   type="checkbox"
                   checked={aiConfig.autoMatchOnDrop}
                   onChange={(e) =>
                     onChangeAiConfig({ ...aiConfig, autoMatchOnDrop: e.target.checked })
                   }
-                  className="mt-0.5 w-3.5 h-3.5 accent-[#106C43]"
+                  className="mt-0.5 w-3.5 h-3.5 accent-[#0C6B41]"
                 />
                 <span>
                   <span className="font-medium text-[#0F172A] block">
@@ -190,14 +198,14 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
                 </span>
               </label>
 
-              <label className="flex items-start gap-2.5 p-2.5 border border-[#E2E6EC] rounded-md cursor-pointer hover:bg-[#FAFBFD]">
+              <label className="flex items-start gap-2.5 p-2.5 border border-[#E2E8F0] rounded-md cursor-pointer hover:bg-[#FAFBFD]">
                 <input
                   type="checkbox"
                   checked={aiConfig.autoLearnSingleEdit}
                   onChange={(e) =>
                     onChangeAiConfig({ ...aiConfig, autoLearnSingleEdit: e.target.checked })
                   }
-                  className="mt-0.5 w-3.5 h-3.5 accent-[#106C43]"
+                  className="mt-0.5 w-3.5 h-3.5 accent-[#0C6B41]"
                 />
                 <span>
                   <span className="font-medium text-[#0F172A] block">
@@ -209,14 +217,14 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
                 </span>
               </label>
 
-              <label className="flex items-start gap-2.5 p-2.5 border border-[#E2E6EC] rounded-md cursor-pointer hover:bg-[#FAFBFD]">
+              <label className="flex items-start gap-2.5 p-2.5 border border-[#E2E8F0] rounded-md cursor-pointer hover:bg-[#FAFBFD]">
                 <input
                   type="checkbox"
                   checked={aiConfig.ocrDigitRepair}
                   onChange={(e) =>
                     onChangeAiConfig({ ...aiConfig, ocrDigitRepair: e.target.checked })
                   }
-                  className="mt-0.5 w-3.5 h-3.5 accent-[#106C43]"
+                  className="mt-0.5 w-3.5 h-3.5 accent-[#0C6B41]"
                 />
                 <span>
                   <span className="font-medium text-[#0F172A] block">
@@ -228,14 +236,14 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
                 </span>
               </label>
 
-              <label className="flex items-start gap-2.5 p-2.5 border border-[#E2E6EC] rounded-md cursor-pointer hover:bg-[#FAFBFD]">
+              <label className="flex items-start gap-2.5 p-2.5 border border-[#E2E8F0] rounded-md cursor-pointer hover:bg-[#FAFBFD]">
                 <input
                   type="checkbox"
                   checked={aiConfig.valueContextRescue}
                   onChange={(e) =>
                     onChangeAiConfig({ ...aiConfig, valueContextRescue: e.target.checked })
                   }
-                  className="mt-0.5 w-3.5 h-3.5 accent-[#106C43]"
+                  className="mt-0.5 w-3.5 h-3.5 accent-[#0C6B41]"
                 />
                 <span>
                   <span className="font-medium text-[#0F172A] block">
@@ -270,12 +278,12 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
                 value={testPhrase}
                 onChange={(e) => setTestPhrase(e.target.value)}
                 placeholder="Type any label phrase to test semantic matching..."
-                className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
               />
             </div>
 
             {testPhrase.trim() && (
-              <div className="bg-white border border-[#E2E6EC] rounded-md divide-y divide-[#F1F5F9]">
+              <div className="bg-white border border-[#E2E8F0] rounded-md divide-y divide-[#F1F5F9]">
                 {sandboxHits.length === 0 ? (
                   <p className="px-3 py-2 text-[11px] text-[#64748B]">
                     No field scored high enough in {aiConfig.matchingMode} mode — add it as a custom synonym below to teach it in 1 click.
@@ -299,7 +307,7 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
                           {hit.reason}
                         </span>
                       </div>
-                      <span className="font-mono text-xs font-semibold text-[#106C43] tabular-nums shrink-0">
+                      <span className="font-mono text-xs font-semibold text-[#0C6B41] tabular-nums shrink-0">
                         {hit.score}%
                       </span>
                     </div>
@@ -313,7 +321,7 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
           <div className="px-5 py-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <BookOpen className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                <BookOpen className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
                 <h3 className="text-xs font-semibold text-[#0F172A] tabular-nums">
                   Custom Synonym Glossary ({customSynonyms.length})
                 </h3>
@@ -324,7 +332,7 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
                   value={filterText}
                   onChange={(e) => setFilterText(e.target.value)}
                   placeholder="Filter synonyms..."
-                  className="px-2.5 py-1 text-xs bg-white border border-[#D4DAE3] rounded-md w-48"
+                  className="px-2.5 py-1 text-xs bg-white border border-[#CBD5E1] rounded-md w-48"
                 />
               )}
             </div>
@@ -336,13 +344,13 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
                 value={newPhrase}
                 onChange={(e) => setNewPhrase(e.target.value)}
                 placeholder='Custom PDF phrase (e.g. "Citizen ID #" or "cnic")'
-                className="flex-1 px-3 py-1.5 text-xs bg-white border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                className="flex-1 px-3 py-1.5 text-xs bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
               />
               <select
                 value={effectiveTargetKey}
                 onChange={(e) => setNewTargetKey(e.target.value)}
                 aria-label="Maps to Excel or template field"
-                className="sm:w-52 px-2.5 py-1.5 text-xs bg-white border border-[#D4DAE3] rounded-md"
+                className="sm:w-52 px-2.5 py-1.5 text-xs bg-white border border-[#CBD5E1] rounded-md"
               >
                 {fields.map((f) => (
                   <option key={f.key} value={f.key}>
@@ -354,7 +362,8 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
               <button
                 type="submit"
                 disabled={!newPhrase.trim() || !effectiveTargetKey}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] whitespace-nowrap shrink-0 disabled:opacity-50"
+                title="Save this custom PDF phrase so SheetBridge always maps it to the selected field or Excel column"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534] whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 Add Synonym
@@ -366,7 +375,7 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
                 No custom synonyms saved yet. Any manual correction or PDF pick automatically teaches one here.
               </p>
             ) : (
-              <div className="border border-[#E2E6EC] rounded-md overflow-hidden max-h-[210px] overflow-y-auto">
+              <div className="border border-[#E2E8F0] rounded-md overflow-hidden max-h-[210px] overflow-y-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-[#FAFBFD] border-b border-[#ECEFF4] text-[#64748B]">
                     <tr>
@@ -382,7 +391,7 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
                         <td dir="auto" className="px-3 py-1.5 font-mono text-[#0F172A]">
                           {syn.phrase}
                         </td>
-                        <td className="px-3 py-1.5 font-medium text-[#106C43]">
+                        <td className="px-3 py-1.5 font-medium text-[#0C6B41]">
                           {syn.targetLabel}
                         </td>
                         <td className="px-3 py-1.5 text-[#64748B] tabular-nums">
@@ -392,6 +401,7 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
                           <button
                             type="button"
                             onClick={() => onDeleteCustomSynonym(syn.id)}
+                            title={`Delete the custom synonym "${syn.phrase}" so it is no longer used during matching`}
                             aria-label={`Remove synonym ${syn.phrase}`}
                             className="p-1 text-[#94A3B8] hover:text-[#DC2626]"
                           >
@@ -413,7 +423,8 @@ export const AiOptionsDrawer: React.FC<AiOptionsDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] whitespace-nowrap shrink-0"
+            title="Close this drawer and return to Extract PDF with all updated AI settings applied"
+            className="px-4 py-1.5 text-xs font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534] whitespace-nowrap shrink-0"
           >
             Done
           </button>

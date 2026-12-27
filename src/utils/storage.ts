@@ -26,27 +26,72 @@ export function loadTemplates(): SheetTemplate[] {
                 "Extracts profile, ID, contact, employment, account, emergency contact, and reference fields from multi-column forms.",
             }
           : t;
-        const hasCustName = Array.isArray(nextTpl.fields) && nextTpl.fields.some((f) => f.key === "name_as_per_cnic");
-        if (!hasCustName && Array.isArray(nextTpl.fields)) {
-          const custRule = DEFAULT_TEMPLATES.find((d) => d.id === "tpl-bank-aof")?.fields.find(
-            (f) => f.key === "name_as_per_cnic"
-          );
-          if (custRule) {
-            const nextFields = [];
-            for (const f of nextTpl.fields) {
-              if (f.key === "title_of_account") {
-                nextFields.push({
-                  ...f,
-                  label: "Title of Account",
-                  anchors: f.anchors.filter((a) => a.toLowerCase() !== "name as per cnic"),
-                });
-                nextFields.push(custRule);
-              } else {
-                nextFields.push(f);
+        const defaultAof = DEFAULT_TEMPLATES.find((d) => d.id === "tpl-bank-aof");
+        if (Array.isArray(nextTpl.fields) && defaultAof) {
+          let nextFields = [...nextTpl.fields];
+          const hasCustName = nextFields.some((f) => f.key === "name_as_per_cnic");
+          if (!hasCustName) {
+            const custRule = defaultAof.fields.find((f) => f.key === "name_as_per_cnic");
+            if (custRule) {
+              const rebuilt = [];
+              for (const f of nextFields) {
+                if (f.key === "title_of_account") {
+                  rebuilt.push({
+                    ...f,
+                    label: "Title of Account",
+                    anchors: f.anchors.filter((a) => a.toLowerCase() !== "name as per cnic"),
+                  });
+                  rebuilt.push(custRule);
+                } else {
+                  rebuilt.push(f);
+                }
               }
+              nextFields = rebuilt;
             }
-            nextTpl = { ...nextTpl, fields: nextFields };
           }
+          // Strip bare "date" from opening_date anchors so it never collides with unrelated header labels/titles
+          nextFields = nextFields.map((f) => {
+            if (f.key === "opening_date") {
+              const cleanedAnchors = f.anchors.filter((a) => a.trim().toLowerCase() !== "date");
+              return {
+                ...f,
+                anchors: cleanedAnchors.length > 0 ? cleanedAnchors : ["account opening date", "opening date", "date of opening"],
+              };
+            }
+            if (f.key === "branch") {
+              return {
+                ...f,
+                anchors: f.anchors.filter((a) => !/\b(code|name|cd)\b/i.test(a)),
+              };
+            }
+            return f;
+          });
+          // Inject business_address if absent
+          if (!nextFields.some((f) => f.key === "business_address" || f.key === "employer_address")) {
+            const bizAddrRule = defaultAof.fields.find((f) => f.key === "business_address");
+            if (bizAddrRule) {
+              const empIdx = nextFields.findIndex((f) => f.key === "employer_name");
+              if (empIdx >= 0) nextFields.splice(empIdx + 1, 0, bizAddrRule);
+              else nextFields.push(bizAddrRule);
+            }
+          }
+          // Inject branch_code & branch_name right before branch if absent
+          const hasBranchCode = nextFields.some((f) => f.key === "branch_code");
+          const hasBranchName = nextFields.some((f) => f.key === "branch_name");
+          if (!hasBranchCode || !hasBranchName) {
+            const codeRule = defaultAof.fields.find((f) => f.key === "branch_code");
+            const nameRule = defaultAof.fields.find((f) => f.key === "branch_name");
+            const brIdx = nextFields.findIndex((f) => f.key === "branch");
+            const toInsert = [
+              ...(!hasBranchCode && codeRule ? [codeRule] : []),
+              ...(!hasBranchName && nameRule ? [nameRule] : []),
+            ];
+            if (toInsert.length > 0) {
+              if (brIdx >= 0) nextFields.splice(brIdx, 0, ...toInsert);
+              else nextFields.push(...toInsert);
+            }
+          }
+          nextTpl = { ...nextTpl, fields: nextFields };
         }
         return nextTpl;
       });

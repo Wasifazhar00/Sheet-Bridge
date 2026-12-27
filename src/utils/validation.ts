@@ -97,10 +97,18 @@ export function parseFlexibleDate(raw: string): Date | null {
     }
   }
 
-  // 2. Compact YYYYMMDD (8 digits)
+  // 2. Compact YYYYMMDD or DDMMYYYY (8 digits without separators)
   let m = s.match(/^(\d{4})(\d{2})(\d{2})$/);
   if (m) {
-    return buildVerifiedDate(Number(m[1]), Number(m[2]), Number(m[3]));
+    const ymd = buildVerifiedDate(Number(m[1]), Number(m[2]), Number(m[3]));
+    if (ymd) return ymd;
+  }
+  m = s.match(/^(\d{2})(\d{2})(\d{4})$/);
+  if (m) {
+    const dmy = buildVerifiedDate(Number(m[3]), Number(m[2]), Number(m[1]));
+    if (dmy) return dmy;
+    const mdy = Number(m[1]) <= 12 && Number(m[2]) > 12 ? buildVerifiedDate(Number(m[3]), Number(m[1]), Number(m[2])) : null;
+    if (mdy) return mdy;
   }
 
   // 3. ISO-like YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD, YYYY MM DD
@@ -507,7 +515,7 @@ export function cleanupUrduAndPunctuation(raw: string): string {
 }
 
 function isAddressKey(fieldKey: string): boolean {
-  return /(^|_)(present_address|permanent_address|mailing_address|business_address|address)(_|$)/.test(
+  return /(^|_)(present_address|permanent_address|mailing_address|business_address|employer_address|office_address|work_address|workplace_address|address)(_|$)/.test(
     fieldKey.toLowerCase()
   );
 }
@@ -565,6 +573,10 @@ export function normalizeBankingFieldValue(
   if (fieldKey === "account_number") {
     const noSpaces = cleaned.replace(/\s+/g, "");
     return /^[\d-]+$/.test(noSpaces) ? noSpaces.replace(/-/g, "") : cleaned;
+  }
+
+  if (fieldKey === "branch_code") {
+    return cleaned.replace(/\s+/g, "").toUpperCase();
   }
 
   if (fieldKey === "mobile_no" || fieldKey === "next_of_kin_contact") {
@@ -635,3 +647,123 @@ export function getDuplicateSignatures(values: Record<string, string>): string[]
   }
   return sigs;
 }
+
+/**
+ * Splits combined banking branch strings into strictly separate code and name parts.
+ * Examples:
+ * - "0452 - Layyah Main Branch" -> { code: "0452", name: "Layyah Main Branch" }
+ * - "BR-0452: Layyah Main"       -> { code: "0452", name: "Layyah Main" }
+ * - "0452 / Main Road Layyah"   -> { code: "0452", name: "Main Road Layyah" }
+ * - "Layyah Main Branch (0452)" -> { code: "0452", name: "Layyah Main Branch" }
+ * - "0452 Layyah Main Branch"   -> { code: "0452", name: "Layyah Main Branch" }
+ * - "0452"                      -> { code: "0452", name: "" }
+ * - "Layyah Main Branch"        -> { code: "", name: "Layyah Main Branch" }
+ */
+export function splitBranchCodeAndName(raw: string): { code: string; name: string } {
+  const s = (raw ?? "")
+    .replace(/\r?\n+/g, " ")
+    .replace(/\u00A0/g, " ")
+    .replace(/[\u2013\u2014]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return { code: "", name: "" };
+
+  // Strip optional leading "Branch:" / "Br:" / "Opening Branch:" label prefix
+  const cleaned = s.replace(/^(?:opening\s+)?(?:branch|br\.?)\s*(?:code\s*(?:&|and|\/)\s*name)?\s*[:\-]?\s*/i, "").trim();
+  if (!cleaned) return { code: "", name: "" };
+
+  // Explicit inline pair: "Code: 0452 | Name: Layyah Main" or "0452 Branch Name: Layyah Main"
+  const inlineCodeName = cleaned.match(
+    /(?:br(?:anch)?\.?\s*code|code)\s*[:\-]?\s*([A-Z]{0,3}\d{2,6})\s*[,;|/–\-]?\s*(?:br(?:anch)?\.?\s*name|name)\s*[:\-]?\s*(.+)$/i
+  );
+  if (inlineCodeName) {
+    return {
+      code: inlineCodeName[1].replace(/^(?:BR|CD)-?/i, "").trim(),
+      name: inlineCodeName[2].trim(),
+    };
+  }
+  const inlineNameCode = cleaned.match(
+    /(?:br(?:anch)?\.?\s*name|name)\s*[:\-]?\s*(.+?)\s*[,;|/–\-]?\s*(?:br(?:anch)?\.?\s*code|code)\s*[:\-]?\s*([A-Z]{0,3}\d{2,6})$/i
+  );
+  if (inlineNameCode) {
+    return {
+      code: inlineNameCode[2].replace(/^(?:BR|CD)-?/i, "").trim(),
+      name: inlineNameCode[1].replace(/[,;|/\-\s]+$/g, "").trim(),
+    };
+  }
+
+  // Pattern 1: Pure code ("0452", "1001", "BR-0452", "0452-A")
+  const pureCode = cleaned.match(/^(?:br(?:anch)?\.?\s*[-:]?\s*)?(\d{2,6}[A-Za-z]?)$/i);
+  if (pureCode) {
+    return { code: pureCode[1].toUpperCase(), name: "" };
+  }
+
+  // Pattern 2: Leading code + delimiter + name ("0452 - Layyah Main", "BR-0452: Layyah", "0452/Layyah", "0452, Layyah")
+  const leadDelim = cleaned.match(/^(?:br(?:anch)?\.?\s*[-:]?\s*)?(\d{2,6}[A-Za-z]?)\s*(?:[-:/|,]+)\s*(.+)$/i);
+  if (leadDelim && /[A-Za-z\u0600-\u06FF]{2,}/.test(leadDelim[2])) {
+    return {
+      code: leadDelim[1].toUpperCase(),
+      name: leadDelim[2].replace(/^[-:/|,\s]+|[-:/|,\s]+$/g, "").trim(),
+    };
+  }
+
+  // Pattern 3: Name + parenthesized code ("Layyah Main Branch (0452)" or "Layyah Main (BR-0452)")
+  const parenTrail = cleaned.match(/^(.+?)\s*\(\s*(?:br(?:anch)?\.?\s*(?:code)?\s*[:\-]?\s*)?(\d{2,6}[A-Za-z]?)\s*\)$/i);
+  if (parenTrail && /[A-Za-z\u0600-\u06FF]{2,}/.test(parenTrail[1])) {
+    return {
+      code: parenTrail[2].toUpperCase(),
+      name: parenTrail[1].replace(/[-:/|,\s]+$/g, "").trim(),
+    };
+  }
+
+  // Pattern 4: Parenthesized leading code + name ("(0452) Layyah Main Branch")
+  const parenLead = cleaned.match(/^\(\s*(?:br(?:anch)?\.?\s*(?:code)?\s*[:\-]?\s*)?(\d{2,6}[A-Za-z]?)\s*\)\s*[-:/|,]?\s*(.+)$/i);
+  if (parenLead && /[A-Za-z\u0600-\u06FF]{2,}/.test(parenLead[2])) {
+    return {
+      code: parenLead[1].toUpperCase(),
+      name: parenLead[2].replace(/^[-:/|,\s]+|[-:/|,\s]+$/g, "").trim(),
+    };
+  }
+
+  // Pattern 5: Name + delimiter + trailing code ("Layyah Main Branch - 0452")
+  const trailDelim = cleaned.match(/^(.+?)\s*(?:[-:/|,]+)\s*(?:br(?:anch)?\.?\s*[-:]?\s*)?(\d{2,6}[A-Za-z]?)$/i);
+  if (trailDelim && /[A-Za-z\u0600-\u06FF]{2,}/.test(trailDelim[1])) {
+    return {
+      code: trailDelim[2].toUpperCase(),
+      name: trailDelim[1].replace(/[-:/|,\s]+$/g, "").trim(),
+    };
+  }
+
+  // Pattern 6: Leading code + space + name ("0452 Layyah Main Branch")
+  const leadSpace = cleaned.match(/^(\d{2,6})\s+([A-Za-z\u0600-\u06FF].{2,})$/);
+  if (leadSpace && !/^(road|rd|street|st|phase|sector|block|blk|plot|shop|house|chowk|colony|plaza|floor)\b/i.test(leadSpace[2])) {
+    return {
+      code: leadSpace[1].toUpperCase(),
+      name: leadSpace[2].trim(),
+    };
+  }
+
+  // Pattern 7: Name + space + trailing 3-6 digit code ("Layyah Main Branch 0452")
+  const trailSpace = cleaned.match(/^([A-Za-z\u0600-\u06FF].{2,}?)\s+(\d{3,6})$/);
+  if (trailSpace) {
+    return {
+      code: trailSpace[2].toUpperCase(),
+      name: trailSpace[1].trim(),
+    };
+  }
+
+  // Fallback: pure branch name with no embedded code
+  return { code: "", name: cleaned };
+}
+
+export function isPureBranchCode(raw: string): boolean {
+  const s = (raw ?? "").trim();
+  if (!s) return false;
+  return /^(?:br(?:anch)?\.?\s*[-:]?\s*)?\d{2,6}[A-Za-z]?$/i.test(s);
+}
+
+export function hasCombinedBranchCodeAndName(raw: string): boolean {
+  const { code, name } = splitBranchCodeAndName(raw);
+  return Boolean(code && name);
+}
+

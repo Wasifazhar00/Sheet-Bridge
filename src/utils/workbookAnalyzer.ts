@@ -268,12 +268,13 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   if (/\b(address\s*line|business\s*address|office\s*address|residential\s*address|present\s*address|permanent\s*address|postal\s*address|mailing\s*address|street\s*address)\b/.test(low) && fk.includes("email")) {
     score -= 95;
   }
-  // "Address line 2" should not collide with primary present_address, permanent_address, business_address, city, or email
+  // "Address line 2" variants should not collide with primary address, city, or email fields
   if (
     /\baddress\s*line\s*2\b/.test(low) &&
     (fk === "present_address" ||
       fk === "permanent_address" ||
       fk === "business_address" ||
+      fk === "employer_address" ||
       fk.includes("city") ||
       fk.includes("email"))
   ) {
@@ -302,8 +303,38 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   if (isFullAddressLabel && (fk.includes("city") || fk.includes("tehsil") || fk.includes("district") || fk.includes("province"))) {
     score -= 85;
   }
-  if (/\bbusiness\s*address|office\s*address|employer\s*address\b/.test(low) && (fk === "present_address" || fk === "permanent_address")) {
-    score -= 45;
+  const isWorkOrOfficeAddressLabel =
+    /\b(business|bus\.?|company|firm|shop|store|office|employer|work|workplace|factory|commercial|branch|bank)\s+(address|adress|addr)\b|\b(address|adress|addr)\s+of\s+(business|bus\.?|company|firm|shop|store|office|employer|work|workplace|factory|commercial|branch|bank)\b/.test(
+      low
+    );
+  const fkIsWorkAddress =
+    /(business|bus|company|firm|shop|store|office|employer|work|workplace|factory|commercial|branch).*address/.test(
+      fk
+    );
+  const isHomeOrPermAddressLabel =
+    /\b(present|residential|res\.?|current|mailing|correspondence|permanent|perm\.?|home|native)\s+(address|adress|addr)\b|^address$|^adress$/.test(
+      low
+    );
+  if (
+    isWorkOrOfficeAddressLabel &&
+    !fkIsWorkAddress &&
+    (fk === "present_address" ||
+      fk === "permanent_address" ||
+      fk === "present_city" ||
+      fk === "permanent_city" ||
+      fk === "email_address" ||
+      fk === "employer_name" ||
+      fk === "business_name" ||
+      fk === "name_of_business" ||
+      fk === "branch" ||
+      fk === "name_as_per_cnic" ||
+      fk === "title_of_account" ||
+      fk === "full_name")
+  ) {
+    score -= 95;
+  }
+  if (isHomeOrPermAddressLabel && !isWorkOrOfficeAddressLabel && fkIsWorkAddress) {
+    score -= 95;
   }
   // Relation / capacity / "funds from" vs applicant name/status
   if (/\b(in\s+capacity\s+of|funds\s+from|relation|relationship)\b/.test(low) && !/(relation|capacity|funds|source)/.test(fk)) {
@@ -315,9 +346,48 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   // Present/Current/Mailing vs Permanent
   if (/(present|current|mail)/.test(low) && fk.includes("permanent")) score -= 55;
   if (/permanent/.test(low) && /(present|current|mailing)/.test(fk)) score -= 55;
-  // Issue vs Expiry
-  if (/issue/.test(low) && fk.includes("expiry")) score -= 65;
-  if (/expir/.test(low) && fk.includes("issue")) score -= 65;
+  // Issue vs Expiry (including DOI / DOE / Exp / Valid Upto / Validity)
+  const isCnicIssueLabel =
+    /\b(cnic|snic|nic|id)?\s*(issue|issued|issuance)\b|\bd\.?o\.?i\.?\b/.test(low) &&
+    !/\b(expir|exp\b|valid|doe)\b/.test(low);
+  const isCnicExpiryLabel =
+    /\b(cnic|snic|nic|id)?\s*(expir\w*|exp|valid\s*(?:till|upto|until)|validity)\b|\bd\.?o\.?e\.?\b/.test(low) &&
+    !/\b(issue|issued|issuance|doi)\b/.test(low);
+  if (isCnicIssueLabel) {
+    if (fk === "cnic_issue_date") score += 22;
+    if (
+      fk.includes("expiry") ||
+      fk === "identity_no" ||
+      fk === "next_of_kin_cnic" ||
+      fk === "name_as_per_cnic" ||
+      fk === "title_of_account" ||
+      fk === "full_name" ||
+      fk === "date_of_birth"
+    ) {
+      score -= 95;
+    }
+  }
+  if (isCnicExpiryLabel) {
+    if (fk === "cnic_expiry_date") score += 22;
+    if (
+      fk.includes("issue") ||
+      fk === "identity_no" ||
+      fk === "next_of_kin_cnic" ||
+      fk === "name_as_per_cnic" ||
+      fk === "title_of_account" ||
+      fk === "full_name" ||
+      fk === "date_of_birth"
+    ) {
+      score -= 95;
+    }
+  }
+  // DOB / D.O.B boost and protection against DOI / DOE / POB
+  if (/\b(date\s+of\s+birth|d\.?\s*o\.?\s*b\.?|birth\s*date|birthday)\b/.test(low)) {
+    if (fk === "date_of_birth") score += 20;
+    if (fk === "cnic_issue_date" || fk === "cnic_expiry_date" || fk === "opening_date" || fk === "place_of_birth") {
+      score -= 95;
+    }
+  }
   // Bare "Date" / "Print Date" / "Dated" should NOT map to CNIC Issue Date or Expiry Date
   if (/^(date|dated|print\s*date|form\s*date)$/i.test(low) && (fk.includes("issue") || fk.includes("expiry") || fk === "date_of_birth")) {
     score -= 70;
@@ -386,7 +456,7 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   // CNIC / Identity No (without issue/expiry/date/name) vs City / Place / Dates / Account# / CIF
   const isBareCnic =
     /\b(cnic|snic|nicop|poc|national\s*id|identity\s*(no|number|card)|id\s*card|shanakhti)\b/.test(low) &&
-    !/(issue|expiry|expired|valid|date|doi|doe|name|title|copy|status|type|kin|nominee|nok|father|mother|husband|provider|guardian|branch)/.test(low);
+    !/(issue|issued|issuance|expiry|expired|\bexp\b|valid|validity|date|doi|doe|name|title|copy|status|type|kin|nominee|nok|father|mother|husband|provider|guardian|branch)/.test(low);
   if (
     isBareCnic &&
     (fk === "present_city" ||
@@ -455,10 +525,84 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
     score -= 95;
   }
 
-  // Account Opening Branch -> branch (NOT opening_date / opening_officer)
+  // Account Opening Branch -> branch_name / branch (NOT opening_date / opening_officer / branch_code)
   if (/\b(account\s+)?opening\s+branch\b/.test(low)) {
-    if (fk === "opening_date" || fk === "opening_officer" || fk === "account_number") score -= 95;
-    if (fk === "branch") score += 20;
+    if (fk === "opening_date" || fk === "opening_officer" || fk === "account_number" || fk === "branch_code" || fk === "title_of_account") score -= 95;
+    if (fk === "branch_name") score += 24;
+    if (fk === "branch") score += 16;
+  }
+
+  // Strict Branch Code vs Branch Name vs Combined Branch separation
+  const isBranchCodeLbl =
+    /\b(branch|br\.?)\s*(code|cd|no\.?|number|#)\b|\bbr\.?\s*cd\b/.test(low) &&
+    !/\b(name|address|adress|addr|iban|swift|bic|title|opening\s*date)\b/.test(low);
+  const isBranchNameLbl =
+    /\b(branch|br\.?)\s*name\b|\bname\s+of\s+(the\s+)?branch\b/.test(low) &&
+    !/\b(code|cd|address|adress|addr|iban|swift|bic|title|opening\s*date|officer|manager)\b/.test(low);
+  const isBareBranchLbl =
+    /^(branch|برانچ)$/.test(low);
+  if (isBranchCodeLbl) {
+    if (fk === "branch_code") score += 28;
+    if (fk === "branch_name" || fk === "branch" || fk === "title_of_account" || fk === "name_as_per_cnic" || fk === "opening_date" || fk === "account_number" || fk === "cif_no") {
+      score -= 95;
+    }
+  }
+  if (isBranchNameLbl) {
+    if (fk === "branch_name") score += 28;
+    if (fk === "branch_code" || fk === "branch" || fk === "title_of_account" || fk === "name_as_per_cnic" || fk === "opening_date" || fk === "account_number" || fk === "cif_no") {
+      score -= 95;
+    }
+  }
+  if (isBareBranchLbl && (fk === "branch_code" || fk === "branch_name")) {
+    score -= 40;
+  }
+
+  // Strict bidirectional Title of Account vs Account Opening Date / bare Date / Account Number separation
+  const isStrictAccountTitleLbl =
+    !/\bjob\s*title\b/.test(low) &&
+    (/\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|acct\s+title|act\s+title)\b|^title$/.test(low));
+  const isStrictOpeningDateLbl =
+    /\b(account\s+opening\s+date|opening\s+date|date\s+of\s+(account\s+)?opening|a\/?c\s+opening(\s+date)?|acct\s+opening(\s+date)?|date\s+op)\b/.test(low) ||
+    (/\b(account\s+)?opening\b/.test(low) && /\bdate\b/.test(low));
+  if (isStrictAccountTitleLbl) {
+    if (fk === "title_of_account") score += 24;
+    if (
+      fk === "opening_date" ||
+      fk === "account_number" ||
+      fk === "cif_no" ||
+      fk === "account_type" ||
+      fk === "branch" ||
+      fk === "branch_code" ||
+      fk === "branch_name" ||
+      fk === "date_of_birth" ||
+      fk === "cnic_issue_date" ||
+      fk === "cnic_expiry_date"
+    ) {
+      score -= 95;
+    }
+  }
+  if (isStrictOpeningDateLbl) {
+    if (fk === "opening_date") score += 26;
+    if (
+      fk === "title_of_account" ||
+      fk === "name_as_per_cnic" ||
+      fk === "full_name" ||
+      fk === "account_number" ||
+      fk === "account_type" ||
+      fk === "branch" ||
+      fk === "branch_code" ||
+      fk === "branch_name" ||
+      fk === "opening_officer" ||
+      fk === "cif_no"
+    ) {
+      score -= 95;
+    }
+  }
+  // Bare "Date" / "Dated" / "Print Date" must NEVER map to title_of_account or non-opening dates
+  if (/^(date|dated|print\s*date|form\s*date)$/i.test(low)) {
+    if (fk === "title_of_account" || fk === "name_as_per_cnic" || fk === "account_number" || fk === "branch_code" || fk === "branch_name") {
+      score -= 95;
+    }
   }
 
   // Unrelated date labels & account metadata labels MUST NEVER map to opening_date
@@ -466,16 +610,16 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
     (/\b(joining|incorporation|registration|established|establishment|expiry|expired|issue|issued|issuance|birth|dob|maturity|renewal|effective|approval|print|posting|transaction)\b/.test(
       low
     ) ||
-      /\b(account\s+(category|level|mode|mandate|status)|operating\s+instructions?)\b/.test(low)) &&
+      /\b(account\s+(category|level|mode|mandate|status|title)|title\s+of\s+(the\s+)?account|operating\s+instructions?)\b/.test(low)) &&
     fk === "opening_date"
   ) {
     score -= 95;
   }
 
-  // IBAN / SWIFT / BIC strictly isolated from account_number, branch, cif_no, identity_no, mobile_no
+  // IBAN / SWIFT / BIC strictly isolated from account_number, branch, branch_code, branch_name, cif_no, identity_no, mobile_no
   if (
     /\b(iban|international\s+bank\s+account|swift|bic)\b/.test(low) &&
-    (fk === "account_number" || fk === "branch" || fk === "cif_no" || fk === "identity_no" || fk === "mobile_no")
+    (fk === "account_number" || fk === "branch" || fk === "branch_code" || fk === "branch_name" || fk === "cif_no" || fk === "identity_no" || fk === "mobile_no")
   ) {
     score -= 95;
   }
@@ -504,10 +648,18 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
     if (fk === "debit_card" || fk === "name_as_per_cnic" || fk === "title_of_account") score -= 95;
   }
 
-  // Branch / Office / Employer / Business / Work Address MUST NOT map to email_address, employer_name, branch, or present/permanent address
+  // Branch / Office / Employer / Business / Work Address MUST NOT map to email_address, employer_name, branch/code/name, or present/permanent address
   if (
-    /\b(branch|office|employer|business|work|company)\s+(address|adress)\b/.test(low) &&
-    (fk === "email_address" || fk === "employer_name" || fk === "branch" || fk === "present_address" || fk === "permanent_address")
+    /\b(branch|bank|office|employer|business|work|workplace|company|shop|firm)\b/.test(low) &&
+    /\b(address|adress|addr)\b/.test(low) &&
+    (fk === "email_address" ||
+      fk === "employer_name" ||
+      fk === "business_name" ||
+      fk === "branch" ||
+      fk === "branch_code" ||
+      fk === "branch_name" ||
+      fk === "present_address" ||
+      fk === "permanent_address")
   ) {
     score -= 95;
   }
@@ -758,7 +910,7 @@ function detectVerticalKeyValueSheet(
 
     const hasColon = /[:：]\s*$/.test(rawText);
     const hasHintWord =
-      /\b(name|cnic|nic|account|title|address|adress|father|mother|husband|business|source|fund|funds|provider|relation|capacity|branch|mobile|phone|email|dob|birth|gender|city|district|tehsil|cif|occupation|salary|income|designation|employer|nominee|kin|religion|marital|nationality|passport|ntn)\b/i.test(
+      /\b(name|cnic|nic|account|title|address|adress|father|mother|husband|business|bus\.?|workplace|office|source|fund|funds|provider|relation|capacity|branch|mobile|phone|email|dob|d\.o\.b|doi|doe|valid|validity|expir|exp|issue|birth|gender|city|district|tehsil|cif|occupation|salary|income|designation|employer|nominee|kin|religion|marital|nationality|passport|ntn)\b/i.test(
         rawText
       );
     const suggestion = suggestFieldKeyForLabel(rawText, template, customSynonyms);

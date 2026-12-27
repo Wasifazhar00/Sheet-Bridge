@@ -15,6 +15,7 @@ import type {
 import { columnIndexToLetter } from "./excelEngine";
 import { FIELD_ALIASES } from "./offlineAi";
 import { hasUrdu, normalizeForMatching } from "./urduText";
+import { parseFlexibleDate, splitBranchCodeAndName } from "./validation";
 
 export interface PrintableApplicantRecord {
   id: string;
@@ -169,12 +170,54 @@ function resolveValueForLabelOrKey(
   fieldKey: string
 ): string {
   const normLabel = normalizeForMatching(labelOrHeader || "").toLowerCase();
+  const fk = (fieldKey || "").toLowerCase();
+
+  // Strict Branch Code vs Branch Name separation
+  const isBranchCodeLbl =
+    (/\b(branch|br\.?)\s*(code|cd|no\.?|number|#)\b/i.test(normLabel) && !/\bname\b/i.test(normLabel)) ||
+    fk === "branch_code";
+  if (isBranchCodeLbl) {
+    const raw =
+      record.values.branch_code ||
+      record.values.branch ||
+      record.values.branch_name ||
+      "";
+    return splitBranchCodeAndName(raw).code;
+  }
+
+  const isBranchNameLbl =
+    (/\b(branch|br\.?)\s*name\b|\bname\s+of\s+(the\s+)?branch\b|\bopening\s+branch\b/i.test(normLabel) &&
+      !/\b(code|cd)\b/i.test(normLabel)) ||
+    fk === "branch_name";
+  if (isBranchNameLbl) {
+    const raw =
+      record.values.branch_name ||
+      record.values.branch ||
+      record.values.branch_code ||
+      "";
+    return splitBranchCodeAndName(raw).name;
+  }
+
+  // Strict Opening Date vs Account Title separation
+  const isOpeningDateLbl =
+    !/\b(dob|birth|issue|expiry|opening\s+branch|title)\b/i.test(normLabel) &&
+    (/\b(account\s+opening\s+date|a\/?c\s+opening\s+date|acct\.?\s+opening\s+date|date\s+of\s+(account\s+)?opening|opening\s+date|open\s+date|opened\s+(on|date))\b/i.test(
+      normLabel
+    ) ||
+      fk === "opening_date");
+  if (isOpeningDateLbl) {
+    const dt = (record.values.opening_date || "").trim();
+    return dt && parseFlexibleDate(dt) !== null ? dt : "";
+  }
+
   const isExplicitAccountTitleLabel =
+    !/\b(job\s+title|opening|opened|date|dated|branch|number|no\.?)\b/i.test(normLabel) &&
     /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title|عنوان\s*کھاتہ|اکاؤنٹ\s*ٹائٹل)\b/.test(
       normLabel
     );
   if (isExplicitAccountTitleLabel) {
-    return (record.accountTitle || record.values.title_of_account || record.values[fieldKey] || "").trim();
+    const title = (record.accountTitle || record.values.title_of_account || "").trim();
+    return title && parseFlexibleDate(title) === null ? title : "";
   }
 
   const isExplicitIndividualNameLabel =
@@ -190,11 +233,12 @@ function resolveValueForLabelOrKey(
     if (individualName) return individualName;
   }
 
-  if (/(title_of_account|account_title)/.test(fieldKey.toLowerCase())) {
-    return (record.accountTitle || record.values.title_of_account || record.values[fieldKey] || "").trim();
+  if (/(title_of_account|account_title)/.test(fk)) {
+    const title = (record.accountTitle || record.values.title_of_account || "").trim();
+    return title && parseFlexibleDate(title) === null ? title : "";
   }
 
-  if (fieldKey === "name_as_per_cnic" || /(customer_name|applicant_name|holder_name)/.test(fieldKey.toLowerCase())) {
+  if (fieldKey === "name_as_per_cnic" || /(customer_name|applicant_name|holder_name)/.test(fk)) {
     const individualName = (record.customerName || record.values.name_as_per_cnic || "").trim();
     if (individualName) return individualName;
   }

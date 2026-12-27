@@ -71,6 +71,8 @@ const FALLBACK_ACRONYMS: Record<string, string> = {
   pres: "present",
   res: "residential",
   addr: "address",
+  bus: "business",
+  off: "office",
   rel: "relation",
   ccy: "currency",
   curr: "currency",
@@ -143,11 +145,13 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
     "place of birth", "pob", "birth place", "birthplace", "city of birth", "jagah paidaish", "جائے پیدائش",
   ],
   cnic_issue_date: [
-    "cnic issue date", "issue date", "date of issue", "issued on", "issuance date", "doi", "id issue date", "اجراء کی تاریخ",
+    "cnic issue date", "cnic issue", "issue date", "date of issue", "issued on", "issuance date",
+    "doi", "id issue date", "id issue", "اجراء کی تاریخ",
   ],
   cnic_expiry_date: [
-    "cnic expiry date", "expiry date", "date of expiry", "valid till", "valid upto", "valid until",
-    "exp date", "expiration date", "doe", "id expiry date", "میعاد ختم",
+    "cnic expiry date", "cnic expiry", "cnic exp", "cnic valid upto", "cnic valid till", "cnic valid until",
+    "cnic validity", "expiry date", "date of expiry", "valid till", "valid upto", "valid until", "validity",
+    "exp date", "expiration date", "doe", "id expiry date", "id exp", "میعاد ختم",
   ],
   mobile_no: [
     "mobile", "mobile no", "mobile number", "mob", "mob no", "cell", "cell no", "cell number",
@@ -181,10 +185,17 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
     "monthly income", "income", "salary", "monthly salary", "gross income", "annual income",
     "estimated income", "expected turnover", "remuneration", "emoluments", "earnings", "mahana amadni", "tankhwa", "آمدنی",
   ],
+  business_address: [
+    "business address", "bus address", "bus. address", "office address", "employer address",
+    "work address", "workplace address", "company address", "shop address", "address of business",
+    "address of employer", "کاروباری پتہ", "دفتر کا پتہ",
+  ],
   account_type: ["account type", "type of account", "product", "product name", "scheme", "acc type", "a/c type", "اکاؤنٹ کی قسم"],
   currency: ["currency", "ccy", "curr", "account currency", "کرنسی"],
-  opening_date: ["opening date", "account opening date", "date of opening", "a/c opening date", "date op", "form date", "application date", "تاریخ"],
-  branch: ["branch", "branch name", "branch code", "br code", "br name", "برانچ"],
+  opening_date: ["opening date", "account opening date", "date of opening", "a/c opening date", "date op", "acct opening date"],
+  branch_code: ["branch code", "br code", "br cd", "branch no", "branch number", "branch #", "br no", "برانچ کوڈ"],
+  branch_name: ["branch name", "br name", "opening branch", "name of branch", "برانچ کا نام"],
+  branch: ["branch", "برانچ"],
   opening_officer: ["opening officer", "account opening officer", "officer", "officer name", "prepared by", "verified by", "checked by"],
   zakat_exempted: ["zakat", "zkt", "zakat exempt", "zakat exempted", "cz 50", "cz50", "زکوٰۃ"],
   next_of_kin_name: ["next of kin", "nok", "nok name", "nominee", "nominee name", "kin name", "emergency contact name", "waris ka naam"],
@@ -242,6 +253,13 @@ const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["product", "scheme", "plan"], ["occupation", "job", "employment", "profession", "designation", "employer"]],
   [["branch", "bank", "br"], ["email", "mail", "swift", "bic"]],
   [["card", "debit", "atm"], ["account", "branch", "email", "address"]],
+  [["valid", "validity", "upto", "till", "until", "exp", "expir", "expiry", "expired", "expiration", "issue", "issued", "issuance", "doi", "doe"], ["name", "title"]],
+  [["title", "titl"], ["opening", "opened", "date", "dated", "branch", "br", "code", "cd", "cif", "cnic", "nic", "iban", "mobile", "phone", "email", "address", "type", "currency", "ccy", "status", "purpose"]],
+  [["opening", "opened"], ["title", "titl", "name", "holder", "applicant", "customer", "city", "cnic", "nic", "iban", "number", "no", "num", "type", "purpose", "currency", "ccy"]],
+  [["code", "cd"], ["name", "title", "address", "adress", "addr"]],
+  [["doi"], ["dob", "doe", "pob", "birth", "expiry", "exp", "expired", "expiration", "valid", "validity", "upto", "till", "until"]],
+  [["doe", "exp", "expiry", "expired", "expiration", "valid", "validity", "upto", "till", "until"], ["dob", "doi", "pob", "birth", "issue", "issued", "issuance"]],
+  [["business", "bus", "company", "firm", "shop", "employer", "office", "work", "workplace", "factory", "commercial", "branch"], ["present", "permanent", "perm", "home", "residential", "res", "mailing", "current", "correspondence"]],
 ];
 
 const GENERIC_HEAD_TOKENS = new Set([
@@ -577,7 +595,7 @@ export function normalizeBasic(raw: string): string {
   if (cached !== undefined) return cached;
   const normalized = normalizeForMatching(raw)
     .toLowerCase()
-    .replace(/([a-z])\.([a-z])/g, "$1$2") // c.n.i.c -> cnic
+    .replace(/\b(?:[a-z]\.){1,}[a-z]\.?/g, (m) => m.replace(/\./g, "")) // c.n.i.c -> cnic, d.o.b -> dob
     .replace(/[:?()\[\]{}/\\.,;_#*]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();

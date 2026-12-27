@@ -46,6 +46,8 @@ const SHARED_ACCOUNT_KEYS = new Set([
   "currency",
   "opening_date",
   "opening_officer",
+  "branch_code",
+  "branch_name",
   "branch",
   "referral_type",
   "operation_mode",

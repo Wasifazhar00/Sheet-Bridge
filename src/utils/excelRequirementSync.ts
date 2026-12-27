@@ -55,10 +55,13 @@ export function getActiveExcelMappedKeys(
   const useScopedForms = Boolean(activeFormSheetNames && activeFormSheetNames.size > 0);
 
   if (useScopedForms && hasFormLinks && activeFormSheetNames) {
-    // 1) Master rows/columns directly referenced by formulas in the selected Account Type's forms
+    // 1) Master rows/columns directly referenced by formulas in the selected Account Type's forms,
+    //    plus standalone Master Data columns that aren't exclusively tied to another form sheet
+    //    (e.g. CIF No, CNIC Issue/Expiry Date, DOB, Permanent/Business Address).
     for (const col of masterSheet.columns) {
       if (col.isFormulaColumn || !col.mappedFieldKey) continue;
-      if (col.referencedByForms?.some((formName) => activeFormSheetNames.has(formName))) {
+      const refs = col.referencedByForms ?? [];
+      if (refs.length === 0 || refs.some((formName) => activeFormSheetNames.has(formName))) {
         keys.add(col.mappedFieldKey);
       }
     }

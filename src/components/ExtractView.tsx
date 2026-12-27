@@ -227,40 +227,55 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
       (isEdited || field.source === "manual") &&
       !isTaught;
 
+    const anyToolActive = isHighlighted || isBoxPickingThis || isPicking;
+
     return (
       <div
-        className={`px-4 py-2 flex flex-col gap-1 ${
+        className={`group px-4 py-2.5 flex flex-col gap-1.5 transition-colors ${
           isPicking
-            ? "bg-[#F2FBF6]"
+            ? "bg-[#EDF7F2]"
             : hasError
-            ? "bg-[#FEF2F2]/60"
+            ? "bg-[#FEF2F2]/70"
+            : hasWarning
+            ? "bg-[#FFFBEB]/45"
             : !isSelected
-            ? "opacity-60"
-            : ""
+            ? "bg-[#FAFBFD] opacity-60 hover:opacity-85"
+            : "hover:bg-[#F8FAFC]"
         }`}
       >
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-          <div className="sm:w-48 shrink-0 flex items-center gap-2.5 min-w-0">
-            <input
-              type="checkbox"
-              checked={isSelected}
-              onChange={() => onToggleSelect(field.key)}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+          <div className="sm:w-52 shrink-0 flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => onToggleSelect(field.key)}
+              title={
+                isSelected
+                  ? `Included — click to skip "${field.label}" when filling Excel`
+                  : `Skipped — click to include "${field.label}" when filling Excel`
+              }
               aria-label={`Include ${field.label}`}
-              className="w-3.5 h-3.5 accent-[#106C43] shrink-0 cursor-pointer"
-            />
-            <div className="min-w-0">
-              <span className="text-xs font-medium text-[#0F172A] block truncate">
+              aria-pressed={isSelected}
+              className={`w-[18px] h-[18px] rounded-full shrink-0 flex items-center justify-center border transition-colors ${
+                isSelected
+                  ? "bg-[#0C6B41] border-[#0C6B41] text-white"
+                  : "bg-white border-[#CBD5E1] text-transparent hover:border-[#0C6B41]"
+              }`}
+            >
+              <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
+            </button>
+            <div className="min-w-0 flex-1">
+              <span className="text-[12.5px] font-medium text-[#0F172A] block truncate leading-tight">
                 {field.label}
               </span>
               <span
                 title={field.aiReason || undefined}
-                className={`text-[11px] block truncate tabular-nums ${
+                className={`text-[11px] block truncate tabular-nums mt-0.5 ${
                   hasError
-                    ? "text-[#991B1B] font-medium"
+                    ? "text-[#B91C1C] font-medium"
                     : hasWarning
                     ? "text-[#B45309] font-medium"
                     : field.source === "learned" || field.source === "mini-ai"
-                    ? "text-[#106C43] font-medium"
+                    ? "text-[#0C6B41]"
                     : field.value
                     ? "text-[#64748B]"
                     : "text-[#94A3B8]"
@@ -285,10 +300,12 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
               onFocus={() => onFocusField(field)}
               onChange={(e) => onChangeValue(field.key, e.target.value)}
               placeholder="—"
-              className={`flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono border rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30 ${
-                field.source === "learned" || field.source === "mini-ai"
-                  ? "border-[#BBF7D0] bg-[#F7FEF9] text-[#0F172A]"
-                  : "border-[#E2E6EC] bg-white text-[#0F172A]"
+              className={`flex-1 min-w-0 px-3 py-1.5 text-[12.5px] font-mono border rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/20 focus:border-[#0C6B41] ${
+                hasError
+                  ? "border-[#FCA5A5] bg-white text-[#7F1D1D]"
+                  : field.source === "learned" || field.source === "mini-ai"
+                  ? "border-[#BDE2CF] bg-[#F6FBF8] text-[#0F172A]"
+                  : "border-[#E2E8F0] bg-white text-[#0F172A] hover:border-[#CBD5E1]"
               } ${
                 field.type === "currency" || field.type === "number"
                   ? "tabular-nums text-right"
@@ -301,7 +318,7 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
                 type="button"
                 onClick={() => onRemember(field)}
                 title="Save this label mapping so future PDFs extract accurately"
-                className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-[#106C43] bg-[#ECFDF3] rounded-md hover:bg-[#D1FAE5] transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-[#0C6B41] bg-[#EDF7F2] rounded-lg hover:bg-[#D7EEE2] transition-colors whitespace-nowrap shrink-0"
               >
                 <BookmarkCheck className="w-3.5 h-3.5" aria-hidden="true" />
                 Remember
@@ -309,75 +326,83 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
             )}
 
             {isTaught && (
-              <span className="text-[11px] font-medium text-[#106C43] whitespace-nowrap shrink-0 px-1">
+              <span className="text-[11px] font-medium text-[#0C6B41] whitespace-nowrap shrink-0 px-1.5">
                 Saved
               </span>
             )}
 
-            {field.value.trim() !== "" && (
-              <button
-                type="button"
-                title={isCopied ? "Copied!" : `Copy ${field.label}`}
-                onClick={() => onCopy(field.key, field.value)}
-                className="p-1.5 rounded-md border bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#106C43] transition-colors shrink-0"
-                aria-label={`Copy ${field.label}`}
-              >
-                {isCopied ? (
-                  <Check className="w-3.5 h-3.5 text-[#106C43]" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-              </button>
-            )}
+            <div
+              className={`flex items-center gap-1 shrink-0 transition-opacity duration-150 ${
+                anyToolActive
+                  ? "opacity-100"
+                  : "opacity-100 sm:opacity-35 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+              }`}
+            >
+              {field.value.trim() !== "" && (
+                <button
+                  type="button"
+                  title={isCopied ? "Copied!" : `Copy ${field.label} value to clipboard`}
+                  onClick={() => onCopy(field.key, field.value)}
+                  className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0C6B41] transition-colors shrink-0"
+                  aria-label={`Copy ${field.label}`}
+                >
+                  {isCopied ? (
+                    <Check className="w-3.5 h-3.5 text-[#0C6B41]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
 
-            {canHighlight && (
+              {canHighlight && (
+                <button
+                  type="button"
+                  title={`Highlight where "${field.label}" was read on PDF page ${field.page}`}
+                  onClick={() => onHighlight(field)}
+                  className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+                    isHighlighted
+                      ? "bg-[#EDF7F2] text-[#0C6B41]"
+                      : "text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0C6B41]"
+                  }`}
+                  aria-label={`Show ${field.label} on PDF`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                </button>
+              )}
+
               <button
                 type="button"
-                title={`Highlight on PDF page ${field.page}`}
-                onClick={() => onHighlight(field)}
-                className={`p-1.5 rounded-md border transition-colors shrink-0 ${
-                  isHighlighted
-                    ? "bg-[#ECFDF3] text-[#106C43] border-[#BBF7D0]"
-                    : "bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#106C43]"
+                title="Draw a selection box directly on the PDF page to read this field"
+                onClick={() => onDrawBox(field)}
+                className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+                  isBoxPickingThis
+                    ? "bg-[#0C6B41] text-white"
+                    : "text-[#64748B] hover:bg-[#EDF7F2] hover:text-[#0C6B41]"
                 }`}
-                aria-label={`Show ${field.label} on PDF`}
+                aria-label={`Draw box for ${field.label}`}
               >
-                <Eye className="w-3.5 h-3.5" />
+                <Crop className="w-3.5 h-3.5" />
               </button>
-            )}
 
-            <button
-              type="button"
-              title="Draw a selection box directly on the PDF page for this field"
-              onClick={() => onDrawBox(field)}
-              className={`p-1.5 rounded-md border transition-colors shrink-0 ${
-                isBoxPickingThis
-                  ? "bg-[#106C43] text-white border-[#106C43]"
-                  : "bg-white text-[#106C43] border-[#A7F3D0] hover:bg-[#ECFDF3]"
-              }`}
-              aria-label={`Draw box for ${field.label}`}
-            >
-              <Crop className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              title="Pick right value from Form Pairs / Lines to teach"
-              onClick={() => onPickToggle(field.key)}
-              className={`p-1.5 rounded-md border transition-colors shrink-0 ${
-                isPicking
-                  ? "bg-[#106C43] text-white border-[#106C43]"
-                  : "bg-white text-[#64748B] border-[#E2E6EC] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
-              }`}
-              aria-label={`Teach ${field.label}`}
-            >
-              <Crosshair className="w-3.5 h-3.5" />
-            </button>
+              <button
+                type="button"
+                title="Pick the right value from Form Pairs or Lines to teach this field"
+                onClick={() => onPickToggle(field.key)}
+                className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+                  isPicking
+                    ? "bg-[#0C6B41] text-white"
+                    : "text-[#64748B] hover:bg-[#EDF7F2] hover:text-[#0C6B41]"
+                }`}
+                aria-label={`Teach ${field.label}`}
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
 
         {field.aiSuggestion && (
-          <div className="sm:pl-[200px] flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-[#F7FEF9] border border-[#BBF7D0] rounded text-[11px]">
+          <div className="sm:pl-[200px] flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-[#F7FEF9] border border-[#CBEAD9] rounded text-[11px]">
             <span className="text-[#14532D] min-w-0 truncate">
               <span className="font-semibold">Suggest:</span>{" "}
               <span dir="auto" className="font-mono text-[#0F172A]">
@@ -391,7 +416,8 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
               <button
                 type="button"
                 onClick={() => onApplySuggestion(field.key)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-white bg-[#106C43] rounded hover:bg-[#0D5A37] whitespace-nowrap"
+                title="Accept this suggested value and copy it into the field box."
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-white bg-[#0C6B41] rounded hover:bg-[#095534] whitespace-nowrap"
               >
                 <Check className="w-3 h-3" aria-hidden="true" />
                 Apply
@@ -399,6 +425,7 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
               <button
                 type="button"
                 onClick={() => onDismissSuggestion(field.key)}
+                title="Ignore this suggestion and keep the current field value unchanged."
                 aria-label={`Dismiss suggestion for ${field.label}`}
                 className="p-0.5 text-[#64748B] hover:text-[#0F172A]"
               >
@@ -1254,7 +1281,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Compact Drop Zone */}
+      {/* Clean Top Command Bar & Drop Zone */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -1262,21 +1289,21 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
         }}
         onDragLeave={() => setIsDragging(false)}
         onDrop={handleDrop}
-        className={`bg-white border rounded-lg transition-colors ${
-          isDragging ? "border-[#106C43] bg-[#F2FBF6]" : "border-[#E2E6EC]"
+        className={`bg-white border rounded-xl transition-colors overflow-hidden ${
+          isDragging ? "border-[#0C6B41] bg-[#EDF7F2] ring-2 ring-[#0C6B41]/15" : "border-[#E2E8F0]"
         }`}
       >
         <div className="px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-10 h-10 rounded-md bg-[#ECFDF3] text-[#106C43] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center shrink-0">
               <Upload className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <h2 className="text-[15px] font-semibold text-[#0F172A]">
-                Drop flat PDF files
+                Extract PDF Documents
               </h2>
               <p className="text-xs text-[#64748B] truncate">
-                Offline Mini AI extracts tables, forms, English &amp; Urdu locally · Teach corrections once to remember them
+                Drop one or multiple English, Urdu, or scanned PDFs · All processing runs offline on this device
               </p>
             </div>
           </div>
@@ -1295,11 +1322,32 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 }
               }}
             />
+            {rowCount > 0 && (
+              <button
+                type="button"
+                onClick={onOpenSheet}
+                title="Jump to Master Sheet to view, search, edit, or export all collected customer rows."
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#334155] bg-white border border-[#E2E8F0] rounded-lg hover:bg-[#F8FAFC] hover:border-[#CBD5E1] transition-colors whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
+                Sheet ({rowCount})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowAiDrawer(true)}
+              title="Open offline Mini AI settings to toggle smart context matching and manage your custom PDF label synonyms."
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#334155] bg-white border border-[#E2E8F0] rounded-lg hover:bg-[#F8FAFC] hover:border-[#CBD5E1] transition-colors whitespace-nowrap"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
+              AI Settings
+            </button>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={isProcessing}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap disabled:opacity-50"
+              title="Pick one or multiple PDF forms (digital or scanned English/Urdu) to extract fields offline."
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors whitespace-nowrap disabled:opacity-50 shadow-xs"
             >
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               {isProcessing ? "Reading PDF..." : "Select PDF"}
@@ -1307,51 +1355,63 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
           </div>
         </div>
 
-        {/* Always-Visible Prominent Batch Mode & Account Mode Bar */}
-        <div className="px-5 py-3 border-t border-[#D1FAE5] bg-[#F2FBF6] flex flex-col gap-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#065F46] mr-1">
-                Batch Mode:
-              </span>
-              {(
-                [
-                  { id: "single", label: "Single" },
-                  { id: "joint-dependent", label: "Joint / Dependent" },
-                  { id: "joint-minor-eos", label: "Joint Minor (E/S)" },
-                ] as { id: JointAccountMode; label: string }[]
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    onChangeJointPacketMode(m.id);
-                    if (m.id === "joint-minor-eos") onChangePacketType("joint-minor-eos");
-                  }}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
-                    jointPacketMode === m.id
-                      ? "bg-[#106C43] text-white border-[#106C43] shadow-sm"
-                      : "bg-white text-[#0F172A] border-[#CBD5E1] hover:border-[#106C43]"
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
+        {/* Clean Arranged Controls Strip — Dropdowns & Crisp Toggle Chips */}
+        <div className="px-5 py-3 border-t border-[#EEF2F6] bg-[#F8FAFC] grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 items-end">
+          <label className="block space-y-1 min-w-0">
+            <span className="text-[11px] font-medium text-[#64748B] block">Batch Mode</span>
+            <select
+              value={jointPacketMode}
+              onChange={(e) => {
+                const next = e.target.value as JointAccountMode;
+                onChangeJointPacketMode(next);
+                if (next === "joint-minor-eos") onChangePacketType("joint-minor-eos");
+              }}
+              aria-label="Batch mode"
+              className="w-full px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] rounded-lg hover:border-[#CBD5E1] focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/20 focus:border-[#0C6B41]"
+            >
+              <option value="single">Single Applicant</option>
+              <option value="joint-dependent">Joint / Dependent</option>
+              <option value="joint-minor-eos">Joint Minor (E/S)</option>
+            </select>
+          </label>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#065F46] mr-1">
-                Category:
-              </span>
+          <label className="block space-y-1 min-w-0">
+            <span className="text-[11px] font-medium text-[#64748B] block">Account Type</span>
+            <select
+              value={packetType}
+              onChange={(e) => onChangePacketType(e.target.value as AccountPacketType)}
+              aria-label="Account type"
+              className="w-full px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] rounded-lg hover:border-[#CBD5E1] focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/20 focus:border-[#0C6B41]"
+            >
+              {(["asaan", "business", "salaried", "remittance", "joint-minor-eos"] as AccountPacketType[]).map(
+                (typeKey) => (
+                  <option key={typeKey} value={typeKey}>
+                    {ACCOUNT_PACKET_LABELS[typeKey]}
+                  </option>
+                )
+              )}
+            </select>
+          </label>
+
+          <div className="space-y-1 min-w-0">
+            <span className="text-[11px] font-medium text-[#64748B] block">Account Category</span>
+            <div className="flex items-center gap-0.5 p-0.5 bg-[#E9EEF4] rounded-lg">
               {(["auto", "current", "saving"] as AccountCategory[]).map((cat) => (
                 <button
                   key={cat}
                   type="button"
                   onClick={() => onChangeAccountCategory(cat)}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border capitalize transition-colors whitespace-nowrap ${
+                  title={
+                    cat === "auto"
+                      ? "Automatically choose Current or Saving KFS rules by reading the PDF content."
+                      : cat === "current"
+                      ? "Apply Current Account KFS form rules for this extraction and export."
+                      : "Apply Saving Account KFS form rules for this extraction and export."
+                  }
+                  className={`flex-1 px-2 py-1 text-[11px] font-medium rounded-md capitalize transition-all whitespace-nowrap ${
                     accountCategory === cat
-                      ? "bg-[#0F172A] text-white border-[#0F172A]"
-                      : "bg-white text-[#334155] border-[#CBD5E1] hover:bg-[#F8FAFC]"
+                      ? "bg-white text-[#0F172A] shadow-xs font-semibold"
+                      : "text-[#475569] hover:text-[#0F172A]"
                   }`}
                 >
                   {cat}
@@ -1360,129 +1420,91 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#065F46] mr-1">
-                Account Type:
-              </span>
-              {(["asaan", "business", "salaried", "remittance", "joint-minor-eos"] as AccountPacketType[]).map(
-                (typeKey) => (
-                  <button
-                    key={typeKey}
-                    type="button"
-                    onClick={() => onChangePacketType(typeKey)}
-                    className={`px-3 py-1 text-[11px] font-semibold rounded-md border transition-colors whitespace-nowrap ${
-                      packetType === typeKey
-                        ? "bg-[#065F46] text-white border-[#065F46]"
-                        : "bg-white text-[#334155] border-[#CBD5E1] hover:border-[#106C43]"
-                    }`}
-                  >
-                    {ACCOUNT_PACKET_LABELS[typeKey]}
-                  </button>
-                )
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#0F172A]">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium">
-                <input
-                  type="checkbox"
-                  checked={packetFlags.signDiffer}
-                  onChange={(e) =>
-                    onChangePacketFlags({ ...packetFlags, signDiffer: e.target.checked })
-                  }
-                  className="rounded border-[#CBD5E1] text-[#106C43] focus:ring-[#106C43]"
-                />
-                Sign Differ
-              </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium">
-                <input
-                  type="checkbox"
-                  checked={packetFlags.naSignDeclaration}
-                  onChange={(e) =>
-                    onChangePacketFlags({ ...packetFlags, naSignDeclaration: e.target.checked })
-                  }
-                  className="rounded border-[#CBD5E1] text-[#106C43] focus:ring-[#106C43]"
-                />
-                N/A Sign Decl.
-              </label>
-            </div>
-          </div>
+          <label className="block space-y-1 min-w-0">
+            <span className="text-[11px] font-medium text-[#64748B] block">Template</span>
+            <select
+              value={activeTemplate.id}
+              onChange={(e) => onSelectTemplate(e.target.value)}
+              aria-label="Sheet template"
+              className="w-full px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] rounded-lg hover:border-[#CBD5E1] focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/20 focus:border-[#0C6B41]"
+            >
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.id === activeTemplate.id && activeWorkbookName
+                    ? `${activeWorkbookName} (${t.fields.length} cols)`
+                    : `${t.name} (${t.fields.length} cols)`}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
-        <div className="px-5 py-2.5 border-t border-[#ECEFF4] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-3 text-xs text-[#475569]">
-          <div className="flex flex-wrap items-center gap-4">
-            <label className="inline-flex items-center gap-2 font-medium text-[#334155]">
-              <select
-                value={activeTemplate.id}
-                onChange={(e) => onSelectTemplate(e.target.value)}
-                aria-label="Sheet template"
-                className="px-2.5 py-1 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+        {/* Quiet Options & Summary Footer Strip */}
+        <div className="px-5 py-2 border-t border-[#EEF2F6] bg-white flex flex-wrap items-center justify-between gap-3 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                {
+                  active: packetFlags.signDiffer,
+                  label: "Sign Differ",
+                  tip: "Include the Signature Difference undertaking form when the customer's signature differs from CNIC.",
+                  onClick: () =>
+                    onChangePacketFlags({ ...packetFlags, signDiffer: !packetFlags.signDiffer }),
+                },
+                {
+                  active: packetFlags.naSignDeclaration,
+                  label: "N/A Sign Decl.",
+                  tip: "Include the N/A Signature Declaration form when applicable.",
+                  onClick: () =>
+                    onChangePacketFlags({
+                      ...packetFlags,
+                      naSignDeclaration: !packetFlags.naSignDeclaration,
+                    }),
+                },
+                {
+                  active: autoDetectTemplate,
+                  label: "Auto-detect template",
+                  tip: "Automatically pick the best matching template whenever you drop a PDF.",
+                  onClick: () => onToggleAutoDetect(!autoDetectTemplate),
+                },
+                {
+                  active: autoAppendRows,
+                  label: "Auto-add on drop",
+                  tip: "Automatically append extracted rows to Master Sheet right after reading a dropped PDF.",
+                  onClick: () => onToggleAutoAppend(!autoAppendRows),
+                },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                aria-pressed={opt.active}
+                title={opt.tip}
+                onClick={opt.onClick}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  opt.active
+                    ? "bg-[#EDF7F2] border-[#BDE2CF] text-[#0C6B41]"
+                    : "bg-white border-[#E2E8F0] text-[#64748B] hover:text-[#0F172A] hover:border-[#CBD5E1]"
+                }`}
               >
-                {templates.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.id === activeTemplate.id && activeWorkbookName
-                      ? `${activeWorkbookName} · ${t.fields.length} cols`
-                      : `${t.name} (${t.fields.length} cols)`}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={autoDetectTemplate}
-                onChange={(e) => onToggleAutoDetect(e.target.checked)}
-                className="w-3.5 h-3.5 accent-[#106C43]"
-              />
-              <span>Auto-detect template</span>
-            </label>
-
-            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={autoAppendRows}
-                onChange={(e) => onToggleAutoAppend(e.target.checked)}
-                className="w-3.5 h-3.5 accent-[#106C43]"
-              />
-              <span>Auto-add on drop</span>
-            </label>
+                {opt.active && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                {opt.label}
+              </button>
+            ))}
           </div>
 
           <div className="flex items-center gap-2 text-[#64748B] tabular-nums">
             {Boolean(excelSyncedColCount) && (
               <>
-                <span className="text-[#106C43] font-medium">
-                  +{excelSyncedColCount} Excel cols synced
+                <span className="text-[#0C6B41] font-medium">
+                  {excelSyncedColCount} Excel cols synced
                 </span>
                 <span aria-hidden="true">·</span>
               </>
             )}
-            <span>{learnedCount + customSynonyms.length} synonyms/rules</span>
+            <span>{learnedCount + customSynonyms.length} rules</span>
             <span aria-hidden="true">·</span>
             <span>{rowCount} {rowCount === 1 ? "row" : "rows"}</span>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={() => setShowAiDrawer(true)}
-              className="inline-flex items-center gap-1 text-[#0F172A] font-medium hover:text-[#106C43] whitespace-nowrap"
-            >
-              <SlidersHorizontal className="w-3 h-3 text-[#106C43]" aria-hidden="true" />
-              AI Options ({customSynonyms.length})
-            </button>
-            {rowCount > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={onOpenSheet}
-                  className="text-[#106C43] font-medium hover:underline whitespace-nowrap"
-                >
-                  Open sheet
-                </button>
-              </>
-            )}
           </div>
         </div>
       </div>
@@ -1498,6 +1520,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             <button
               type="button"
               onClick={onDismissError}
+              title="Close this error banner."
               aria-label="Dismiss error"
               className="p-0.5 text-[#991B1B]/70 hover:text-[#991B1B] shrink-0"
             >
@@ -1508,7 +1531,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
       )}
 
       {batchNotice && (
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs text-[#14532D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md animate-fade-in">
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs text-[#14532D] bg-[#F0FDF4] border border-[#CBEAD9] rounded-md animate-fade-in">
           <span className="flex items-center gap-2 min-w-0">
             <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span className="break-words">{batchNotice}</span>
@@ -1518,6 +1541,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               <button
                 type="button"
                 onClick={onUndoLastLearn}
+                title="Remove the most recently saved label mapping from offline memory."
                 className="font-semibold text-[#0F172A] hover:underline whitespace-nowrap"
               >
                 Undo learn
@@ -1526,7 +1550,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             <button
               type="button"
               onClick={onOpenSheet}
-              className="font-semibold text-[#106C43] hover:underline whitespace-nowrap"
+              title="Open Master Sheet to review the newly added or updated row."
+              className="font-semibold text-[#0C6B41] hover:underline whitespace-nowrap"
             >
               View Sheet
             </button>
@@ -1534,6 +1559,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               <button
                 type="button"
                 onClick={onDismissNotice}
+                title="Close this confirmation notice."
                 aria-label="Dismiss notice"
                 className="p-0.5 text-[#14532D]/70 hover:text-[#14532D]"
               >
@@ -1564,27 +1590,54 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
         />
       )}
 
-      {/* Clean Empty State */}
+      {/* Clean Self-Explanatory Empty State */}
       {!currentPdf && (
-        <div className="bg-white border border-[#E2E6EC] rounded-lg px-8 py-16 text-center">
-          <div className="w-12 h-12 mx-auto rounded-md bg-[#F1F5F9] text-[#475569] flex items-center justify-center">
-            <FileText className="w-6 h-6" aria-hidden="true" />
+        <div className="bg-white border border-[#E2E8F0] rounded-xl px-8 py-14">
+          <div className="max-w-2xl mx-auto text-center">
+            <div className="w-12 h-12 mx-auto rounded-xl bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center">
+              <FileText className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <h3 className="mt-4 text-lg font-semibold text-[#0F172A]">
+              Drop a PDF to start filling your Excel sheet
+            </h3>
+            <p className="mt-2 text-sm text-[#64748B] leading-relaxed">
+              Reads 2-column and 4-column banking forms, applications, invoices, and bilingual English/Urdu scans completely offline.
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title="Browse your computer for one or more PDF forms to extract offline."
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors whitespace-nowrap shadow-xs"
+              >
+                <Upload className="w-4 h-4" aria-hidden="true" />
+                Choose PDF file
+              </button>
+            </div>
           </div>
-          <h3 className="mt-4 text-lg font-semibold text-[#0F172A]">
-            Feed a PDF to fill your sheet
-          </h3>
-          <p className="mt-2 max-w-md mx-auto text-sm text-[#475569] leading-relaxed">
-            Our offline Mini AI reads 2-column and 4-column forms, profile applications, invoices, and bilingual English/Urdu PDFs—then lets you teach corrections and compare before updating Excel.
-          </p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap"
-            >
-              <Upload className="w-4 h-4" aria-hidden="true" />
-              Choose PDF file
-            </button>
+
+          <div className="mt-10 pt-8 border-t border-[#EEF2F6] max-w-3xl mx-auto grid grid-cols-1 sm:grid-cols-3 gap-6 text-left">
+            <div>
+              <p className="text-xs font-semibold text-[#0C6B41] tabular-nums">01</p>
+              <h4 className="mt-1 text-sm font-semibold text-[#0F172A]">Load PDF form</h4>
+              <p className="mt-1 text-xs text-[#64748B] leading-relaxed">
+                Drop single or multiple PDFs. Select Single, Joint, or Account Type right above.
+              </p>
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-[#0C6B41] tabular-nums">02</p>
+              <h4 className="mt-1 text-sm font-semibold text-[#0F172A]">Verify &amp; teach</h4>
+              <p className="mt-1 text-xs text-[#64748B] leading-relaxed">
+                Review extracted values side-by-side with the PDF page and save any correction once.
+              </p>
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-[#0C6B41] tabular-nums">03</p>
+              <h4 className="mt-1 text-sm font-semibold text-[#0F172A]">Fill Excel &amp; print</h4>
+              <p className="mt-1 text-xs text-[#64748B] leading-relaxed">
+                Transfer checked fields into Master Data or export ready-to-print form PDFs.
+              </p>
+            </div>
           </div>
         </div>
       )}
@@ -1593,7 +1646,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
       {currentPdf && currentExtraction && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
           {/* Left Panel: Structured Form Pairs / Page View / Raw Lines */}
-          <div className="xl:col-span-5 bg-white border border-[#E2E6EC] rounded-lg flex flex-col min-w-0">
+          <div className="xl:col-span-5 bg-white border border-[#E2E8F0] rounded-xl flex flex-col min-w-0 overflow-hidden">
             <div className="px-4 py-3 border-b border-[#ECEFF4] flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-[#0F172A] truncate">
@@ -1613,6 +1666,13 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     key={tabId}
                     type="button"
                     onClick={() => setLeftTab(tabId)}
+                    title={
+                      tabId === "pairs"
+                        ? "View structured Label → Value pairs detected inside the PDF. Click any pair when teaching a field."
+                        : tabId === "preview"
+                        ? "View the visual PDF page with field highlight boxes and Draw Box OCR selection."
+                        : "View raw extracted text lines in reading order — helpful for multi-column or messy scans."
+                    }
                     className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
                       leftTab === tabId
                         ? "bg-white text-[#0F172A] shadow-sm"
@@ -1626,11 +1686,11 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             </div>
 
             {currentPdf.ocrUsed ? (
-              <div className="mx-4 mt-3 px-3 py-2 text-xs text-[#14532D] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md flex items-center justify-between gap-2">
+              <div className="mx-4 mt-3 px-3 py-2 text-xs text-[#14532D] bg-[#F0F9F4] border border-[#CBEAD9] rounded-md flex items-center justify-between gap-2">
                 <span>
                   Scanned PDF · Offline EN+UR OCR
                   {typeof currentPdf.ocrConfidence === "number" && (
-                    <span className="ml-1.5 font-mono tabular-nums text-[#106C43]">
+                    <span className="ml-1.5 font-mono tabular-nums text-[#0C6B41]">
                       ({currentPdf.ocrConfidence}% avg confidence)
                     </span>
                   )}
@@ -1649,7 +1709,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             )}
 
             {pickingFieldKey && (
-              <div className="mx-4 mt-3 flex items-center justify-between text-xs text-[#106C43] bg-[#ECFDF3] px-3 py-2 rounded-md">
+              <div className="mx-4 mt-3 flex items-center justify-between text-xs text-[#0C6B41] bg-[#EDF7F2] px-3 py-2 rounded-md">
                 <span>
                   Click any {leftTab === "preview" ? "highlighted PDF region" : leftTab === "pairs" ? "pair" : "line"} below to teach{" "}
                   <strong>
@@ -1659,6 +1719,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setPickingFieldKey(null)}
+                  title="Stop teaching this field and return to normal browsing."
                   className="font-semibold hover:underline"
                 >
                   Cancel
@@ -1667,7 +1728,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             )}
 
             {(guidedTeachStep === "pick-label" || guidedTeachStep === "pick-value") && (
-              <div className="mx-4 mt-3 flex items-center justify-between gap-2 text-xs text-[#106C43] bg-[#ECFDF3] border border-[#BBF7D0] px-3 py-2 rounded-md">
+              <div className="mx-4 mt-3 flex items-center justify-between gap-2 text-xs text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] px-3 py-2 rounded-md">
                 <span>
                   {guidedTeachStep === "pick-label"
                     ? leftTab === "pairs"
@@ -1683,6 +1744,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     setGuidedTeachStep("idle");
                     setDraftTeach(null);
                   }}
+                  title="Cancel guided 2-step teaching mode without saving a rule."
                   className="font-semibold hover:underline shrink-0"
                 >
                   Cancel
@@ -1700,6 +1762,11 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                         key={String(z)}
                         type="button"
                         onClick={() => setPdfZoom(z)}
+                        title={
+                          z === "fit"
+                            ? "Scale the PDF page automatically to fit the preview panel width."
+                            : `Set the PDF page preview zoom to ${z}%.`
+                        }
                         className={`px-2 py-0.5 rounded font-mono tabular-nums transition-colors ${
                           pdfZoom === z
                             ? "bg-white text-[#0F172A] border border-[#CBD5E1] font-semibold"
@@ -1722,8 +1789,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       title="Draw a rectangle directly anywhere on the PDF page to read text (with offline OCR fallback)"
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap ${
                         boxSelectMode
-                          ? "bg-[#106C43] text-white border-[#106C43] shadow-sm"
-                          : "bg-[#ECFDF3] text-[#065F46] border-[#6EE7B7] hover:bg-[#D1FAE5]"
+                          ? "bg-[#0C6B41] text-white border-[#0C6B41] shadow-sm"
+                          : "bg-[#EDF7F2] text-[#065F46] border-[#6EE7B7] hover:bg-[#D1FAE5]"
                       }`}
                     >
                       <Crop className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1739,7 +1806,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       }}
                       title="Zoom out"
                       aria-label="Zoom out PDF"
-                      className="p-1 text-[#475569] border border-[#E2E6EC] rounded bg-white hover:bg-[#F8FAFC]"
+                      className="p-1 text-[#475569] border border-[#E2E8F0] rounded bg-white hover:bg-[#F8FAFC]"
                     >
                       <ZoomOut className="w-3 h-3" />
                     </button>
@@ -1753,7 +1820,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       disabled={pdfZoom === 150}
                       title="Zoom in"
                       aria-label="Zoom in PDF"
-                      className="p-1 text-[#475569] border border-[#E2E6EC] rounded bg-white hover:bg-[#F8FAFC] disabled:opacity-40"
+                      className="p-1 text-[#475569] border border-[#E2E8F0] rounded bg-white hover:bg-[#F8FAFC] disabled:opacity-40"
                     >
                       <ZoomIn className="w-3 h-3" />
                     </button>
@@ -1761,11 +1828,12 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 </div>
 
                 {boxSelectMode && !capturedBox && (
-                  <div className="px-4 py-1.5 bg-[#ECFDF3] border-b border-[#BBF7D0] text-[11px] text-[#14532D] flex items-center justify-between gap-2">
+                  <div className="px-4 py-1.5 bg-[#EDF7F2] border-b border-[#CBEAD9] text-[11px] text-[#14532D] flex items-center justify-between gap-2">
                     <span>Click and drag a box anywhere on this PDF page to capture missing text.</span>
                     <button
                       type="button"
                       onClick={() => setBoxSelectMode(false)}
+                      title="Exit Draw Box mode and return to normal page browsing."
                       className="font-semibold hover:underline shrink-0"
                     >
                       Done
@@ -1782,7 +1850,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       .map((p) => (
                         <span
                           key={p.id}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-white border border-[#E2E6EC] rounded"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-white border border-[#E2E8F0] rounded"
                         >
                           <span>
                             {p.name} ({p.boxes.length})
@@ -1803,7 +1871,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 )}
 
                 {capturedBox && (
-                  <div className="px-4 py-2.5 bg-[#F2FBF6] border-b border-[#BBF7D0] space-y-2 text-xs">
+                  <div className="px-4 py-2.5 bg-[#F0F9F4] border-b border-[#CBEAD9] space-y-2 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-[#14532D] shrink-0">
                         {isBoxOcrReading
@@ -1842,6 +1910,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setCapturedBox(null)}
+                          title="Discard this captured box text without updating any field."
                           className="px-2 py-1 text-[11px] text-[#475569] hover:text-[#0F172A]"
                         >
                           Cancel
@@ -1849,14 +1918,16 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleApplyCapturedBox(false)}
-                          className="px-2.5 py-1 text-[11px] font-medium bg-white border border-[#D4DAE3] text-[#0F172A] rounded hover:bg-[#F8FAFC]"
+                          title="Copy the captured box text into the selected field for this PDF only."
+                          className="px-2.5 py-1 text-[11px] font-medium bg-white border border-[#CBD5E1] text-[#0F172A] rounded hover:bg-[#F8FAFC]"
                         >
                           Apply
                         </button>
                         <button
                           type="button"
                           onClick={() => handleApplyCapturedBox(true)}
-                          className="px-2.5 py-1 text-[11px] font-medium bg-[#106C43] text-white rounded hover:bg-[#0D5A37]"
+                          title="Copy this text into the selected field AND remember this box position so similar PDFs auto-fill next time."
+                          className="px-2.5 py-1 text-[11px] font-medium bg-[#0C6B41] text-white rounded hover:bg-[#095534]"
                         >
                           Apply &amp; Learn
                         </button>
@@ -1886,13 +1957,13 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     >
                       <canvas
                         ref={canvasRef}
-                        className={`bg-white shadow-sm border border-[#E2E6EC] h-auto block transition-opacity duration-150 ${
+                        className={`bg-white shadow-sm border border-[#E2E8F0] h-auto block transition-opacity duration-150 ${
                           pdfZoom === "fit" ? "max-w-full" : ""
                         } ${isRenderingPage ? "opacity-45" : "opacity-100"}`}
                       />
                       {boxSelectMode && dragBoxStart && dragBoxCurr && (
                         <div
-                          className="pointer-events-none absolute border-2 border-dashed border-[#106C43] bg-[#106C43]/15 z-20"
+                          className="pointer-events-none absolute border-2 border-dashed border-[#0C6B41] bg-[#0C6B41]/15 z-20"
                           style={{
                             left: `${Math.min(dragBoxStart.x, dragBoxCurr.x) * 100}%`,
                             top: `${Math.min(dragBoxStart.y, dragBoxCurr.y) * 100}%`,
@@ -1903,7 +1974,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       )}
                       {capturedBox && capturedBox.page === pageNumber && (
                         <div
-                          className="pointer-events-none absolute border-2 border-[#106C43] bg-[#106C43]/20 z-20"
+                          className="pointer-events-none absolute border-2 border-[#0C6B41] bg-[#0C6B41]/20 z-20"
                           style={{
                             left: `${capturedBox.normX * 100}%`,
                             top: `${capturedBox.normY * 100}%`,
@@ -1914,7 +1985,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       )}
                       {isRenderingPage && (
                         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                          <span className="px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white/95 border border-[#E2E6EC] rounded-md shadow-sm tabular-nums">
+                          <span className="px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white/95 border border-[#E2E8F0] rounded-md shadow-sm tabular-nums">
                             Rendering page {pageNumber}...
                           </span>
                         </div>
@@ -1950,8 +2021,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                                 title={`${pair.label}: ${pair.value || "(blank)"}`}
                                 className={`absolute rounded-sm transition-colors ${
                                   isAnyPickMode
-                                    ? "border border-[#106C43]/55 bg-[#106C43]/10 hover:bg-[#106C43]/25 cursor-crosshair"
-                                    : "border border-transparent hover:border-[#106C43]/40 hover:bg-[#106C43]/8 cursor-default"
+                                    ? "border border-[#0C6B41]/55 bg-[#0C6B41]/10 hover:bg-[#0C6B41]/25 cursor-crosshair"
+                                    : "border border-transparent hover:border-[#0C6B41]/40 hover:bg-[#0C6B41]/8 cursor-default"
                                 }`}
                                 style={{
                                   left: `${leftPct.toFixed(2)}%`,
@@ -1989,7 +2060,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                           return (
                             <div
                               ref={highlightBoxRef}
-                              className="pointer-events-none absolute rounded-sm border-2 border-[#106C43] bg-[#106C43]/15 z-10"
+                              className="pointer-events-none absolute rounded-sm border-2 border-[#0C6B41] bg-[#0C6B41]/15 z-10"
                               style={{
                                 left: `${leftPct.toFixed(2)}%`,
                                 width: `${widthPct.toFixed(2)}%`,
@@ -1997,7 +2068,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                                 height: `${heightPct.toFixed(2)}%`,
                               }}
                             >
-                              <span className="absolute -top-5 left-0 px-1.5 py-0.5 text-[10px] font-semibold bg-[#106C43] text-white rounded whitespace-nowrap shadow-sm tabular-nums">
+                              <span className="absolute -top-5 left-0 px-1.5 py-0.5 text-[10px] font-semibold bg-[#0C6B41] text-white rounded whitespace-nowrap shadow-sm tabular-nums">
                                 {highlightField.label}
                                 {typeof highlightField.ocrConfidence === "number"
                                   ? ` · ${highlightField.ocrConfidence}% OCR`
@@ -2015,7 +2086,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       type="button"
                       onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
                       disabled={pageNumber <= 1}
-                      className="inline-flex items-center gap-1 px-2 py-1 border border-[#D4DAE3] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
+                      title="Go to the previous page of this PDF."
+                      className="inline-flex items-center gap-1 px-2 py-1 border border-[#CBD5E1] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       Prev
@@ -2029,7 +2101,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                         setPageNumber((p) => Math.min(currentPdf.pageCount, p + 1))
                       }
                       disabled={pageNumber >= currentPdf.pageCount}
-                      className="inline-flex items-center gap-1 px-2 py-1 border border-[#D4DAE3] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
+                      title="Go to the next page of this PDF."
+                      className="inline-flex items-center gap-1 px-2 py-1 border border-[#CBD5E1] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
                     >
                       Next
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -2048,7 +2121,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       value={textFilter}
                       onChange={(e) => setTextFilter(e.target.value)}
                       placeholder={leftTab === "pairs" ? "Filter labels or values..." : "Filter lines..."}
-                      className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                      className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
                     />
                   </div>
                   {leftTab === "text" && currentPdf.hasSideBySideColumns && (
@@ -2058,6 +2131,13 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                           key={side}
                           type="button"
                           onClick={() => setColumnFilter(side)}
+                          title={
+                            side === "all"
+                              ? "Show extracted text lines from both columns."
+                              : side === "left"
+                              ? "Show only text lines from the left column."
+                              : "Show only text lines from the right column."
+                          }
                           className={`px-2 py-1 text-[11px] font-medium rounded ${
                             columnFilter === side ? "bg-white text-[#0F172A] shadow-sm" : "text-[#475569]"
                           }`}
@@ -2081,9 +2161,14 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                           key={pair.id}
                           type="button"
                           onClick={() => handlePairClick(pair)}
+                          title={
+                            isAnyPickMode
+                              ? `Click to assign "${pair.value || "(empty)"}" to the field you are teaching.`
+                              : `Detected PDF pair — use Teach or the crosshair icon on a field to map "${pair.label}".`
+                          }
                           className={`w-full text-left px-4 py-2 transition-colors ${
                             isAnyPickMode
-                              ? "hover:bg-[#ECFDF3] cursor-crosshair"
+                              ? "hover:bg-[#EDF7F2] cursor-crosshair"
                               : "hover:bg-[#F8FAFC] cursor-default"
                           }`}
                         >
@@ -2115,9 +2200,14 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                         key={line.id}
                         type="button"
                         onClick={() => handleLineClick(line.text, line.page)}
+                        title={
+                          isAnyPickMode
+                            ? "Click this PDF line to capture it for the teaching step."
+                            : "Raw PDF text line — use Teach or a field crosshair icon to pick it."
+                        }
                         className={`w-full text-left px-4 py-2 flex items-start gap-2.5 text-xs transition-colors ${
                           isAnyPickMode
-                            ? "hover:bg-[#ECFDF3] cursor-crosshair"
+                            ? "hover:bg-[#EDF7F2] cursor-crosshair"
                             : "hover:bg-[#F8FAFC] cursor-default"
                         }`}
                       >
@@ -2136,7 +2226,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
           </div>
 
           {/* Right Panel: Clean Extracted Fields with Inline Teach & Remember */}
-          <div className="xl:col-span-7 bg-white border border-[#E2E6EC] rounded-lg flex flex-col min-w-0">
+          <div className="xl:col-span-7 bg-white border border-[#E2E8F0] rounded-xl flex flex-col min-w-0 overflow-hidden">
             <div className="px-4 py-3 border-b border-[#ECEFF4] space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-3 min-w-0">
@@ -2147,7 +2237,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     <p className="text-xs text-[#64748B] tabular-nums">
                       {matchedCount} of {totalFieldCount} filled
                       <span className="mx-1.5" aria-hidden="true">·</span>
-                      <span className="text-[#106C43] font-medium">
+                      <span className="text-[#0C6B41] font-medium">
                         {selectedFieldKeys.size} selected
                       </span>
                     </p>
@@ -2189,7 +2279,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     title="Re-run offline semantic matcher & Excel column alignment (zero internet required)"
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8FAFC] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
-                    <Sparkles className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                    <Sparkles className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
                     {isAiReading ? "Reading..." : "AI Re-Read"}
                   </button>
 
@@ -2200,17 +2290,22 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     title="Scan unmatched PDF boxes & gazetteer values for missing fields and show clickable preview suggestions"
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8FAFC] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
-                    <Search className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                    <Search className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
                     Deep Rescue
                   </button>
 
                   <button
                     type="button"
                     onClick={handleStartGuidedTeach}
+                    title={
+                      guidedTeachStep !== "idle"
+                        ? "Cancel guided Label → Value teaching mode."
+                        : "Start 2-step teaching: click a PDF label, then click its value to teach offline memory permanently."
+                    }
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
                       guidedTeachStep !== "idle"
-                        ? "bg-[#106C43] text-white border-[#106C43]"
-                        : "bg-white text-[#106C43] border-[#BBF7D0] hover:bg-[#ECFDF3]"
+                        ? "bg-[#0C6B41] text-white border-[#0C6B41]"
+                        : "bg-white text-[#0C6B41] border-[#CBEAD9] hover:bg-[#EDF7F2]"
                     }`}
                   >
                     <MousePointerClick className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2223,7 +2318,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     title="Format CNIC dashes, uppercase IBAN & Latin names/addresses, standardize DD-MM-YYYY dates, normalize +92 mobile to 03..., and clean Urdu OCR spacing/punctuation"
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8FAFC] transition-colors whitespace-nowrap shrink-0"
                   >
-                    <Wand2 className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                    <Wand2 className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
                     Clean
                   </button>
 
@@ -2233,6 +2328,17 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                         key={mode}
                         type="button"
                         onClick={() => setFieldFilter(mode)}
+                        title={
+                          mode === "all"
+                            ? "Show every field from the active template."
+                            : mode === "core"
+                            ? "Show only essential customer identity, account, and contact fields."
+                            : mode === "filled"
+                            ? "Show only fields that currently have a value."
+                            : mode === "blank"
+                            ? "Show only empty fields so you can quickly verify or fill missing details."
+                            : "Show only fields flagged with format warnings or possible mix-ups."
+                        }
                         className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
                           fieldFilter === mode
                             ? "bg-white text-[#0F172A] shadow-sm"
@@ -2266,7 +2372,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                         type="button"
                         onClick={() => handleQuickSelect("excel")}
                         title="Select only fields required by the active Excel Data sheet for this account type"
-                        className="text-[#106C43] font-semibold hover:underline"
+                        className="text-[#0C6B41] font-semibold hover:underline"
                       >
                         Excel matched
                       </button>
@@ -2276,7 +2382,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleQuickSelect("core")}
-                    className="text-[#106C43] font-medium hover:underline"
+                    title="Check only the core essential fields for saving to Excel."
+                    className="text-[#0C6B41] font-medium hover:underline"
                   >
                     Core
                   </button>
@@ -2284,6 +2391,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleQuickSelect("filled")}
+                    title="Check every field that currently has an extracted value."
                     className="text-[#334155] font-medium hover:underline"
                   >
                     Filled
@@ -2292,6 +2400,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleQuickSelect("all")}
+                    title="Check every single field in the template including blank ones."
                     className="text-[#334155] font-medium hover:underline"
                   >
                     All
@@ -2300,6 +2409,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleQuickSelect("none")}
+                    title="Uncheck all fields so you can manually choose only specific fields to update."
                     className="text-[#64748B] hover:text-[#0F172A] hover:underline"
                   >
                     None
@@ -2315,7 +2425,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                           type="checkbox"
                           checked={autoSelectExcelOnly}
                           onChange={(e) => onToggleAutoSelectExcelOnly(e.target.checked)}
-                          className="w-3 h-3 accent-[#106C43]"
+                          className="w-3 h-3 accent-[#0C6B41]"
                         />
                         <span>Auto-select Excel matches</span>
                       </label>
@@ -2329,11 +2439,11 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     onClick={handleCopySummary}
                     disabled={selectedFieldKeys.size === 0}
                     title="Copy selected fields as a clean text summary"
-                    className="inline-flex items-center gap-1 text-[#0F172A] font-medium hover:text-[#106C43] disabled:opacity-40"
+                    className="inline-flex items-center gap-1 text-[#0F172A] font-medium hover:text-[#0C6B41] disabled:opacity-40"
                   >
                     {copiedSummary ? (
                       <>
-                        <Check className="w-3 h-3 text-[#106C43]" aria-hidden="true" />
+                        <Check className="w-3 h-3 text-[#0C6B41]" aria-hidden="true" />
                         Copied
                       </>
                     ) : (
@@ -2349,7 +2459,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       value={applicantRole}
                       onChange={(e) => onChangeApplicantRole(e.target.value as ApplicantRole)}
                       aria-label="Applicant Role"
-                      className="px-1.5 py-0.5 text-[11px] font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded"
+                      className="px-1.5 py-0.5 text-[11px] font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded"
                     >
                       <option value="Primary Applicant">Primary Applicant</option>
                       <option value="Joint Applicant 2">Joint Applicant 2</option>
@@ -2363,7 +2473,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
 
             {/* Guided 2-Step Teach Confirmation Card */}
             {guidedTeachStep === "confirm" && draftTeach && (
-              <div className="mx-4 mt-3 p-3.5 bg-[#F2FBF6] border border-[#BBF7D0] rounded-md space-y-2.5">
+              <div className="mx-4 mt-3 p-3.5 bg-[#F0F9F4] border border-[#CBEAD9] rounded-md space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#14532D]">
                     Teach mapping (offline memory)
@@ -2374,6 +2484,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       setDraftTeach(null);
                       setGuidedTeachStep("idle");
                     }}
+                    title="Cancel without saving this label mapping."
                     className="text-[11px] text-[#475569] hover:text-[#0F172A]"
                   >
                     Cancel
@@ -2419,7 +2530,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   <button
                     type="button"
                     onClick={handleConfirmDraftTeach}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37]"
+                    title="Apply this value to the selected field and permanently remember this PDF label mapping in offline memory."
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534]"
                   >
                     <BookmarkCheck className="w-3.5 h-3.5" aria-hidden="true" />
                     Save &amp; Remember
@@ -2433,7 +2545,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               <div className="mx-4 mt-3 p-3 bg-[#FAFBFD] border border-[#CBD5E1] rounded-md space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2 min-w-0">
-                    <Sparkles className="w-3.5 h-3.5 text-[#106C43] mt-0.5 shrink-0" aria-hidden="true" />
+                    <Sparkles className="w-3.5 h-3.5 text-[#0C6B41] mt-0.5 shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
                       <span className="text-xs font-semibold text-[#0F172A] block">
                         Offline AI Check
@@ -2454,7 +2566,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       <button
                         type="button"
                         onClick={onApplyAllAiSuggestions}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-[#106C43] rounded hover:bg-[#0D5A37] transition-colors whitespace-nowrap"
+                        title="Apply every recommended fix and clear action listed below in one click."
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-[#0C6B41] rounded hover:bg-[#095534] transition-colors whitespace-nowrap"
                       >
                         <Check className="w-3 h-3" aria-hidden="true" />
                         Fix all
@@ -2463,6 +2576,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     <button
                       type="button"
                       onClick={onDismissAiAudit}
+                      title="Hide this Offline AI Check panel. You can run AI Check again anytime."
                       aria-label="Dismiss AI Check findings"
                       className="p-1 text-[#64748B] hover:text-[#0F172A] rounded"
                     >
@@ -2472,7 +2586,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 </div>
 
                 {aiAuditResult.findings.length > 0 && (
-                  <div className="divide-y divide-[#E2E6EC] border-t border-[#E2E6EC] pt-1.5 max-h-[200px] overflow-auto">
+                  <div className="divide-y divide-[#E2E8F0] border-t border-[#E2E8F0] pt-1.5 max-h-[200px] overflow-auto">
                     {aiAuditResult.findings.map((finding, idx) => {
                       const fieldLabel =
                         activeTemplate.fields.find((f) => f.key === finding.fieldKey)?.label ||
@@ -2482,7 +2596,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                           ? { label: "Error", cls: "text-[#B91C1C]" }
                           : finding.severity === "warning"
                           ? { label: "Review", cls: "text-[#B45309]" }
-                          : { label: "Info", cls: "text-[#106C43]" };
+                          : { label: "Info", cls: "text-[#0C6B41]" };
                       return (
                         <div
                           key={`${finding.fieldKey}-${idx}`}
@@ -2508,7 +2622,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                                 Action: Clear this field (keep blank)
                               </p>
                             ) : finding.suggestedValue ? (
-                              <p className="text-[#106C43] font-mono pl-3 truncate">
+                              <p className="text-[#0C6B41] font-mono pl-3 truncate">
                                 Suggest: {finding.suggestedValue}
                               </p>
                             ) : null}
@@ -2522,10 +2636,15 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                                   finding.action === "clear" ? "" : finding.suggestedValue
                                 )
                               }
+                              title={
+                                finding.action === "clear"
+                                  ? "Blank out this suspicious value so it does not pollute Excel."
+                                  : "Replace this field with the suggested corrected value."
+                              }
                               className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 self-start sm:self-center border ${
                                 finding.action === "clear"
                                   ? "text-[#9A3412] bg-[#FFF7ED] border-[#FED7AA] hover:bg-[#FFEDD5]"
-                                  : "text-[#106C43] bg-[#ECFDF3] border-[#BBF7D0] hover:bg-[#D1FAE5]"
+                                  : "text-[#0C6B41] bg-[#EDF7F2] border-[#CBEAD9] hover:bg-[#D1FAE5]"
                               }`}
                             >
                               {finding.action === "clear" ? (
@@ -2583,7 +2702,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     {warnCount} to review
                   </span>
                 ) : (
-                  <span className="text-[#106C43] font-medium">Validated</span>
+                  <span className="text-[#0C6B41] font-medium">Validated</span>
                 )}
                 {matchedExisting && (
                   <>
@@ -2600,10 +2719,10 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   type="button"
                   onClick={onAiAuditRecord}
                   disabled={isAiAuditing || matchedCount === 0}
-                  title="Run local offline Mini AI checker (ID format, spacing typos, IBAN checksum)"
+                  title="Run the offline Mini Brain checker to catch swapped Name/Account Title/Business fields, CNIC/date errors, mixed addresses, and blank-safety issues."
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F1F5F9] transition-colors whitespace-nowrap disabled:opacity-50"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                  <Sparkles className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
                   {isAiAuditing ? "Checking..." : "AI Check"}
                 </button>
 
@@ -2618,7 +2737,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   }
                   className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap disabled:opacity-65 ${
                     isCurrentApproved
-                      ? "bg-[#ECFDF3] text-[#106C43] border-[#BBF7D0]"
+                      ? "bg-[#EDF7F2] text-[#0C6B41] border-[#CBEAD9]"
                       : "bg-white text-[#0F172A] border-[#CBD5E1] hover:bg-[#F1F5F9]"
                   }`}
                 >
@@ -2630,6 +2749,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowCompare((v) => !v)}
+                    title="Show a side-by-side comparison between this PDF and the matching row already saved in your Master Sheet so you can choose which fields to update."
                     className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F1F5F9] transition-colors whitespace-nowrap"
                   >
                     <GitCompare className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2643,7 +2763,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     onClick={onFillActiveWorkbook}
                     disabled={isFillingWorkbook || selectedFieldKeys.size === 0}
                     title={`Fill only checked fields into ${activeWorkbookName} (other sheets untouched)`}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#106C43] bg-[#ECFDF3] border border-[#BBF7D0] rounded-md hover:bg-[#D1FAE5] transition-colors whitespace-nowrap disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] rounded-md hover:bg-[#D1FAE5] transition-colors whitespace-nowrap disabled:opacity-50"
                   >
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
                     {isFillingWorkbook ? "Filling..." : "Fill Workbook"}
@@ -2652,7 +2772,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   <button
                     type="button"
                     onClick={onOpenWorkbook}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#475569] bg-white border border-[#E2E6EC] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+                    title="Go to Workbook to upload your multi-sheet .xlsx file so extracted data can fill it directly."
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#475569] bg-white border border-[#E2E8F0] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
                     Link Workbook
@@ -2662,7 +2783,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenSheet}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#475569] bg-white border border-[#E2E6EC] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+                  title="Open Master Sheet to review, edit, filter, or export all saved customer rows."
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#475569] bg-white border border-[#E2E8F0] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
                   Sheet
@@ -2675,7 +2797,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     setJustAdded(true);
                     setTimeout(() => setJustAdded(false), 1800);
                   }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap"
+                  title="Add the checked extracted fields as a new customer row inside Master Sheet."
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534] transition-colors whitespace-nowrap"
                 >
                   {justAdded ? (
                     <>

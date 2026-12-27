@@ -76,9 +76,9 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
   return (
     <div className="bg-white border border-[#CBD5E1] rounded-lg overflow-hidden shadow-sm">
       {/* Header */}
-      <div className="px-5 py-3.5 border-b border-[#E2E6EC] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
+      <div className="px-5 py-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">
-          <div className="w-8 h-8 rounded-md bg-[#ECFDF3] text-[#106C43] flex items-center justify-center shrink-0">
+          <div className="w-8 h-8 rounded-md bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center shrink-0">
             <GitCompare className="w-4 h-4" aria-hidden="true" />
           </div>
           <div className="min-w-0">
@@ -95,6 +95,7 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
         <button
           type="button"
           onClick={onCancel}
+          title="Close this comparison panel without changing your Master Sheet row"
           aria-label="Close comparison"
           className="p-1 text-[#64748B] hover:text-[#0F172A]"
         >
@@ -108,7 +109,8 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
           <button
             type="button"
             onClick={selectAllChanges}
-            className="text-[#106C43] font-medium hover:underline"
+            title="Check every field where the PDF differs from the existing Master Sheet row"
+            className="text-[#0C6B41] font-medium hover:underline"
           >
             Select all changes
           </button>
@@ -116,6 +118,7 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
           <button
             type="button"
             onClick={selectBlanksOnly}
+            title="Check only empty cells in your existing row so previously entered values stay protected"
             className="text-[#334155] font-medium hover:underline"
           >
             Fill blanks only
@@ -124,6 +127,7 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
           <button
             type="button"
             onClick={selectNone}
+            title="Uncheck all fields so you can hand-pick individual updates"
             className="text-[#64748B] hover:underline"
           >
             None
@@ -135,7 +139,7 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
             type="checkbox"
             checked={showUnchanged}
             onChange={(e) => setShowUnchanged(e.target.checked)}
-            className="w-3.5 h-3.5 accent-[#106C43]"
+            className="w-3.5 h-3.5 accent-[#0C6B41]"
           />
           <span>Show unchanged ({diffs.length - changedCount})</span>
         </label>
@@ -179,7 +183,7 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
                       isSame
                         ? "opacity-60"
                         : checked
-                        ? "bg-[#F2FBF6] cursor-pointer"
+                        ? "bg-[#F0F9F4] cursor-pointer"
                         : "hover:bg-[#F8FAFC] cursor-pointer"
                     }`}
                   >
@@ -190,7 +194,7 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
                         disabled={isSame}
                         onChange={() => toggleKey(diff.key)}
                         onClick={(e) => e.stopPropagation()}
-                        className="w-3.5 h-3.5 accent-[#106C43]"
+                        className="w-3.5 h-3.5 accent-[#0C6B41]"
                       />
                     </td>
                     <td className="px-3 py-2 font-medium text-[#0F172A]">
@@ -210,7 +214,7 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
                       dir="auto"
                       className={`px-3 py-2 font-mono break-words max-w-[240px] ${
                         checked && !isSame
-                          ? "text-[#106C43] font-medium"
+                          ? "text-[#0C6B41] font-medium"
                           : "text-[#0F172A]"
                       }`}
                     >
@@ -219,7 +223,7 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
                     <td
                       className={`px-4 py-2 text-right whitespace-nowrap ${
                         diff.status === "new"
-                          ? "text-[#106C43]"
+                          ? "text-[#0C6B41]"
                           : diff.status === "changed"
                           ? "text-[#B45309]"
                           : "text-[#64748B]"
@@ -236,7 +240,7 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
       </div>
 
       {/* Footer Actions */}
-      <div className="px-5 py-3 border-t border-[#E2E6EC] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-3">
+      <div className="px-5 py-3 border-t border-[#E2E8F0] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-3">
         <span className="text-xs text-[#64748B] tabular-nums">
           {selectedKeys.size} {selectedKeys.size === 1 ? "field" : "fields"} selected to update
         </span>
@@ -244,7 +248,8 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
           <button
             type="button"
             onClick={onAddAsNewRow}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+            title="Add this PDF as a brand-new row in your Master Sheet instead of modifying the existing row"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             Save as new row
@@ -253,7 +258,8 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
             type="button"
             onClick={() => onApplyUpdate(Array.from(selectedKeys))}
             disabled={selectedKeys.size === 0}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap disabled:opacity-40"
+            title="Write only the checked fields into the existing matched Master Sheet row"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534] transition-colors whitespace-nowrap disabled:opacity-40"
           >
             <Check className="w-3.5 h-3.5" aria-hidden="true" />
             Update selected fields

@@ -117,12 +117,13 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Header Toolbar */}
-      <div className="bg-white border border-[#E2E6EC] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white border border-[#E2E8F0] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-md shrink-0">
             <button
               type="button"
               onClick={() => setTab("rules")}
+              title="Edit field names, data types, PDF keyword anchors, and optional regex patterns for this template"
               className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                 tab === "rules"
                   ? "bg-white text-[#0F172A] shadow-sm"
@@ -134,6 +135,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
             <button
               type="button"
               onClick={() => setTab("learned")}
+              title="Review or forget PDF label rules you taught and Excel header mappings blocked by the Mini Brain"
               className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                 tab === "learned"
                   ? "bg-white text-[#0F172A] shadow-sm"
@@ -148,7 +150,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
             value={activeTemplate.id}
             onChange={(e) => onSelectTemplate(e.target.value)}
             aria-label="Select template"
-            className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+            className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
           >
             {templates.map((t) => (
               <option key={t.id} value={t.id}>
@@ -162,7 +164,8 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
           <button
             type="button"
             onClick={onResetDefaults}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#475569] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+            title="Restore built-in starter templates and field rules back to factory defaults"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#475569] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
             Reset defaults
@@ -171,6 +174,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
             <button
               type="button"
               onClick={() => onDeleteTemplate(activeTemplate.id)}
+              title={`Delete the currently selected template "${activeTemplate.name}"`}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#DC2626] bg-white border border-[#FECACA] rounded-md hover:bg-[#FEF2F2] transition-colors whitespace-nowrap"
             >
               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -180,7 +184,8 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
           <button
             type="button"
             onClick={onCreateTemplate}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap"
+            title="Create a new blank extraction template for a different bank form or document layout"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534] transition-colors whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             New template
@@ -190,7 +195,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
 
       {tab === "learned" ? (
         <div className="space-y-5">
-        <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
+        <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[#ECEFF4] flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-[#0F172A]">
@@ -204,6 +209,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
               <button
                 type="button"
                 onClick={onClearLearnedRules}
+                title="Delete every learned PDF correction rule saved for this template"
                 className="text-xs font-medium text-[#DC2626] hover:underline whitespace-nowrap"
               >
                 Forget all
@@ -227,7 +233,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-xs">
                 <thead>
-                  <tr className="bg-[#FAFBFD] border-b border-[#E2E6EC] text-[#475569]">
+                  <tr className="bg-[#FAFBFD] border-b border-[#E2E8F0] text-[#475569]">
                     <th className="px-4 py-2.5 text-left font-semibold">Sheet Column</th>
                     <th className="px-4 py-2.5 text-left font-semibold">Taught PDF Label</th>
                     <th className="px-4 py-2.5 text-left font-semibold">Section / Pos</th>
@@ -241,7 +247,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
                       <td className="px-4 py-2.5 font-medium text-[#0F172A]">
                         {rule.fieldLabel}
                       </td>
-                      <td dir="auto" className="px-4 py-2.5 font-mono text-[#106C43]">
+                      <td dir="auto" className="px-4 py-2.5 font-mono text-[#0C6B41]">
                         {rule.sourceLabel || "(coordinate zone)"}
                         {rule.occurrence && rule.occurrence > 1 ? ` #${rule.occurrence}` : ""}
                       </td>
@@ -256,6 +262,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onDeleteLearnedRule(rule.id)}
+                          title={`Forget the taught rule linking "${rule.sourceLabel || "coordinate box"}" to "${rule.fieldLabel}"`}
                           aria-label={`Forget rule for ${rule.fieldLabel}`}
                           className="p-1 text-[#94A3B8] hover:text-[#DC2626] transition-colors"
                         >
@@ -271,7 +278,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
         </div>
 
         {blockedMappings.length > 0 && (
-          <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
+          <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[#ECEFF4]">
               <h3 className="text-sm font-semibold text-[#0F172A]">
                 Mini Brain blocked Excel mappings
@@ -283,7 +290,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-xs">
                 <thead>
-                  <tr className="bg-[#FAFBFD] border-b border-[#E2E6EC] text-[#475569]">
+                  <tr className="bg-[#FAFBFD] border-b border-[#E2E8F0] text-[#475569]">
                     <th className="px-4 py-2.5 text-left font-semibold">Excel Header</th>
                     <th className="px-4 py-2.5 text-left font-semibold">Blocked PDF Field</th>
                     <th className="px-4 py-2.5 text-left font-semibold">Reason</th>
@@ -306,6 +313,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onDeleteBlockedMapping?.(bm.id)}
+                          title={`Allow "${bm.headerLabel}" to be matched to "${bm.fieldKey}" again by removing this block rule`}
                           aria-label={`Remove blocked mapping for ${bm.headerLabel}`}
                           className="p-1 text-[#94A3B8] hover:text-[#DC2626] transition-colors"
                         >
@@ -323,7 +331,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
       ) : (
         <>
           {/* Template Settings */}
-          <div className="bg-white border border-[#E2E6EC] rounded-lg p-5 grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-white border border-[#E2E8F0] rounded-lg p-5 grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-[#334155] mb-1">
                 Template name
@@ -334,7 +342,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
                 onChange={(e) =>
                   onUpdateTemplate({ ...activeTemplate, name: e.target.value })
                 }
-                className="w-full px-3 py-2 text-xs bg-white border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                className="w-full px-3 py-2 text-xs bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
               />
             </div>
             <div>
@@ -348,7 +356,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
                 onChange={(e) =>
                   onUpdateTemplate({ ...activeTemplate, sheetName: e.target.value })
                 }
-                className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
               />
             </div>
             <div>
@@ -368,13 +376,13 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
                   })
                 }
                 placeholder="account opening form, invoice, bill to"
-                className="w-full px-3 py-2 text-xs bg-white border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                className="w-full px-3 py-2 text-xs bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
               />
             </div>
           </div>
 
           {/* Field Rules Table */}
-          <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
+          <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-[#ECEFF4] flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-[#0F172A]">
@@ -387,7 +395,8 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
               <button
                 type="button"
                 onClick={addField}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#106C43] bg-[#ECFDF3] rounded-md hover:bg-[#D1FAE5] transition-colors whitespace-nowrap"
+                title="Add a new column rule to this template so SheetBridge searches for it in PDFs"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0C6B41] bg-[#EDF7F2] rounded-md hover:bg-[#D1FAE5] transition-colors whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 Add column
@@ -397,7 +406,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-xs">
                 <thead>
-                  <tr className="bg-[#FAFBFD] border-b border-[#E2E6EC] text-[#475569]">
+                  <tr className="bg-[#FAFBFD] border-b border-[#E2E8F0] text-[#475569]">
                     <th className="w-12 px-3 py-2.5 text-center font-semibold">Col</th>
                     <th className="px-3 py-2.5 text-left font-semibold min-w-[150px]">
                       Excel Header
@@ -430,7 +439,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
                           onChange={(e) =>
                             updateField(field.id, { label: e.target.value })
                           }
-                          className="w-full px-2 py-1.5 text-xs bg-white border border-[#D4DAE3] rounded focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                          className="w-full px-2 py-1.5 text-xs bg-white border border-[#CBD5E1] rounded focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
                         />
                       </td>
                       <td className="px-3 py-2">
@@ -439,7 +448,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
                           onChange={(e) =>
                             updateField(field.id, { type: e.target.value as FieldType })
                           }
-                          className="w-full px-2 py-1.5 text-xs bg-white border border-[#D4DAE3] rounded focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                          className="w-full px-2 py-1.5 text-xs bg-white border border-[#CBD5E1] rounded focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
                         >
                           {FIELD_TYPES.map((ft) => (
                             <option key={ft.value} value={ft.value}>
@@ -462,7 +471,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
                             })
                           }
                           placeholder="invoice no, انوائس نمبر"
-                          className="w-full px-2 py-1.5 text-xs bg-white border border-[#D4DAE3] rounded focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                          className="w-full px-2 py-1.5 text-xs bg-white border border-[#CBD5E1] rounded focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
                         />
                       </td>
                       <td className="px-3 py-2">
@@ -473,13 +482,13 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
                             updateField(field.id, { regex: e.target.value })
                           }
                           placeholder="e.g. INV-(\d+)"
-                          className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-[#D4DAE3] rounded focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                          className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-[#CBD5E1] rounded focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
                         />
                       </td>
                       {livePreview && (
                         <td dir="auto" className="px-3 py-2 font-mono text-[11px] max-w-[180px] truncate">
                           {livePreview[field.id] ? (
-                            <span className="text-[#106C43]">{livePreview[field.id]}</span>
+                            <span className="text-[#0C6B41]">{livePreview[field.id]}</span>
                           ) : (
                             <span className="text-[#94A3B8]">—</span>
                           )}
@@ -490,6 +499,7 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
                           type="button"
                           onClick={() => removeField(field.id)}
                           disabled={activeTemplate.fields.length <= 1}
+                          title={`Remove column rule "${field.label}" from this template`}
                           aria-label={`Remove ${field.label}`}
                           className="p-1 text-[#94A3B8] hover:text-[#DC2626] disabled:opacity-30 transition-colors"
                         >

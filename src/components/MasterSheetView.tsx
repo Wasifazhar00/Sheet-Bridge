@@ -34,8 +34,8 @@ const MasterSheetRowItem: React.FC<MasterSheetRowItemProps> = React.memo(
     >
       <td
         title={isDup ? "Possible duplicate Account #, IBAN, or CNIC" : undefined}
-        className={`px-2 text-center font-mono border-r border-[#E2E6EC] tabular-nums ${
-          isDup ? "text-[#B45309] font-semibold bg-[#FEF3C7]/60" : "text-[#64748B] bg-[#FAFBFD]"
+        className={`px-2 text-center font-mono border-r border-[#E2E8F0] tabular-nums ${
+          isDup ? "text-[#B45309] font-semibold bg-[#FEF3C7]/60" : "text-[#64748B] bg-[#F8FAFC]"
         }`}
       >
         {rowNum}
@@ -43,20 +43,20 @@ const MasterSheetRowItem: React.FC<MasterSheetRowItemProps> = React.memo(
       {fields.map((field) => {
         const isNum = field.type === "currency" || field.type === "number";
         return (
-          <td key={`${row.id}-${field.key}`} className="p-0 border-r border-[#ECEFF4]">
+          <td key={`${row.id}-${field.key}`} className="p-0 border-r border-[#F1F5F9]">
             <input
               type="text"
               dir="auto"
               value={row.values[field.key] ?? ""}
               onChange={(e) => onCellChange(row.id, field.key, e.target.value)}
-              className={`w-full h-[38px] px-3 bg-transparent text-xs text-[#0F172A] focus:bg-[#ECFDF3]/50 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#106C43] ${
+              className={`w-full h-[38px] px-3 bg-transparent text-xs text-[#0F172A] focus:bg-[#EDF7F2]/60 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#0C6B41] ${
                 isNum ? "text-right font-mono tabular-nums" : "text-start"
               }`}
             />
           </td>
         );
       })}
-      <td className="px-3 text-[#475569] border-r border-[#ECEFF4] max-w-[200px] truncate">
+      <td className="px-3 text-[#475569] border-r border-[#F1F5F9] max-w-[200px] truncate">
         {row.sourceFile}
       </td>
       <td className="px-2 text-center whitespace-nowrap">
@@ -64,16 +64,16 @@ const MasterSheetRowItem: React.FC<MasterSheetRowItemProps> = React.memo(
           <button
             type="button"
             onClick={() => onDuplicate(row.id)}
-            title="Duplicate row"
+            title="Create a copy of this customer row directly below (useful for joint account holders sharing details)"
             aria-label={`Duplicate row ${rowNum}`}
-            className="p-1 text-[#94A3B8] hover:text-[#106C43] transition-colors"
+            className="p-1 text-[#94A3B8] hover:text-[#0C6B41] transition-colors"
           >
             <Copy className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => onDelete(row.id)}
-            title="Delete row"
+            title="Delete this single customer row from your Master Sheet register"
             aria-label={`Delete row ${rowNum}`}
             className="p-1 text-[#94A3B8] hover:text-[#DC2626] transition-colors"
           >
@@ -247,13 +247,14 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
   return (
     <div className="space-y-4">
       {/* Toolbar */}
-      <div className="bg-white border border-[#E2E6EC] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white border border-[#E2E8F0] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-md shrink-0">
+          <div className="flex items-center gap-1 p-0.5 bg-[#E2E8F0]/60 rounded-lg shrink-0">
             <button
               type="button"
               onClick={() => setSubTab("data")}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              title="View, search, sort, and edit your structured Master Sheet customer rows"
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 subTab === "data"
                   ? "bg-white text-[#0F172A] shadow-sm"
                   : "text-[#475569] hover:text-[#0F172A]"
@@ -264,7 +265,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
             <button
               type="button"
               onClick={() => setSubTab("log")}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              title="Inspect the raw text extracted from every processed PDF for verification"
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 subTab === "log"
                   ? "bg-white text-[#0F172A] shadow-sm"
                   : "text-[#475569] hover:text-[#0F172A]"
@@ -282,7 +284,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               setRoleFilter("all");
             }}
             aria-label="Select master sheet template"
-            className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+            className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
           >
             {templates.map((t) => (
               <option key={t.id} value={t.id}>
@@ -296,7 +298,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               value={roleFilter}
               onChange={(e) => setRoleFilter(e.target.value)}
               aria-label="Filter by applicant role"
-              className="px-2.5 py-1.5 text-xs text-[#334155] bg-white border border-[#D4DAE3] rounded-md"
+              className="px-2.5 py-1.5 text-xs text-[#334155] bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
             >
               <option value="all">All roles</option>
               {availableRoles.map((role) => (
@@ -314,7 +316,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search rows..."
-              className="w-44 sm:w-52 pl-8 pr-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded-md focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+              className="w-44 sm:w-52 pl-8 pr-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41] focus:bg-white"
             />
           </div>
         </div>
@@ -336,7 +338,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
           <button
             type="button"
             onClick={() => importRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+            title="Import rows from an existing .xlsx, .xls, or .csv spreadsheet into this Master Sheet"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5" aria-hidden="true" />
             Import .xlsx
@@ -344,7 +347,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
           <button
             type="button"
             onClick={onAddBlankRow}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+            title="Add a blank customer row so you can enter details manually without uploading a PDF"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             Add Row
@@ -353,12 +357,12 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
             type="button"
             onClick={handleCopyTsv}
             disabled={filteredRows.length === 0}
-            title="Copy rows as tab-separated values to paste straight into Excel"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-40"
+            title="Copy all visible rows as tab-separated values so you can paste them straight into Microsoft Excel with Ctrl+V"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-40"
           >
             {copiedTsv ? (
               <>
-                <Check className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                <Check className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
                 Copied
               </>
             ) : (
@@ -372,7 +376,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
             type="button"
             onClick={() => exportMasterCsv(activeTemplate, filteredRows)}
             disabled={filteredRows.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-40"
+            title="Download all visible Master Sheet rows as a plain CSV spreadsheet file"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-40"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             CSV
@@ -380,7 +385,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
           <button
             type="button"
             onClick={onExportExcel}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap"
+            title="Export this Master Sheet register to a formatted Excel .xlsx file with SUM() totals (Ctrl+S)"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
             Export Excel
@@ -391,59 +397,61 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
       {/* Data Table */}
       {subTab === "data" ? (
         templateRows.length === 0 ? (
-          <div className="bg-white border border-[#E2E6EC] rounded-lg px-8 py-14 text-center">
-            <div className="w-12 h-12 mx-auto rounded-md bg-[#F1F5F9] text-[#475569] flex items-center justify-center">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl px-8 py-14 text-center">
+            <div className="w-12 h-12 mx-auto rounded-xl bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center">
               <FileSpreadsheet className="w-6 h-6" aria-hidden="true" />
             </div>
-            <h3 className="mt-4 text-lg font-semibold text-[#0F172A]">
+            <h3 className="mt-4 text-base font-semibold text-[#0F172A] tracking-tight">
               No rows in {activeTemplate.name} yet
             </h3>
-            <p className="mt-2 max-w-md mx-auto text-sm text-[#475569]">
-              Drop a flat PDF in the extractor to populate this master sheet automatically, or import an existing Excel workbook (.xlsx / .csv) to match its exact columns.
+            <p className="mt-1.5 max-w-md mx-auto text-xs text-[#64748B] leading-relaxed">
+              Drop a PDF in Extract PDF to populate this register automatically, or import an existing Excel/CSV file.
             </p>
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={onGoToExtract}
-                className="px-4 py-2 text-sm font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap"
+                title="Jump to Extract PDF to upload customer PDFs and populate this Master Sheet automatically"
+                className="px-4 py-2 text-xs font-medium text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors whitespace-nowrap"
               >
                 Upload PDF to fill sheet
               </button>
               <button
                 type="button"
                 onClick={() => importRef.current?.click()}
-                className="px-4 py-2 text-sm font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+                title="Load rows from an existing Excel or CSV file into this Master Sheet register"
+                className="px-4 py-2 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
               >
                 Import existing Excel
               </button>
             </div>
           </div>
         ) : (
-          <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-xs">
                 <thead>
                   {/* Excel column letter strip */}
-                  <tr className="bg-[#F1F5F9] border-b border-[#E2E6EC] text-[#64748B] font-mono">
-                    <th className="w-10 px-2 py-1.5 text-center border-r border-[#E2E6EC] font-medium">
+                  <tr className="bg-[#F1F5F9] border-b border-[#E2E8F0] text-[#64748B] font-mono">
+                    <th className="w-10 px-2 py-1.5 text-center border-r border-[#E2E8F0] font-medium">
                       #
                     </th>
                     {activeTemplate.fields.map((field, idx) => (
                       <th
                         key={`col-${field.id}`}
-                        className="px-3 py-1.5 text-left border-r border-[#E2E6EC] font-medium min-w-[140px]"
+                        className="px-3 py-1.5 text-left border-r border-[#E2E8F0] font-medium min-w-[140px]"
                       >
                         {columnIndexToLetter(idx)}
                       </th>
                     ))}
-                    <th className="px-3 py-1.5 text-left border-r border-[#E2E6EC] font-medium min-w-[160px]">
+                    <th className="px-3 py-1.5 text-left border-r border-[#E2E8F0] font-medium min-w-[160px]">
                       {columnIndexToLetter(activeTemplate.fields.length)}
                     </th>
                     <th className="w-20 px-2 py-1.5 text-center font-medium" />
                   </tr>
                   {/* Sortable Header labels */}
-                  <tr className="bg-[#FAFBFD] border-b border-[#D4DAE3] text-[#0F172A]">
-                    <th className="w-10 px-2 py-2.5 text-center border-r border-[#E2E6EC] font-semibold">
+                  <tr className="bg-[#F8FAFC] border-b border-[#CBD5E1] text-[#0F172A]">
+                    <th className="w-10 px-2 py-2.5 text-center border-r border-[#E2E8F0] font-semibold">
                       1
                     </th>
                     {activeTemplate.fields.map((field) => {
@@ -452,13 +460,14 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                       return (
                         <th
                           key={field.id}
-                          className={`p-0 border-r border-[#E2E6EC] font-semibold whitespace-nowrap ${
+                          className={`p-0 border-r border-[#E2E8F0] font-semibold whitespace-nowrap ${
                             isNum ? "text-right" : "text-left"
                           }`}
                         >
                           <button
                             type="button"
                             onClick={() => toggleSort(field.key)}
+                            title={`Sort rows by ${field.label} (click again to reverse or clear sort)`}
                             className={`w-full px-3 py-2.5 flex items-center gap-1 hover:bg-[#F1F5F9] transition-colors ${
                               isNum ? "justify-end" : "justify-between"
                             }`}
@@ -466,26 +475,27 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                             <span>{field.label}</span>
                             {isSorted &&
                               (sortDir === "asc" ? (
-                                <ArrowUp className="w-3 h-3 text-[#106C43] shrink-0" />
+                                <ArrowUp className="w-3 h-3 text-[#0C6B41] shrink-0" />
                               ) : (
-                                <ArrowDown className="w-3 h-3 text-[#106C43] shrink-0" />
+                                <ArrowDown className="w-3 h-3 text-[#0C6B41] shrink-0" />
                               ))}
                           </button>
                         </th>
                       );
                     })}
-                    <th className="p-0 border-r border-[#E2E6EC] font-semibold whitespace-nowrap text-left">
+                    <th className="p-0 border-r border-[#E2E8F0] font-semibold whitespace-nowrap text-left">
                       <button
                         type="button"
                         onClick={() => toggleSort("__source")}
+                        title="Sort rows alphabetically by the source PDF filename"
                         className="w-full px-3 py-2.5 flex items-center justify-between gap-1 hover:bg-[#F1F5F9] transition-colors"
                       >
                         <span>Source PDF</span>
                         {sortCol === "__source" &&
                           (sortDir === "asc" ? (
-                            <ArrowUp className="w-3 h-3 text-[#106C43] shrink-0" />
+                            <ArrowUp className="w-3 h-3 text-[#0C6B41] shrink-0" />
                           ) : (
-                            <ArrowDown className="w-3 h-3 text-[#106C43] shrink-0" />
+                            <ArrowDown className="w-3 h-3 text-[#0C6B41] shrink-0" />
                           ))}
                       </button>
                     </th>
@@ -494,7 +504,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#ECEFF4]">
+                <tbody className="divide-y divide-[#F1F5F9]">
                   {filteredRows.map((row, rIdx) => (
                     <MasterSheetRowItem
                       key={row.id}
@@ -510,8 +520,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                 </tbody>
                 {/* Live summary row matching Excel formula export */}
                 <tfoot>
-                  <tr className="bg-[#F8FAFC] border-t border-[#D4DAE3] font-semibold text-[#0F172A] h-[38px]">
-                    <td className="px-2 text-center font-mono text-[#64748B] border-r border-[#E2E6EC]">
+                  <tr className="bg-[#F8FAFC] border-t border-[#CBD5E1] font-semibold text-[#0F172A] h-[38px]">
+                    <td className="px-2 text-center font-mono text-[#64748B] border-r border-[#E2E8F0]">
                       Σ
                     </td>
                     {activeTemplate.fields.map((field, idx) => {
@@ -519,8 +529,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                       return (
                         <td
                           key={`sum-${field.id}`}
-                          className={`px-3 border-r border-[#ECEFF4] font-mono tabular-nums ${
-                            hasTotal ? "text-right text-[#106C43]" : "text-left text-[#475569]"
+                          className={`px-3 border-r border-[#F1F5F9] font-mono tabular-nums ${
+                            hasTotal ? "text-right text-[#0C6B41]" : "text-left text-[#475569]"
                           }`}
                         >
                           {idx === 0
@@ -534,7 +544,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                         </td>
                       );
                     })}
-                    <td className="px-3 text-[11px] font-normal text-[#64748B] border-r border-[#ECEFF4]">
+                    <td className="px-3 text-[11px] font-normal text-[#64748B] border-r border-[#F1F5F9]">
                       Exported with SUM() formulas
                     </td>
                     <td />
@@ -543,7 +553,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               </table>
             </div>
 
-            <div className="px-4 py-2.5 border-t border-[#ECEFF4] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
+            <div className="px-4 py-2.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
               <span>
                 Click any header to sort · Click any cell to edit ·
                 {duplicateRowIds.size > 0 && (
@@ -557,6 +567,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmClear(true)}
+                  title="Remove all customer rows from this Master Sheet register (asks for confirmation first)"
                   className="text-[#DC2626] hover:underline font-medium"
                 >
                   Clear sheet rows
@@ -572,14 +583,16 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                       onClearSheet();
                       setConfirmClear(false);
                     }}
-                    className="px-2 py-0.5 text-white bg-[#DC2626] rounded font-medium"
+                    title="Permanently delete all rows currently stored in this Master Sheet register"
+                    className="px-2.5 py-0.5 text-white bg-[#DC2626] rounded-md font-medium"
                   >
                     Confirm
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmClear(false)}
-                    className="px-2 py-0.5 text-[#334155] border border-[#D4DAE3] bg-white rounded"
+                    title="Cancel and keep all Master Sheet rows untouched"
+                    className="px-2.5 py-0.5 text-[#334155] border border-[#CBD5E1] bg-white rounded-md"
                   >
                     Cancel
                   </button>
@@ -590,13 +603,13 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
         )
       ) : (
         /* Raw Text Log Tab */
-        <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
+        <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
           {rawLogs.length === 0 ? (
-            <div className="px-8 py-12 text-center text-sm text-[#64748B]">
+            <div className="px-8 py-12 text-center text-xs text-[#64748B]">
               No raw PDF text logs yet. Logs are recorded automatically when you extract PDFs.
             </div>
           ) : (
-            <div className="divide-y divide-[#ECEFF4]">
+            <div className="divide-y divide-[#F1F5F9]">
               {rawLogs.map((log) => (
                 <div key={log.id} className="p-4 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -613,7 +626,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                       {new Date(log.extractedAt).toLocaleString()}
                     </span>
                   </div>
-                  <pre className="text-[11px] font-mono text-[#475569] bg-[#F8FAFC] border border-[#ECEFF4] rounded p-3 overflow-x-auto max-h-36 whitespace-pre-wrap">
+                  <pre className="text-[11px] font-mono text-[#475569] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-3 overflow-x-auto max-h-36 whitespace-pre-wrap">
                     {log.textPreview}
                   </pre>
                 </div>

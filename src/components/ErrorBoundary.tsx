@@ -37,7 +37,7 @@ export class ErrorBoundary extends React.Component<
 
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F6F7F9] p-6">
-        <div className="w-full max-w-[440px] bg-white border border-[#E2E6EC] rounded-lg p-7 space-y-4">
+        <div className="w-full max-w-[440px] bg-white border border-[#E2E8F0] rounded-lg p-7 space-y-4">
           <div className="w-10 h-10 rounded-md bg-[#FEF2F2] text-[#991B1B] flex items-center justify-center">
             <AlertTriangle className="w-5 h-5" aria-hidden="true" />
           </div>
@@ -57,7 +57,8 @@ export class ErrorBoundary extends React.Component<
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors"
+            title="Reload the SheetBridge window to recover from the error — your saved work stays safe on this device"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534] transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
             Reload SheetBridge

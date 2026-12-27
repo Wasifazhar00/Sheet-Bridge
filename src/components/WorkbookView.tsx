@@ -93,6 +93,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
   const [autoExportExcelPdf, setAutoExportExcelPdf] = useState(false);
   const [expandedFormSheet, setExpandedFormSheet] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [activeTab, setActiveTab] = useState<"mapping" | "forms" | "history">("mapping");
 
   const masterSheet = useMemo(
     () => activeProfile?.sheets.find((s) => s.name === activeProfile.masterSheetName) || null,
@@ -158,21 +159,21 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
         }}
         onDragLeave={() => setIsDragging(false)}
         onDrop={handleDrop}
-        className={`bg-white border rounded-lg transition-colors ${
-          isDragging ? "border-[#106C43] bg-[#F2FBF6]" : "border-[#E2E6EC]"
+        className={`bg-white border rounded-xl transition-colors ${
+          isDragging ? "border-[#0C6B41] bg-[#EDF7F2] ring-2 ring-[#0C6B41]/15" : "border-[#E2E8F0]"
         }`}
       >
         <div className="px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-10 h-10 rounded-md bg-[#ECFDF3] text-[#106C43] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center shrink-0">
               <FileSpreadsheet className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <h2 className="text-[15px] font-semibold text-[#0F172A]">
-                Your Excel Forms Workbook (.xlsx)
+                Excel Forms Workbook (.xlsx)
               </h2>
               <p className="text-xs text-[#64748B]">
-                Saves a read-only master copy inside the app data folder until replaced · Fills only Master Data so linked forms auto-update with their exact Excel print style untouched
+                Only Master Data is updated inside the working copy · Every form sheet stays locked read-only
               </p>
             </div>
           </div>
@@ -197,7 +198,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                   value={activeProfile?.id || ""}
                   onChange={(e) => onSelectProfile(e.target.value)}
                   aria-label="Saved Excel workbook"
-                  className="px-2.5 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md max-w-[220px]"
+                  className="px-2.5 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md max-w-[220px]"
                 >
                   {profiles.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -209,9 +210,9 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onDeleteProfile(activeProfile.id)}
-                    title={`Delete saved workbook "${activeProfile.fileName}"`}
+                    title={`Delete saved workbook "${activeProfile.fileName}" from app memory (your original .xlsx file on disk is untouched)`}
                     aria-label="Delete saved workbook"
-                    className="p-2 text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] border border-[#D4DAE3] hover:border-[#FECACA] rounded-md transition-colors"
+                    className="p-2 text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] border border-[#CBD5E1] hover:border-[#FECACA] rounded-md transition-colors"
                   >
                     <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -222,7 +223,8 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={isStudying}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap disabled:opacity-50"
+              title="Load a multi-sheet .xlsx workbook into the app's offline working copy. Form sheets stay locked read-only while Master Data columns are analyzed for filling."
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534] transition-colors whitespace-nowrap disabled:opacity-50"
             >
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               {isStudying ? "Studying..." : "Add .xlsx file"}
@@ -231,7 +233,8 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
               <button
                 type="button"
                 onClick={onGoToForms}
-                className="px-3.5 py-2 text-xs font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] transition-colors whitespace-nowrap"
+                title="Open Forms & PDF Preview to inspect filled banking forms, pick an account packet preset, print, or export PDFs and packets."
+                className="px-3.5 py-2 text-xs font-medium text-[#0C6B41] bg-[#F0F9F4] border border-[#CBEAD9] rounded-md hover:bg-[#DCFCE7] transition-colors whitespace-nowrap"
               >
                 Preview forms &amp; PDF
               </button>
@@ -246,6 +249,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                       setConfirmClearAll(false);
                       onClearAllData();
                     }}
+                    title="Confirm deleting all saved workbooks, Master Sheet rows, and history stored inside this app (your original files on disk are safe)."
                     className="px-2 py-0.5 text-[11px] font-semibold text-white bg-[#DC2626] rounded hover:bg-[#B91C1C]"
                   >
                     Yes
@@ -253,6 +257,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setConfirmClearAll(false)}
+                    title="Cancel clearing and keep all saved workbooks and extracted data intact."
                     className="px-1.5 py-0.5 text-[11px] text-[#64748B] hover:text-[#0F172A]"
                   >
                     Cancel
@@ -263,7 +268,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                   type="button"
                   onClick={() => setConfirmClearAll(true)}
                   title="Remove all saved workbooks, rows, and history to start completely fresh"
-                  className="px-2.5 py-2 text-xs font-medium text-[#64748B] hover:text-[#DC2626] bg-white hover:bg-[#FEF2F2] border border-[#D4DAE3] hover:border-[#FECACA] rounded-md transition-colors whitespace-nowrap"
+                  className="px-2.5 py-2 text-xs font-medium text-[#64748B] hover:text-[#DC2626] bg-white hover:bg-[#FEF2F2] border border-[#CBD5E1] hover:border-[#FECACA] rounded-md transition-colors whitespace-nowrap"
                 >
                   Clear all
                 </button>
@@ -281,33 +286,60 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
       )}
 
       {lastNotice && (
-        <div className="flex items-center gap-2 px-4 py-2.5 text-xs text-[#14532D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md">
+        <div className="flex items-center gap-2 px-4 py-2.5 text-xs text-[#14532D] bg-[#F0FDF4] border border-[#CBEAD9] rounded-md">
           <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{lastNotice}</span>
         </div>
       )}
 
-      {/* Empty State */}
+      {/* Clean 3-Step Empty State */}
       {!activeProfile && (
-        <div className="bg-white border border-[#E2E6EC] rounded-lg px-8 py-14 text-center">
-          <div className="w-12 h-12 mx-auto rounded-md bg-[#F1F5F9] text-[#475569] flex items-center justify-center">
-            <ShieldCheck className="w-6 h-6" aria-hidden="true" />
+        <div className="bg-white border border-[#E2E8F0] rounded-xl px-8 py-14">
+          <div className="max-w-2xl mx-auto text-center">
+            <div className="w-12 h-12 mx-auto rounded-xl bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center">
+              <ShieldCheck className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <h3 className="mt-4 text-lg font-semibold text-[#0F172A]">
+              Keep every Excel form and print layout intact
+            </h3>
+            <p className="mt-2 text-sm text-[#64748B] leading-relaxed">
+              Upload your multi-sheet <span className="font-mono text-[#0F172A]">.xlsx</span> workbook once. SheetBridge keeps a safe working copy offline, protects formulas and form sheets, and writes only to Master Data.
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title="Browse your computer for a multi-sheet .xlsx workbook containing your Master Data sheet and any linked form sheets."
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors shadow-xs"
+              >
+                <Upload className="w-4 h-4" />
+                Choose .xlsx workbook
+              </button>
+            </div>
           </div>
-          <h3 className="mt-4 text-lg font-semibold text-[#0F172A]">
-            Keep every Excel form intact
-          </h3>
-          <p className="mt-2 max-w-lg mx-auto text-sm text-[#475569] leading-relaxed">
-            Upload or drag &amp; drop your multi-sheet `.xlsx` workbook once. SheetBridge keeps a saved copy in its portable folder until you replace it, leaves every form sheet read-only with its exact print style intact, and only updates your Master Data columns.
-          </p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors"
-            >
-              <Upload className="w-4 h-4" />
-              Choose .xlsx workbook
-            </button>
+
+          <div className="mt-10 pt-8 border-t border-[#EEF2F6] max-w-3xl mx-auto grid grid-cols-1 sm:grid-cols-3 gap-6 text-left">
+            <div>
+              <p className="text-xs font-semibold text-[#0C6B41] tabular-nums">01</p>
+              <h4 className="mt-1 text-sm font-semibold text-[#0F172A]">Upload workbook</h4>
+              <p className="mt-1 text-xs text-[#64748B] leading-relaxed">
+                Supports single-column forms, wide multi-column sheets, and 45+ column registers.
+              </p>
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-[#0C6B41] tabular-nums">02</p>
+              <h4 className="mt-1 text-sm font-semibold text-[#0F172A]">Map &amp; audit</h4>
+              <p className="mt-1 text-xs text-[#64748B] leading-relaxed">
+                Match Excel headers to PDF fields automatically and verify with Audit Fill.
+              </p>
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-[#0C6B41] tabular-nums">03</p>
+              <h4 className="mt-1 text-sm font-semibold text-[#0F172A]">Fill safely</h4>
+              <p className="mt-1 text-xs text-[#64748B] leading-relaxed">
+                Downloads always save as a separate <span className="font-mono">_Output.xlsx</span> file.
+              </p>
+            </div>
           </div>
         </div>
       )}
@@ -315,89 +347,118 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
       {/* Studied Workbook Workspace */}
       {activeProfile && masterSheet && (
         <div className="space-y-4">
-          {/* Action & Summary Strip */}
-          <div className="bg-white border border-[#E2E6EC] rounded-lg px-5 py-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-            <div className="space-y-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="text-sm font-semibold text-[#0F172A] truncate">
-                  {activeProfile.fileName}
-                </span>
-                <span className="text-xs text-[#64748B] tabular-nums">
-                  {activeProfile.sheets.length} sheets
-                  <span className="mx-1.5">·</span>
-                  {mappedColumnsCount} of {masterSheet.columns.length} columns mapped
-                  <span className="mx-1.5">·</span>
-                  {otherSheets.length} read-only
-                </span>
+          {/* Calm Summary Metric Strip */}
+          <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#EEF2F6]">
+              <div className="px-5 py-3.5">
+                <p className="text-[11px] font-medium text-[#64748B]">Total sheets</p>
+                <p className="mt-0.5 text-xl font-semibold text-[#0F172A] tabular-nums">
+                  {activeProfile.sheets.length}
+                </p>
               </div>
-              <p className="text-xs text-[#64748B]">
-                {currentExtraction
-                  ? `Writes only to "${masterSheet.name}" in app working copy (${readyToFillCount} checked fields). Original master file is never modified.`
-                  : `Working copy stored in ${activeProfile.workingCopyStorage === "desktop-vault" ? "app directory" : "offline vault"}${activeProfile.originalSha256 ? ` · SHA-256 ${activeProfile.originalSha256.slice(0, 12)}` : ""}. Original master file is never modified.`}
-              </p>
+              <div className="px-5 py-3.5">
+                <p className="text-[11px] font-medium text-[#64748B]">Mapped columns</p>
+                <p className="mt-0.5 text-xl font-semibold text-[#0C6B41] tabular-nums">
+                  {mappedColumnsCount}
+                  <span className="text-sm font-normal text-[#94A3B8]"> / {masterSheet.columns.length}</span>
+                </p>
+              </div>
+              <div className="px-5 py-3.5">
+                <p className="text-[11px] font-medium text-[#64748B]">Read-only forms</p>
+                <p className="mt-0.5 text-xl font-semibold text-[#0F172A] tabular-nums">
+                  {otherSheets.length}
+                </p>
+              </div>
+              <div className="px-5 py-3.5">
+                <p className="text-[11px] font-medium text-[#64748B]">Ready from PDF</p>
+                <p className="mt-0.5 text-xl font-semibold text-[#0F172A] tabular-nums">
+                  {currentExtraction ? readyToFillCount : "—"}
+                </p>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <select
-                value={fillMode}
-                onChange={(e) => setFillMode(e.target.value as "auto" | "append")}
-                aria-label="Row fill mode"
-                className="px-2.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md"
-              >
-                <option value="auto">Update if match, else append</option>
-                <option value="append">Always append new row</option>
-              </select>
+            <div className="px-5 py-3 border-t border-[#EEF2F6] bg-[#F8FAFC] flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+              <div className="text-xs text-[#475569] min-w-0 truncate">
+                <span className="font-semibold text-[#0F172A]">{activeProfile.fileName}</span>
+                <span className="mx-1.5 text-[#CBD5E1]" aria-hidden="true">·</span>
+                <span>
+                  {currentExtraction
+                    ? `Writes only to "${masterSheet.name}" (${readyToFillCount} checked fields)`
+                    : `Stored in ${activeProfile.workingCopyStorage === "desktop-vault" ? "app folder" : "offline vault"} · Original never modified`}
+                </span>
+              </div>
 
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#475569] cursor-pointer px-2 select-none">
-                <input
-                  type="checkbox"
-                  checked={keepUpdatingWorkbook}
-                  onChange={(e) => setKeepUpdatingWorkbook(e.target.checked)}
-                  className="w-3.5 h-3.5 accent-[#106C43]"
-                />
-                <span>Keep for next PDF</span>
-              </label>
-
-              {canNativeExcelExport && (
-                <label
-                  className="inline-flex items-center gap-1.5 text-xs text-[#475569] cursor-pointer px-2 select-none"
-                  title="After filling Master Data, silently run Microsoft Excel to export form sheets as PDF"
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <select
+                  value={fillMode}
+                  onChange={(e) => setFillMode(e.target.value as "auto" | "append")}
+                  aria-label="Row fill mode"
+                  className="px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#E2E8F0] rounded-lg"
                 >
-                  <input
-                    type="checkbox"
-                    checked={autoExportExcelPdf}
-                    onChange={(e) => setAutoExportExcelPdf(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-[#106C43]"
-                  />
-                  <span>Auto-export PDF via Excel</span>
-                </label>
-              )}
+                  <option value="auto">Update match, else append</option>
+                  <option value="append">Always append new row</option>
+                </select>
 
-              {!currentExtraction ? (
                 <button
                   type="button"
-                  onClick={onGoToExtract}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] whitespace-nowrap"
+                  onClick={() => setKeepUpdatingWorkbook((v) => !v)}
+                  aria-pressed={keepUpdatingWorkbook}
+                  title="Keep this filled working copy active so the next PDF adds another row to the same file."
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                    keepUpdatingWorkbook
+                      ? "bg-[#EDF7F2] border-[#BDE2CF] text-[#0C6B41]"
+                      : "bg-white border-[#E2E8F0] text-[#64748B] hover:text-[#0F172A]"
+                  }`}
                 >
-                  Open Extract PDF
+                  {keepUpdatingWorkbook && <Check className="w-3 h-3" aria-hidden="true" />}
+                  Keep for next PDF
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onFillAndDownload({
-                      mode: fillMode,
-                      keepUpdatingWorkbook,
-                      autoExportExcelPdf,
-                    })
-                  }
-                  disabled={isFilling || readyToFillCount === 0}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap disabled:opacity-50"
-                >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  {isFilling ? "Filling..." : "Fill & Download .xlsx"}
-                </button>
-              )}
+
+                {canNativeExcelExport && (
+                  <button
+                    type="button"
+                    onClick={() => setAutoExportExcelPdf((v) => !v)}
+                    aria-pressed={autoExportExcelPdf}
+                    title="After filling Master Data, silently run Microsoft Excel to export form sheets as PDF."
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                      autoExportExcelPdf
+                        ? "bg-[#EDF7F2] border-[#BDE2CF] text-[#0C6B41]"
+                        : "bg-white border-[#E2E8F0] text-[#64748B] hover:text-[#0F172A]"
+                    }`}
+                  >
+                    {autoExportExcelPdf && <Check className="w-3 h-3" aria-hidden="true" />}
+                    Auto-export PDF
+                  </button>
+                )}
+
+                {!currentExtraction ? (
+                  <button
+                    type="button"
+                    onClick={onGoToExtract}
+                    title="Jump to Extract PDF so you can load a customer PDF and extract fields to fill into this workbook."
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] whitespace-nowrap shadow-xs"
+                  >
+                    Open Extract PDF
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onFillAndDownload({
+                        mode: fillMode,
+                        keepUpdatingWorkbook,
+                        autoExportExcelPdf,
+                      })
+                    }
+                    disabled={isFilling || readyToFillCount === 0}
+                    title="Write only checked PDF fields into the Master Data sheet inside a separate _Output .xlsx copy. Original master file and form layouts are never altered."
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors whitespace-nowrap disabled:opacity-50 shadow-xs"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    {isFilling ? "Filling..." : "Fill & Download .xlsx"}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -405,7 +466,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
             <div className="bg-white border border-[#CBD5E1] rounded-lg p-4 space-y-2.5">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="flex items-start gap-2 min-w-0">
-                  <Sparkles className="w-4 h-4 text-[#106C43] mt-0.5 shrink-0" aria-hidden="true" />
+                  <Sparkles className="w-4 h-4 text-[#0C6B41] mt-0.5 shrink-0" aria-hidden="true" />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                       <span className="font-semibold text-[#0F172A]">
@@ -417,7 +478,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                         </span>
                       )}
                       {blockedMappingsCount > 0 && (
-                        <span className="text-[#106C43] font-medium">
+                        <span className="text-[#0C6B41] font-medium">
                           · {blockedMappingsCount} learned rule{blockedMappingsCount === 1 ? "" : "s"} active
                         </span>
                       )}
@@ -431,6 +492,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                   <button
                     type="button"
                     onClick={onDismissAudit}
+                    title="Close this Mini Brain audit summary. You can run Audit Fill again anytime."
                     aria-label="Dismiss Excel audit"
                     className="p-1 text-[#64748B] hover:text-[#0F172A] rounded"
                   >
@@ -447,7 +509,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                         ? "text-[#B91C1C]"
                         : f.severity === "warning"
                         ? "text-[#B45309]"
-                        : "text-[#106C43]";
+                        : "text-[#0C6B41]";
                     const sevLabel =
                       f.severity === "error"
                         ? "Error"
@@ -478,6 +540,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onClearExtractedField(f.fieldKey!)}
+                              title="Blank out this suspicious value so it will not be written into your Excel sheet."
                               className="px-2.5 py-1 text-[11px] font-medium text-[#9A3412] bg-[#FFF7ED] border border-[#FED7AA] rounded hover:bg-[#FFEDD5] whitespace-nowrap"
                             >
                               Clear value
@@ -489,7 +552,8 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                               onClick={() =>
                                 onLearnSkipMapping(f.colHeader!, f.fieldKey!, f.title)
                               }
-                              className="px-2.5 py-1 text-[11px] font-medium text-[#106C43] bg-[#ECFDF3] border border-[#BBF7D0] rounded hover:bg-[#D1FAE5] whitespace-nowrap"
+                              title="Remember that this Excel column should NOT receive this PDF field, preventing the same mistake in future workbooks."
+                              className="px-2.5 py-1 text-[11px] font-medium text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] rounded hover:bg-[#D1FAE5] whitespace-nowrap"
                             >
                               Learn &amp; skip
                             </button>
@@ -503,16 +567,46 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-            {/* Master Data Sheet Column Mapping */}
-            <div className="xl:col-span-8 bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
-              <div className="px-4 py-3 border-b border-[#ECEFF4] flex flex-wrap items-center justify-between gap-3">
+          {/* Clean Full-Width Tabbed Workspace */}
+          <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+            <div className="px-4 pt-3 border-b border-[#EEF2F6] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1" role="tablist" aria-label="Workbook views">
+                {(
+                  [
+                    { id: "mapping", label: `Column Mapping (${masterSheet.columns.length})`, tip: "Map each Master Data column to its matching PDF field and verify live preview values." },
+                    { id: "forms", label: `Read-Only Forms (${otherSheets.length})`, tip: "Inspect protected form sheets and detected labels without changing their layout." },
+                    { id: "history", label: `Recent Fills (${activeProfile.fillHistory.length})`, tip: "Review recent PDF rows written into this workbook or remove the saved profile." },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === t.id}
+                    title={t.tip}
+                    onClick={() => setActiveTab(t.id)}
+                    className={`px-3.5 py-2 text-xs font-medium border-b-2 -mb-px transition-colors whitespace-nowrap ${
+                      activeTab === t.id
+                        ? "border-[#0C6B41] text-[#0C6B41] font-semibold"
+                        : "border-transparent text-[#64748B] hover:text-[#0F172A]"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Tab 1: Column Mapping */}
+            {activeTab === "mapping" && (
+            <div>
+              <div className="px-5 py-3 border-b border-[#EEF2F6] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5 min-w-0">
                   <label className="text-xs font-medium text-[#475569]">Master Sheet:</label>
                   <select
                     value={activeProfile.masterSheetName}
                     onChange={(e) => onChangeMasterSheet(e.target.value)}
-                    className="px-2.5 py-1 text-xs font-semibold text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md"
+                    className="px-2.5 py-1 text-xs font-semibold text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md"
                   >
                     {activeProfile.sheets.map((s) => (
                       <option key={s.name} value={s.name}>
@@ -533,7 +627,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                       onChange={(e) =>
                         onUpdateProfile({ ...activeProfile, matchKeyColumn: e.target.value })
                       }
-                      className="px-2 py-1 text-[11px] font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md"
+                      className="px-2 py-1 text-[11px] font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md"
                     >
                       <option value="">None (append)</option>
                       {masterSheet.columns
@@ -553,7 +647,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                     title="Use embedded offline Mini AI to match abbreviations, Urdu headers, and sample cell values"
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F8FAFC] whitespace-nowrap disabled:opacity-50"
                   >
-                    <Sparkles className="w-3 h-3 text-[#106C43]" aria-hidden="true" />
+                    <Sparkles className="w-3 h-3 text-[#0C6B41]" aria-hidden="true" />
                     {isAiMapping ? "Studying..." : "AI Study Columns"}
                   </button>
 
@@ -563,7 +657,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                       onClick={onAuditWorkbook}
                       disabled={isStudying || isAiMapping || !currentExtraction}
                       title="Check mapped Excel columns, value types, and linked form sheets for mistakes"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#106C43] bg-[#ECFDF3] border border-[#BBF7D0] rounded-md hover:bg-[#D1FAE5] whitespace-nowrap disabled:opacity-50"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] rounded-md hover:bg-[#D1FAE5] whitespace-nowrap disabled:opacity-50"
                     >
                       <ShieldCheck className="w-3 h-3" aria-hidden="true" />
                       Audit Fill
@@ -575,7 +669,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                     onClick={onRestudyWorkbook}
                     disabled={isStudying || isAiMapping}
                     title="Re-study column headers against active PDF template"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] whitespace-nowrap disabled:opacity-50"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F8FAFC] whitespace-nowrap disabled:opacity-50"
                   >
                     <RefreshCw className="w-3 h-3" aria-hidden="true" />
                     Re-study
@@ -641,8 +735,8 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                                 }
                                 className={`w-full max-w-[230px] px-2 py-1 text-xs border rounded-md ${
                                   col.mappedFieldKey
-                                    ? "border-[#BBF7D0] bg-[#F7FEF9] text-[#0F172A]"
-                                    : "border-[#E2E6EC] bg-white text-[#64748B]"
+                                    ? "border-[#CBEAD9] bg-[#F7FEF9] text-[#0F172A]"
+                                    : "border-[#E2E8F0] bg-white text-[#64748B]"
                                 }`}
                               >
                                 <option value="">— Skip column —</option>
@@ -662,7 +756,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                             ) : !isChecked ? (
                               <span className="text-[#94A3B8]">Unchecked</span>
                             ) : liveVal ? (
-                              <span dir="auto" className="text-[#106C43]">
+                              <span dir="auto" className="text-[#0C6B41]">
                                 {liveVal}
                               </span>
                             ) : (
@@ -676,24 +770,14 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                 </table>
               </div>
             </div>
+            )}
 
-            {/* Protected Other Sheets / Forms Panel */}
-            <div className="xl:col-span-4 space-y-4">
-              <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-[#ECEFF4] flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-[#0F172A]">
-                      Form &amp; Other Sheets (Read-only)
-                    </h3>
-                    <p className="text-[11px] text-[#64748B]">
-                      Read for preview &amp; PDF export — never edited or changed
-                    </p>
-                  </div>
-                </div>
-
+            {/* Tab 2: Protected Other Sheets / Forms */}
+            {activeTab === "forms" && (
+              <div>
                 <div className="divide-y divide-[#F1F5F9]">
                   {otherSheets.length === 0 ? (
-                    <p className="p-4 text-xs text-[#64748B]">
+                    <p className="p-8 text-xs text-[#64748B] text-center">
                       Only one sheet exists in this workbook.
                     </p>
                   ) : (
@@ -717,7 +801,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                               </p>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
-                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#106C43]">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0C6B41]">
                                 <Lock className="w-3 h-3" aria-hidden="true" />
                                 Read-only
                               </span>
@@ -744,6 +828,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                               onClick={() =>
                                 setExpandedFormSheet(isExpanded ? null : sheet.name)
                               }
+                              title={isExpanded ? "Collapse the list of detected form labels and cells for this sheet." : "Inspect every detected label and blank cell on this read-only form sheet to verify how values line up."}
                               className="inline-flex items-center gap-1 text-[11px] font-medium text-[#475569] hover:text-[#0F172A]"
                             >
                               {isExpanded ? (
@@ -783,49 +868,54 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                   )}
                 </div>
 
-                <div className="px-4 py-2.5 border-t border-[#ECEFF4] bg-[#F7FEF9] flex items-start gap-2 text-[11px] text-[#14532D]">
-                  <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#106C43]" aria-hidden="true" />
+                <div className="px-5 py-3 border-t border-[#EEF2F6] bg-[#F6FBF8] flex items-start gap-2 text-[11px] text-[#14532D]">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#0C6B41]" aria-hidden="true" />
                   <span>
                     Form sheets are locked read-only. Only <strong>{masterSheet.name}</strong> is updated inside the app working copy, and downloads always save as a separate <code className="font-mono">_Output</code> file.
                   </span>
                 </div>
               </div>
+            )}
 
-              {/* Fill History + Remove Workbook */}
-              <div className="bg-white border border-[#E2E6EC] rounded-lg px-4 py-3 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-[#0F172A]">Recent fills</h3>
+            {/* Tab 3: Recent Fills + Remove Workbook */}
+            {activeTab === "history" && (
+              <div className="p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-[#64748B]">
+                    Log of PDFs written into this workbook working copy.
+                  </p>
                   <button
                     type="button"
                     onClick={() => onDeleteProfile(activeProfile.id)}
-                    className="inline-flex items-center gap-1 text-[11px] text-[#94A3B8] hover:text-[#DC2626]"
+                    title="Remove this saved workbook profile and its working copy from the app. Your original .xlsx file on disk stays safe."
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#DC2626] bg-white border border-[#FECACA] hover:bg-[#FEF2F2] rounded-lg transition-colors"
                   >
-                    <Trash2 className="w-3 h-3" />
+                    <Trash2 className="w-3.5 h-3.5" />
                     Remove workbook
                   </button>
                 </div>
 
                 {activeProfile.fillHistory.length === 0 ? (
-                  <p className="text-[11px] text-[#94A3B8]">
+                  <p className="py-10 text-center text-xs text-[#94A3B8]">
                     No PDFs written into this workbook yet.
                   </p>
                 ) : (
-                  <div className="space-y-1.5 max-h-[160px] overflow-auto">
-                    {activeProfile.fillHistory.slice(0, 8).map((entry) => (
+                  <div className="divide-y divide-[#F1F5F9] border border-[#EEF2F6] rounded-lg overflow-hidden">
+                    {activeProfile.fillHistory.slice(0, 25).map((entry) => (
                       <div
                         key={entry.id}
-                        className="flex items-center justify-between gap-2 text-[11px] py-1 border-b border-[#F1F5F9] last:border-b-0"
+                        className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-[#F8FAFC]"
                       >
-                        <span className="truncate text-[#334155]">{entry.pdfName}</span>
+                        <span className="truncate font-medium text-[#0F172A]">{entry.pdfName}</span>
                         <span className="font-mono text-[#64748B] shrink-0 tabular-nums">
-                          {entry.mode === "update" ? "Updated" : "Added"} r.{entry.rowNumber} ({entry.updatedCells})
+                          {entry.mode === "update" ? "Updated" : "Added"} row {entry.rowNumber} · {entry.updatedCells} cells
                         </span>
                       </div>
                     ))}
                   </div>
                 )}
               </div>
-            </div>
+            )}
           </div>
         </div>
       )}

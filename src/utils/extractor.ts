@@ -30,6 +30,7 @@ import {
   normalizeForMatching,
   normalizeUrduText,
 } from "./urduText";
+import { parseFlexibleDate, splitBranchCodeAndName } from "./validation";
 
 const DATE_REGEX =
   /\b(\d{4}[-\/. ]\d{1,2}[-\/. ]\d{1,2}|\d{1,2}[-\/. ]\d{1,2}[-\/. ]\d{2,4}|\d{1,2}[-\/.,\s]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\/,.\s]+\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\/,.\s]+\d{1,2}[-\/,.\s]+\d{2,4}|[\d۰-۹]{1,2}\s+(?:جنوری|فروری|مارچ|اپریل|مئی|جون|جولائی|اگست|ستمبر|اکتوبر|نومبر|دسمبر)\s+[\d۰-۹]{2,4})\b/i;
@@ -62,6 +63,7 @@ function cleanValueByType(raw: string, type: FieldType): string {
   }
 
   if (type === "date") {
+    if (/^(life\s*time|lifetime|n\/?a\s*-?\s*lifetime)$/i.test(normalized)) return "LIFETIME";
     const match = normalized.match(DATE_REGEX);
     return match ? match[1] : normalized;
   }
@@ -144,9 +146,16 @@ const STRICT_EXPLICIT_LABEL_KEYS: Record<string, RegExp> = {
   next_of_kin_relation: /(next\s*of\s*kin|\bnok\b|nominee|waris|وارث)/i,
   next_of_kin_contact: /(next\s*of\s*kin|\bnok\b|nominee|waris|وارث)/i,
   employer_name: /(employer|company\s*name|organization|organisation|office\s*name|آجر|ادارہ)/i,
-  cnic_issue_date: /(issue|issued|issuance|تاریخ\s*اجراء|اجراء)/i,
-  cnic_expiry_date: /(expir|valid\s*till|valid\s*upto|تاریخ\s*تنسیخ|میعاد)/i,
+  cnic_issue_date: /(issue|issued|issuance|\bdoi\b|\bd\.o\.i\.?\b|id\s*issue|تاریخ\s*اجراء|اجراء)/i,
+  cnic_expiry_date: /(expir|\bexp\b|valid\s*(?:till|upto|until)|validity|\bdoe\b|\bd\.o\.e\.?\b|id\s*exp|تاریخ\s*تنسیخ|میعاد)/i,
+  date_of_birth: /(date\s*of\s*birth|\bd\.?\s*o\.?\s*b\.?\b|birth\s*date|birthday|پیدائش)/i,
+  gender: /\b(gender|sex|jins)\b|جنس/i,
+  branch_code: /(branch|br\.?)\s*(code|cd|no\.?|number|#)|برانچ\s*کوڈ/i,
+  branch_name: /(branch|br\.?)\s*name|opening\s+branch|name\s+of\s+branch|برانچ\s*کا\s*نام/i,
 };
+
+const BANK_SUPPORT_EMAIL_RE =
+  /(?:complaints?|helpdesk|support|info|noreply|no-reply|customercare|feedback|careers?|service|hr|alert|nbp\.com\.pk|hbl\.com|ubldigital\.com|mcb\.com\.pk|abl\.com|meezanbank\.com|bankalfalah\.com)/i;
 
 function isSignatureCardSection(section: string): boolean {
   return /SIGNATURE\s+CARD/i.test(section || "");
@@ -155,6 +164,7 @@ function isSignatureCardSection(section: string): boolean {
 function isPairAllowedForRule(ruleKey: string, pairLabel: string, pairValue: string, pairSection: string): boolean {
   const fk = ruleKey.toLowerCase();
   const isSigCard = isSignatureCardSection(pairSection);
+  const labelClean = pairLabel.replace(/[:\s]+$/g, "").trim();
 
   // Never allow Designation to come from Specimen Signature Card or Operating Instructions / "Single"
   if (fk === "designation") {
@@ -163,21 +173,81 @@ function isPairAllowedForRule(ruleKey: string, pairLabel: string, pairValue: str
     if (pairValue && FORBIDDEN_DESIGNATION_VALUES.test(pairValue.trim())) return false;
   }
 
-  // Strict explicit-label requirement for Next of Kin, Employer Name, Business Name, CNIC Issue/Expiry Date
+  // Strict explicit-label requirement for Next of Kin, Employer Name, CNIC dates, DOB, Gender, Branch Code/Name
   const reqRe = STRICT_EXPLICIT_LABEL_KEYS[fk];
-  if (reqRe && !reqRe.test(pairLabel)) {
+  if (reqRe && !reqRe.test(labelClean)) {
     return false;
   }
   if (
     /(employer|business|company|firm|enterprise|shop).*name|name.*(employer|business|company|firm|enterprise|shop)/i.test(fk) &&
-    !/(employer|business|company|firm|enterprise|organization|organisation|shop|office|work|proprietor|کاروبار|ادارہ)/i.test(pairLabel)
+    !/(employer|business|company|firm|enterprise|organization|organisation|shop|office|work|proprietor|کاروبار|ادارہ)/i.test(labelClean)
   ) {
     return false;
   }
-  if (
-    /(account_title|title_of_account)/i.test(fk) &&
-    /^(name|customer\s*name|applicant\s*name|full\s*name)$/i.test(pairLabel.replace(/[:\s]+$/g, "").trim())
-  ) {
+
+  // Hard Title of Account vs Opening Date / Account Number / Job Title / Customer Name separation
+  const isTitleLbl =
+    !/\bjob\s*title\b/i.test(labelClean) &&
+    /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title|عنوان\s*کھاتہ|اکاؤنٹ\s*ٹائٹل)\b|^title$/i.test(labelClean);
+  const isOpeningDateLbl =
+    /\b(account\s+opening\s+date|opening\s+date|date\s+of\s+(account\s+)?opening|a\/?c\s+opening(\s+date)?|acct\s+opening(\s+date)?|date\s+op)\b/i.test(labelClean) ||
+    (/\b(account\s+)?opening\b/i.test(labelClean) && /\bdate\b/i.test(labelClean));
+  const isBareDateLbl = /^(date|dated|print\s*date|form\s*date|application\s*date|تاریخ)$/i.test(labelClean);
+
+  if (fk === "title_of_account") {
+    if (/^(name|customer\s*name|applicant\s*name|full\s*name)$/i.test(labelClean)) return false;
+    if (isOpeningDateLbl || isBareDateLbl) return false;
+    if (/\b(opening|opened|date|dated|birth|dob|issue|expiry|exp|valid|branch|code|job\s*title|cif|cnic|iban|account\s*(no|num|number|#))\b/i.test(labelClean)) {
+      return false;
+    }
+    if (pairValue && (parseFlexibleDate(pairValue) !== null || /^\d{5}-\d{7}-\d$/.test(pairValue.trim()))) {
+      return false;
+    }
+  }
+  if (fk === "opening_date") {
+    if (isTitleLbl) return false;
+    if (/\b(title|name|holder|applicant|customer|branch|officer|manager|account\s*(no|num|number|#)|cif|cnic|iban|type|purpose|currency|status|mode|mandate|birth|dob|issue|expiry|exp|valid|doi|doe|print|joining|incorporation|maturity)\b/i.test(labelClean)) {
+      return false;
+    }
+    // Allow bare "Date" ONLY inside HEADER section (never mid-form or near signatures)
+    if (isBareDateLbl) {
+      if (!/^HEADER$/i.test(pairSection || "") || /^print\s*date$/i.test(labelClean)) return false;
+    } else if (!isOpeningDateLbl) {
+      return false;
+    }
+    if (pairValue && parseFlexibleDate(pairValue) === null) {
+      return false;
+    }
+  }
+
+  // Strict Account Number vs IBAN / Date / CNIC / Title / Opening separation
+  if (fk === "account_number") {
+    if (/\b(opening|opened|date|dated|status|category|level|mode|mandate|instruction|operating|type|title|officer|branch|iban|swift|bic|ntn|tin|cif|cnic)\b/i.test(labelClean) && !/\b(account|acct|acc|a\/?c)\s*(no|num|number|#)\b/i.test(labelClean)) {
+      return false;
+    }
+    if (pairValue) {
+      const pv = pairValue.trim();
+      if (/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/i.test(pv.replace(/\s+/g, ""))) return false;
+      if (parseFlexibleDate(pv) !== null) return false;
+      if (/^\d{5}-\d{7}-\d$/.test(pv)) return false;
+    }
+  }
+
+  // Strict Branch Code vs Branch Name vs Branch Address separation
+  if (fk === "branch_code") {
+    if (/\b(name|address|adress|addr|title|officer|manager|date|iban|swift)\b/i.test(labelClean)) return false;
+    if (pairValue && !/\d/.test(pairValue)) return false;
+  }
+  if (fk === "branch_name") {
+    if (/\b(code|cd|no\.?|number|#|address|adress|addr|officer|manager|date|iban|swift)\b/i.test(labelClean)) return false;
+  }
+  if (fk === "branch") {
+    if (/\b(address|adress|addr|officer|manager|date|iban|swift|phone|contact|email|code|cd)\b/i.test(labelClean)) return false;
+    if (/\b(branch|br\.?)\s*name\b/i.test(labelClean)) return false;
+  }
+
+  // Strict Gender guard: only explicit gender values (NEVER guess)
+  if (fk === "gender" && pairValue && !/^(male|female|m|f|transgender|other|مرد|عورت)$/i.test(pairValue.trim())) {
     return false;
   }
 
@@ -185,15 +255,74 @@ function isPairAllowedForRule(ruleKey: string, pairLabel: string, pairValue: str
   if (
     isSigCard &&
     !SS_CARD_EXCLUSIVE_KEYS.has(fk) &&
-    /(next_of_kin|employer|father|mother|city|address|issue|expiry|birth|dob|occupation|salary|income|religion|marital|nationality)/.test(fk)
+    /(next_of_kin|employer|business_address|father|mother|city|address|issue|expiry|birth|dob|occupation|salary|income|religion|marital|nationality)/.test(fk)
   ) {
     return false;
   }
 
   // Never let bare "Date" / "Dated" / "Print Date" match CNIC Issue or Expiry Date
   if (
-    /^(date|dated|print\s*date|form\s*date|تاریخ)$/i.test(pairLabel.replace(/[:\s]+$/g, "").trim()) &&
+    isBareDateLbl &&
     /(issue|expiry|birth|dob)/.test(fk)
+  ) {
+    return false;
+  }
+
+  // Strict CNIC Issue / Expiry / Validity vs Name, CNIC Number, and DOB separation
+  const isIssueLbl = /\b(issue|issued|issuance|doi|d\.o\.i\.?|اجراء)\b/i.test(labelClean) && !/\b(expir|exp|valid|doe|d\.o\.e)\b/i.test(labelClean);
+  const isExpiryLbl = /\b(expir\w*|exp|valid\s*(?:till|upto|until)|validity|doe|d\.o\.e\.?|تنسیخ|میعاد)\b/i.test(labelClean) && !/\b(issue|issued|issuance|doi|d\.o\.i)\b/i.test(labelClean);
+  const isDobLbl = /\b(date\s+of\s+birth|d\.?\s*o\.?\s*b\.?|birth\s*date|birthday|پیدائش)\b/i.test(labelClean) && !/\bplace\b/i.test(labelClean);
+  if ((isIssueLbl || isExpiryLbl) && (fk === "name_as_per_cnic" || fk === "title_of_account" || fk === "full_name" || fk === "identity_no" || fk === "next_of_kin_cnic" || fk === "date_of_birth")) {
+    return false;
+  }
+  if (isIssueLbl && fk === "cnic_expiry_date") return false;
+  if (isExpiryLbl && fk === "cnic_issue_date") return false;
+  if (isDobLbl && (fk === "cnic_issue_date" || fk === "cnic_expiry_date" || fk === "opening_date" || fk === "place_of_birth")) {
+    return false;
+  }
+
+  // Strict Address-kind separation: Present vs Permanent vs Business/Office/Employer/Workplace/Branch
+  const isWorkAddrLbl =
+    /\b(business|bus\.?|company|firm|shop|store|office|employer|work|workplace|factory|commercial|branch|bank)\b/i.test(labelClean) &&
+    /\b(address|adress|addr|پتہ)\b/i.test(labelClean);
+  const isBranchAddrLbl = /\b(branch|bank)\b/i.test(labelClean) && /\b(address|adress|addr|پتہ)\b/i.test(labelClean);
+  const isPermAddrLbl = /\b(permanent|perm\.?|native|مستقل)\b/i.test(labelClean);
+  const isPresentAddrLbl = /\b(present|residential|res\.?|current|mailing|correspondence|موجودہ)\b/i.test(labelClean);
+  const fkIsWorkAddr = /(business|bus|company|firm|shop|store|office|employer|work|workplace|factory|commercial).*address/i.test(fk);
+
+  if (
+    isWorkAddrLbl &&
+    (fk === "present_address" ||
+      fk === "permanent_address" ||
+      fk === "present_city" ||
+      fk === "permanent_city" ||
+      fk === "email_address" ||
+      fk === "branch" ||
+      fk === "branch_code" ||
+      fk === "branch_name" ||
+      fk === "name_as_per_cnic" ||
+      fk === "title_of_account" ||
+      fk === "employer_name" ||
+      fk === "business_name" ||
+      fk === "name_of_business")
+  ) {
+    return false;
+  }
+  if (fkIsWorkAddr && (!isWorkAddrLbl || isBranchAddrLbl)) {
+    return false;
+  }
+  if (fk === "present_address" && isPermAddrLbl && !isPresentAddrLbl) {
+    return false;
+  }
+  if (fk === "permanent_address" && isPresentAddrLbl && !isPermAddrLbl) {
+    return false;
+  }
+
+  // Never extract bank complaint/helpdesk/support emails as the customer's email address
+  if (
+    (fk === "email_address" || fk.endsWith("_email")) &&
+    pairValue &&
+    BANK_SUPPORT_EMAIL_RE.test(pairValue)
   ) {
     return false;
   }
@@ -476,7 +605,12 @@ function tryAnchorMatch(
       const hit = findAnchorInLine(line.text, anchor);
       if (hit) {
         const cleaned = cleanValueByType(hit.value, rule.type);
-        if (cleaned && !looksLikeAnotherFormLabel(cleaned, allKnownAnchors)) {
+        const lineLabelPrefix = line.text.split(/[:\-=]/)[0]?.trim() || anchor;
+        if (
+          cleaned &&
+          !looksLikeAnotherFormLabel(cleaned, allKnownAnchors) &&
+          isPairAllowedForRule(rule.key, lineLabelPrefix, cleaned, "")
+        ) {
           return {
             fieldId: rule.id,
             key: rule.key,
@@ -509,7 +643,7 @@ function tryAnchorMatch(
             break;
           }
           const cleaned = cleanValueByType(nextLine.text, rule.type);
-          if (cleaned) {
+          if (cleaned && isPairAllowedForRule(rule.key, line.text, cleaned, "")) {
             return {
               fieldId: rule.id,
               key: rule.key,
@@ -537,12 +671,12 @@ function tryAnchorMatch(
 }
 
 function tryHeuristicMatch(rule: FieldRule, lines: PdfLine[]): ExtractedFieldValue | null {
-  // Strictly limit blind pattern heuristics to globally unambiguous shapes (Email & IBAN)
-  // so missing/blank dates, phones, or CNICs never get polluted by unrelated neighboring numbers.
+  // Strictly limit blind pattern heuristics to globally unambiguous customer Email format
+  // (excluding bank/support/noreply addresses) so blanks never get polluted by unrelated text.
   if (rule.type === "email" || rule.key === "email_address" || rule.key.toLowerCase().includes("email")) {
     for (const line of lines) {
       const m = line.text.match(EMAIL_REGEX);
-      if (m) {
+      if (m && !BANK_SUPPORT_EMAIL_RE.test(m[1])) {
         return {
           fieldId: rule.id,
           key: rule.key,
@@ -785,10 +919,15 @@ export function extractFieldsFromDocument(
       (candidateLines !== doc.lines ? tryAnchorMatch(rule, doc.lines, allKnownAnchors) : null) ||
       tryHeuristicMatch(rule, candidateLines);
 
-    // Final safety gate so anchor/heuristic fallbacks also obey Designation, Next of Kin, Employer, and CNIC Date guards
+    // Final safety gate so anchor/heuristic fallbacks also obey Designation, Next of Kin, Employer, Address, and CNIC Date guards
+    const guardLabel =
+      rawMatch?.matchedLine?.split(/[:\-=]/)[0]?.trim() ||
+      rawMatch?.sourceLabel ||
+      rawMatch?.matchedLine ||
+      rule.label;
     const match =
       rawMatch &&
-      isPairAllowedForRule(rule.key, rawMatch.sourceLabel || rawMatch.matchedLine || rule.label, rawMatch.value, rawMatch.section || "")
+      isPairAllowedForRule(rule.key, guardLabel, rawMatch.value, rawMatch.section || "")
         ? rawMatch
         : null;
 
@@ -838,6 +977,7 @@ export function extractFieldsFromDocument(
         if (f.value.trim() || f.sourceLabel) return f;
         const hit = aiMap.get(f.key);
         if (!hit || !hit.value.trim()) return f;
+        if (!isPairAllowedForRule(f.key, hit.sourceLabel || f.label, hit.value, "")) return f;
         rowValues[f.key] = hit.value;
         return {
           ...f,
@@ -862,6 +1002,91 @@ export function extractFieldsFromDocument(
       template,
       customSynonyms,
       aiConfig
+    );
+  }
+
+  // Post-extraction Branch Code / Branch Name separation pass:
+  // If a combined "0452 - Layyah Main Branch" landed in `branch`, `branch_code`, or `branch_name`,
+  // split it cleanly into separate `branch_code` ("0452") and `branch_name` ("Layyah Main Branch").
+  const codeField = finalFields.find((f) => f.key === "branch_code");
+  const nameField = finalFields.find((f) => f.key === "branch_name");
+  const combinedField = finalFields.find((f) => f.key === "branch");
+  const rawCodeVal = (rowValues.branch_code ?? "").trim();
+  const rawNameVal = (rowValues.branch_name ?? "").trim();
+  const rawBranchVal = (rowValues.branch ?? "").trim();
+
+  let cleanCode = rawCodeVal;
+  let cleanName = rawNameVal;
+
+  if (rawCodeVal) {
+    const sp = splitBranchCodeAndName(rawCodeVal);
+    if (sp.code) cleanCode = sp.code;
+    if (!cleanName && sp.name) cleanName = sp.name;
+  }
+  if (rawNameVal) {
+    const sp = splitBranchCodeAndName(rawNameVal);
+    if (sp.name) cleanName = sp.name;
+    if (!cleanCode && sp.code) cleanCode = sp.code;
+  }
+  if (rawBranchVal && (!cleanCode || !cleanName)) {
+    const sp = splitBranchCodeAndName(rawBranchVal);
+    if (!cleanCode && sp.code) cleanCode = sp.code;
+    if (!cleanName && sp.name) cleanName = sp.name;
+  }
+
+  if (cleanCode && cleanCode !== rawCodeVal) {
+    rowValues.branch_code = cleanCode;
+    if (codeField) {
+      finalFields = finalFields.map((f) =>
+        f.key === "branch_code"
+          ? {
+              ...f,
+              value: cleanCode,
+              source: f.value ? f.source : (combinedField?.source || nameField?.source || "heuristic"),
+              sourceLabel: f.sourceLabel || combinedField?.sourceLabel || nameField?.sourceLabel,
+              page: f.page ?? combinedField?.page ?? nameField?.page,
+              confidence: f.confidence || combinedField?.confidence || nameField?.confidence || 88,
+              aiReason: `Separated Branch Code from "${rawCodeVal || rawBranchVal || rawNameVal}"`,
+              originalValue: cleanCode,
+            }
+          : f
+      );
+    }
+  }
+  if (cleanName && cleanName !== rawNameVal) {
+    rowValues.branch_name = cleanName;
+    if (nameField) {
+      finalFields = finalFields.map((f) =>
+        f.key === "branch_name"
+          ? {
+              ...f,
+              value: cleanName,
+              source: f.value ? f.source : (combinedField?.source || codeField?.source || "heuristic"),
+              sourceLabel: f.sourceLabel || combinedField?.sourceLabel || codeField?.sourceLabel,
+              page: f.page ?? combinedField?.page ?? codeField?.page,
+              confidence: f.confidence || combinedField?.confidence || codeField?.confidence || 88,
+              aiReason: `Separated Branch Name from "${rawNameVal || rawBranchVal || rawCodeVal}"`,
+              originalValue: cleanName,
+            }
+          : f
+      );
+    }
+  }
+  // Keep combined `branch` formatted cleanly if both parts are present and `branch` is blank
+  if (!rawBranchVal && (cleanCode || cleanName) && combinedField) {
+    const derivedBranch = cleanCode && cleanName ? `${cleanCode} - ${cleanName}` : cleanName || cleanCode;
+    rowValues.branch = derivedBranch;
+    finalFields = finalFields.map((f) =>
+      f.key === "branch"
+        ? {
+            ...f,
+            value: derivedBranch,
+            source: codeField?.source || nameField?.source || "heuristic",
+            confidence: Math.max(codeField?.confidence || 0, nameField?.confidence || 0) || 85,
+            aiReason: `Combined from Branch Code & Branch Name`,
+            originalValue: derivedBranch,
+          }
+        : f
     );
   }
 

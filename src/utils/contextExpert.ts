@@ -14,7 +14,12 @@ import {
 } from "./accountPacketRules";
 import { classifyValueEntity } from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
-import { parseFlexibleDate } from "./validation";
+import {
+  hasCombinedBranchCodeAndName,
+  isPureBranchCode,
+  parseFlexibleDate,
+  splitBranchCodeAndName,
+} from "./validation";
 import type { CellWriteAudit } from "./workbookSurgicalFill";
 
 const BRAIN_MEMORY_KEY = "sheetbridge_brain_memory_v1";
@@ -653,6 +658,89 @@ export function auditContextMisplacements(
     });
   }
 
+  // 13. Title of Account vs Opening Date strict sanity checks
+  const openRaw = val("opening_date");
+  if (openRaw && parseFlexibleDate(openRaw) === null) {
+    pushUnique({
+      fieldKey: "opening_date",
+      severity: "error",
+      title: "Non-date value in Account Opening Date",
+      detail: `"${openRaw}" is not a valid date (may have mixed with Account Title or Account Number).`,
+      suggestedValue: "",
+      action: "clear",
+    });
+  }
+  if (title && parseFlexibleDate(title) !== null) {
+    pushUnique({
+      fieldKey: "title_of_account",
+      severity: "error",
+      title: "Date placed in Title of Account",
+      detail: `"${title}" is a date (likely Account Opening Date), not an Account Title.`,
+      suggestedValue: cnicName || "",
+      action: cnicName ? "replace" : "clear",
+    });
+  }
+
+  // 14. Branch Code vs Branch Name strict separation checks
+  const branchCodeVal = val("branch_code");
+  const branchNameVal = val("branch_name");
+  if (branchCodeVal) {
+    if (hasCombinedBranchCodeAndName(branchCodeVal)) {
+      const sp = splitBranchCodeAndName(branchCodeVal);
+      pushUnique({
+        fieldKey: "branch_code",
+        severity: "error",
+        title: "Branch Code contains Branch Name",
+        detail: `"${branchCodeVal}" mixes code and name — keep only "${sp.code}" in Branch Code.`,
+        suggestedValue: sp.code,
+        action: "replace",
+      });
+    } else if (!/\d/.test(branchCodeVal)) {
+      pushUnique({
+        fieldKey: "branch_code",
+        severity: "error",
+        title: "Branch Code has no digits",
+        detail: `"${branchCodeVal}" looks like a Branch Name rather than a numeric Branch Code.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    }
+  }
+  if (branchNameVal) {
+    if (hasCombinedBranchCodeAndName(branchNameVal)) {
+      const sp = splitBranchCodeAndName(branchNameVal);
+      pushUnique({
+        fieldKey: "branch_name",
+        severity: "error",
+        title: "Branch Name contains Branch Code",
+        detail: `"${branchNameVal}" mixes code and name — keep only "${sp.name}" in Branch Name.`,
+        suggestedValue: sp.name,
+        action: "replace",
+      });
+    } else if (isPureBranchCode(branchNameVal)) {
+      pushUnique({
+        fieldKey: "branch_name",
+        severity: "error",
+        title: "Branch Code placed in Branch Name",
+        detail: `"${branchNameVal}" is a Branch Code, not a Branch Name.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    }
+  }
+
+  // 15. Present Address vs Business/Employer Address collision warning
+  const bizAddr = val("business_address") || val("employer_address");
+  if (presentAddr && bizAddr && normText(presentAddr) === normText(bizAddr)) {
+    pushUnique({
+      fieldKey: val("business_address") ? "business_address" : "employer_address",
+      severity: "warning",
+      title: "Business Address matches Present Address",
+      detail: "Both fields contain the exact same address — verify the office/business address on the PDF.",
+      suggestedValue: "",
+    });
+  }
+
   return findings;
 }
 
@@ -706,6 +794,14 @@ function isHeaderGender(normH: string): boolean {
 
 function isHeaderEmail(normH: string): boolean {
   return /\b(email|e-?mail)\b/i.test(normH) && !/\b(branch|office|employer|business)\s+address\b/i.test(normH);
+}
+
+function isHeaderBranchCode(normH: string): boolean {
+  return /\b(branch|br)\s*(code|cd|no|number|#)\b/i.test(normH) && !/\bname\b/i.test(normH);
+}
+
+function isHeaderBranchName(normH: string): boolean {
+  return (/\b(branch|br)\s*name\b|\bname\s+of\s+(the\s+)?branch\b|\bopening\s+branch\b/i.test(normH)) && !/\b(code|cd|address|adress)\b/i.test(normH);
 }
 
 export function auditWorkbookFillWithMiniBrain(params: {
@@ -822,7 +918,11 @@ export function auditWorkbookFillWithMiniBrain(params: {
       });
     } else if (
       isHeaderAccountTitle(hn) &&
-      (fieldKey === "father_husband_name" || fieldKey === "present_city" || fieldKey === "identity_no")
+      (fieldKey === "father_husband_name" ||
+        fieldKey === "present_city" ||
+        fieldKey === "identity_no" ||
+        fieldKey === "opening_date" ||
+        fieldKey === "account_number")
     ) {
       add({
         id: `map-title-${hn}`,
@@ -830,6 +930,22 @@ export function auditWorkbookFillWithMiniBrain(params: {
         category: "mapping",
         title: `Wrong field mapped to Account Title`,
         detail: `Excel header "${col.header}" expects Account Title, but is mapped to "${fieldKey}".`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canSkipMapping: true,
+      });
+    } else if (
+      isHeaderOpeningDate(hn) &&
+      (fieldKey === "title_of_account" || fieldKey === "account_number" || fieldKey === "name_as_per_cnic")
+    ) {
+      add({
+        id: `map-opendate-${hn}`,
+        severity: "error",
+        category: "mapping",
+        title: `Wrong field mapped to Account Opening Date`,
+        detail: `Excel header "${col.header}" expects Opening Date, but is mapped to "${fieldKey}".`,
         cellRef,
         colHeader: col.header,
         fieldKey,
@@ -964,19 +1080,67 @@ export function auditWorkbookFillWithMiniBrain(params: {
       });
     }
 
-    if (isHeaderOpeningDate(hn) && (fieldKey === "account_number" || parseFlexibleDate(value) === null)) {
+    if (
+      isHeaderOpeningDate(hn) &&
+      (fieldKey === "account_number" || fieldKey === "title_of_account" || parseFlexibleDate(value) === null)
+    ) {
       add({
         id: `val-bad-open-${hn}`,
         severity: "error",
         category: "value-role",
         title: `Wrong value in "${col.header}"`,
-        detail: `"${value}" is not a valid date — Account Opening should never receive an account number.`,
+        detail: `"${value}" is not a valid date — Account Opening Date must never receive an Account Title or Account Number.`,
         cellRef,
         colHeader: col.header,
         fieldKey,
         writtenValue: value,
         canClearField: true,
-        canSkipMapping: fieldKey === "account_number",
+        canSkipMapping: fieldKey === "account_number" || fieldKey === "title_of_account",
+      });
+    }
+
+    if (isHeaderAccountTitle(hn) && parseFlexibleDate(value) !== null) {
+      add({
+        id: `val-date-in-title-${hn}`,
+        severity: "error",
+        category: "value-role",
+        title: `Date placed in "${col.header}"`,
+        detail: `"${value}" looks like an Account Opening Date instead of an Account Title.`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canClearField: true,
+      });
+    }
+
+    if (isHeaderBranchCode(hn) && (hasCombinedBranchCodeAndName(value) || !/\d/.test(value))) {
+      add({
+        id: `val-bad-brcode-${hn}`,
+        severity: "error",
+        category: "value-role",
+        title: `Branch Name mixed into "${col.header}"`,
+        detail: `"${value}" should contain only the numeric Branch Code, not the Branch Name.`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canClearField: true,
+      });
+    }
+
+    if (isHeaderBranchName(hn) && (hasCombinedBranchCodeAndName(value) || isPureBranchCode(value))) {
+      add({
+        id: `val-bad-brname-${hn}`,
+        severity: "error",
+        category: "value-role",
+        title: `Branch Code mixed into "${col.header}"`,
+        detail: `"${value}" should contain only the Branch Name, not the Branch Code.`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canClearField: true,
       });
     }
 

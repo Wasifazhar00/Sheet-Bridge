@@ -1,23 +1,42 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", "Noto Naskh Arabic", "Segoe UI", Tahoma, ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "Noto Naskh Arabic", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Plus Jakarta Sans", "Segoe UI Variable Text", "Segoe UI", "Noto Naskh Arabic", Tahoma, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", "Noto Naskh Arabic", ui-monospace, SFMono-Regular, Menlo, monospace;
   --font-urdu: "Noto Naskh Arabic", "Jameel Noori Nastaleeq", "Urdu Typesetting", "Segoe UI", Tahoma, serif;
+}
+
+:root {
+  --sb-canvas: #f4f6f8;
+  --sb-surface: #ffffff;
+  --sb-subtle: #f8fafc;
+  --sb-border: #e2e8f0;
+  --sb-border-strong: #cbd5e1;
+  --sb-text: #0f172a;
+  --sb-text-secondary: #475569;
+  --sb-text-muted: #64748b;
+  --sb-accent: #0c6b41;
+  --sb-accent-hover: #095534;
+  --sb-accent-soft: #edf7f2;
+  --sb-accent-border: #bde2cf;
 }
 
 @layer base {
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #f6f7f9;
-    color: #0f172a;
+    background-color: var(--sb-canvas);
+    color: var(--sb-text);
     margin: 0;
     padding: 0;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   button,
-  [role="button"] {
+  [role="button"],
+  select {
     cursor: pointer;
   }
 
@@ -26,8 +45,15 @@
   select:focus-visible,
   textarea:focus-visible,
   [role="button"]:focus-visible {
-    outline: 2px solid rgba(16, 108, 67, 0.45);
-    outline-offset: 1px;
+    outline: 2px solid rgba(12, 107, 65, 0.38);
+    outline-offset: 2px;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+    letter-spacing: -0.015em;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -57,7 +83,7 @@
 @keyframes viewIn {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -65,18 +91,33 @@
   }
 }
 
+@keyframes tipIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(var(--tip-ty, -100%) + 3px));
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, var(--tip-ty, -100%));
+  }
+}
+
 .animate-fade-in {
-  animation: fadeIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: fadeIn 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .animate-view-in {
-  animation: viewIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: viewIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Subtle custom scrollbars for dense spreadsheet grids */
+.animate-tip-in {
+  animation: tipIn 130ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Crisp custom scrollbars for split panels and data grids */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
@@ -85,7 +126,7 @@
 
 ::-webkit-scrollbar-thumb {
   background: #cbd5e1;
-  border-radius: 4px;
+  border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {

@@ -67,10 +67,10 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
   return (
     <div className="space-y-5 max-w-4xl">
       {/* Install as Windows Desktop App */}
-      <div className="bg-white border border-[#E2E6EC] rounded-lg p-5">
+      <div className="bg-white border border-[#E2E8F0] rounded-lg p-5">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div className="flex items-start gap-3.5">
-            <div className="w-10 h-10 rounded-md bg-[#ECFDF3] text-[#106C43] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-md bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center shrink-0">
               <Monitor className="w-5 h-5" aria-hidden="true" />
             </div>
             <div>
@@ -88,7 +88,8 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
               <button
                 type="button"
                 onClick={install}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap"
+                title="Install SheetBridge as an offline Windows desktop app window via Edge or Chrome"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534] transition-colors whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 Install App
@@ -120,14 +121,14 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
       </div>
 
       {/* Offline Readiness Summary */}
-      <div className="bg-white border border-[#E2E6EC] rounded-lg p-5">
+      <div className="bg-white border border-[#E2E8F0] rounded-lg p-5">
         <h3 className="text-sm font-semibold text-[#0F172A]">
           Local storage and offline readiness
         </h3>
         <div className="mt-4 grid grid-cols-2 md:grid-cols-4 gap-4 divide-y md:divide-y-0 md:divide-x divide-[#ECEFF4]">
           <div className="pt-2 md:pt-0">
             <p className="text-xs text-[#64748B]">Mode</p>
-            <p className="mt-1 text-sm font-semibold text-[#106C43]">
+            <p className="mt-1 text-sm font-semibold text-[#0C6B41]">
               100% Offline
             </p>
           </div>
@@ -158,10 +159,10 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
 
       {/* Portable Data Folder (next to .exe) */}
       {isElectron && portableDir && (
-        <div className="bg-white border border-[#E2E6EC] rounded-lg p-5">
+        <div className="bg-white border border-[#E2E8F0] rounded-lg p-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3.5 min-w-0">
-              <div className="w-10 h-10 rounded-md bg-[#ECFDF3] text-[#106C43] flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-md bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center shrink-0">
                 <FolderOpen className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="min-w-0">
@@ -179,7 +180,8 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
             <button
               type="button"
               onClick={() => desktopApi?.openDataFolder?.()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] transition-colors whitespace-nowrap shrink-0"
+              title="Open the local portable data folder containing your saved master Excel copy, learned rules, backups, and exports"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#0C6B41] bg-[#F0F9F4] border border-[#CBEAD9] rounded-md hover:bg-[#DCFCE7] transition-colors whitespace-nowrap shrink-0"
             >
               <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
               Open folder
@@ -204,7 +206,7 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
           }
         }}
         className={`bg-white border rounded-lg p-5 transition-colors ${
-          isDraggingBackup ? "border-[#106C43] bg-[#F2FBF6]" : "border-[#E2E6EC]"
+          isDraggingBackup ? "border-[#0C6B41] bg-[#F0F9F4]" : "border-[#E2E8F0]"
         }`}
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -239,7 +241,8 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
             <button
               type="button"
               onClick={() => importRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+              title="Select a saved .json backup bundle to restore templates, learned memory, history, and rows (SHA-256 verified)"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
             >
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               Import backup
@@ -247,7 +250,8 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
             <button
               type="button"
               onClick={onExportBackup}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37] transition-colors whitespace-nowrap"
+              title="Download a single SHA-256 verified .json backup of all templates, learned rules, activity history, and rows to keep or move between PCs"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534] transition-colors whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               Export backup
@@ -257,7 +261,7 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
       </div>
 
       {/* GitHub Actions Portable Windows .exe Build */}
-      <div className="bg-white border border-[#E2E6EC] rounded-lg p-5 space-y-2.5">
+      <div className="bg-white border border-[#E2E8F0] rounded-lg p-5 space-y-2.5">
         <h3 className="text-sm font-semibold text-[#0F172A]">
           Build single-file portable Windows .exe via GitHub Actions
         </h3>
@@ -272,7 +276,7 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
       </div>
 
       {/* Keyboard Shortcuts Reference */}
-      <div className="bg-white border border-[#E2E6EC] rounded-lg p-5">
+      <div className="bg-white border border-[#E2E8F0] rounded-lg p-5">
         <h3 className="text-sm font-semibold text-[#0F172A]">
           Keyboard shortcuts for faster desk work
         </h3>
@@ -285,7 +289,7 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
           ].map((item) => (
             <div key={item.keys} className="flex items-center justify-between gap-3 py-1.5 border-b border-[#F1F5F9]">
               <span className="text-[#475569]">{item.desc}</span>
-              <kbd className="px-2 py-0.5 text-[11px] font-mono font-medium text-[#0F172A] bg-[#F1F5F9] border border-[#E2E6EC] rounded whitespace-nowrap">
+              <kbd className="px-2 py-0.5 text-[11px] font-mono font-medium text-[#0F172A] bg-[#F1F5F9] border border-[#E2E8F0] rounded whitespace-nowrap">
                 {item.keys}
               </kbd>
             </div>

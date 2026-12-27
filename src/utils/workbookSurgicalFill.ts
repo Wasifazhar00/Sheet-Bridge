@@ -12,7 +12,12 @@ import type { AccountPacketType } from "./accountPacketRules";
 import { classifyBankingValue, isMappingBlockedByMemory } from "./contextExpert";
 import { explainFieldToLabel } from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
-import { parseFlexibleDate } from "./validation";
+import {
+  hasCombinedBranchCodeAndName,
+  isPureBranchCode,
+  parseFlexibleDate,
+  splitBranchCodeAndName,
+} from "./validation";
 import {
   applyAntiSwapPenalty,
   isSeparatorOnlyText,
@@ -744,6 +749,8 @@ const yieldUi = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 const PRESERVE_WHEN_EMPTY_ON_UPDATE = new Set<string>([
   "branch",
+  "branch_code",
+  "branch_name",
   "currency",
   "opening_officer",
   "opening_date",
@@ -792,6 +799,48 @@ export function splitAddressIntoTwoLines(raw: string, maxLine1Len = 48): [string
   return [line1, line2];
 }
 
+function isBranchCodeHeader(norm: string): boolean {
+  if (/\bname\b/i.test(norm) && !/\bcode\b|\bcd\b/i.test(norm)) return false;
+  if (/\b(branch|br\.?)\s*(code|cd|no\.?|number|#)\b/i.test(norm) && !/\bname\b/i.test(norm)) {
+    return true;
+  }
+  if (/^(br\.?\s*code|branch\s*code|branch\s*cd|br\.?\s*cd|code\s*of\s*branch)$/i.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+function isBranchNameHeader(norm: string): boolean {
+  if (/\b(code|cd|no\.?|number|#)\b/i.test(norm) && !/\bname\b/i.test(norm)) return false;
+  if (/\b(address|adress|addr|phone|tel|contact|email|city|manager|officer)\b/i.test(norm)) return false;
+  if (/\b(branch|br\.?)\s*name\b|\bname\s+of\s+(the\s+)?branch\b|\bopening\s+branch\b/i.test(norm) && !/\b(code|cd)\b/i.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+function isBareBranchHeader(norm: string): boolean {
+  return /^(branch|br\.?|برانچ|برنچ)\s*[:\-]?$/i.test(norm);
+}
+
+function isOpeningDateHeader(norm: string): boolean {
+  if (/\b(dob|birth|issue|issuance|expiry|expir|valid|cnic|nic|id\s*card|opening\s+branch|branch|title)\b/i.test(norm)) {
+    return false;
+  }
+  return /\b(account\s+opening\s+date|a\/?c\s+opening\s+date|acct\.?\s+opening\s+date|date\s+of\s+(account\s+)?opening|opening\s+date|open\s+date|opened\s+(on|date)|account\s+open(ed)?\s+date)\b/i.test(
+    norm
+  );
+}
+
+function isAccountTitleHeader(norm: string): boolean {
+  if (/\b(job\s+title|opening|opened|date|dated|number|num|no\.?|branch|iban|swift)\b/i.test(norm)) {
+    return false;
+  }
+  return /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title|acct\.?\s+title)\b|^title$/i.test(
+    norm
+  );
+}
+
 function getFieldWriteSlotToken(header: string, fieldKey: string): string {
   const norm = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
   if (/\b(address|adress)\s*line\s*1\b/.test(norm) || fieldKey === "present_address_1") {
@@ -804,12 +853,40 @@ function getFieldWriteSlotToken(header: string, fieldKey: string): string {
   ) {
     return `${fieldKey}::line2`;
   }
+  if (isBranchCodeHeader(norm) || fieldKey === "branch_code") {
+    return "branch_code";
+  }
+  if (isBranchNameHeader(norm) || fieldKey === "branch_name") {
+    return "branch_name";
+  }
+  if (isOpeningDateHeader(norm)) {
+    return "opening_date";
+  }
+  if (isAccountTitleHeader(norm)) {
+    return "title_of_account";
+  }
   return fieldKey;
 }
 
 function isNonPresentAddressHeader(norm: string): boolean {
-  return /\b(business|company|firm|shop|office|work|employer|permanent|perm|native|branch|bank|registered)\b/i.test(
+  return /\b(business|bus\.?|company|firm|shop|store|office|work|workplace|employer|factory|commercial|proprietor|permanent|perm\.?|native|branch|bank|registered)\b/i.test(
     norm
+  );
+}
+
+function isWorkOrOfficeAddressHeader(norm: string): boolean {
+  return (
+    /\b(business|bus\.?|company|firm|shop|store|office|employer|work|workplace|factory|commercial|proprietor|branch|bank)\b/i.test(
+      norm
+    ) && /\b(address|adress|addr)\b/i.test(norm)
+  );
+}
+
+function isHomeOrPermanentAddressHeader(norm: string): boolean {
+  return (
+    /\b(present|residential|res\.?|current|mailing|correspondence|permanent|perm\.?|home|native)\b/i.test(
+      norm
+    ) && /\b(address|adress|addr)\b/i.test(norm)
   );
 }
 
@@ -851,6 +928,39 @@ function isValueCompatibleWithField(fieldKey: string, header: string, rawValue: 
   ) {
     const digits = val.replace(/\D/g, "");
     return digits.length === 13;
+  }
+
+  // Branch Code slot: must carry digits, short code length, and NEVER be combined with branch name
+  if (fk === "branch_code" || isBranchCodeHeader(norm)) {
+    if (hasCombinedBranchCodeAndName(val)) return false;
+    if (!/\d/.test(val)) return false;
+    if (val.length > 14) return false;
+    if (cls.role === "date" || cls.role === "cnic" || cls.role === "email" || cls.role === "mobile") {
+      return false;
+    }
+    return true;
+  }
+
+  // Branch Name slot: must NEVER be pure code digits or combined "0452 - Layyah"
+  if (fk === "branch_name" || isBranchNameHeader(norm)) {
+    if (isPureBranchCode(val) || hasCombinedBranchCodeAndName(val)) return false;
+    if (cls.role === "date" || cls.role === "cnic" || cls.role === "email" || cls.role === "mobile") {
+      return false;
+    }
+    return /[A-Za-z\u0600-\u06FF]/.test(val);
+  }
+
+  // Header-level hard gates (protects against stale saved workbook profiles with swapped mappedFieldKey)
+  if (isOpeningDateHeader(norm)) {
+    return parseFlexibleDate(val) !== null;
+  }
+  if (isAccountTitleHeader(norm)) {
+    if (parseFlexibleDate(val) !== null) return false;
+    if (/^\d[\d\s\-.,]*$/.test(val)) return false;
+    if (cls.role === "date" || cls.role === "cnic" || cls.role === "email" || cls.role === "mobile" || cls.role === "city") {
+      return false;
+    }
+    return true;
   }
 
   // Date slots: MUST parse as a verified date (or LIFETIME for CNIC expiry)
@@ -987,8 +1097,22 @@ function isValueCompatibleWithField(fieldKey: string, header: string, rawValue: 
 }
 
 function resolveEffectiveColumnKey(col: AnalyzedSheetInfo["columns"][number]): string {
-  if (col.mappedFieldKey) return col.mappedFieldKey;
   const norm = col.header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+  // Auto-heal persistent stale saved mappings (e.g. old profiles collapsing branch_code/name into "branch"
+  // or swapping title_of_account <-> opening_date)
+  if (isBranchCodeHeader(norm)) {
+    return "branch_code";
+  }
+  if (isBranchNameHeader(norm)) {
+    return "branch_name";
+  }
+  if (isOpeningDateHeader(norm)) {
+    return "opening_date";
+  }
+  if (isAccountTitleHeader(norm)) {
+    return "title_of_account";
+  }
+  if (col.mappedFieldKey) return col.mappedFieldKey;
   if (/\b(address|adress)\s*line\s*(1|2)\b/.test(norm) && !isNonPresentAddressHeader(norm)) {
     return "present_address";
   }
@@ -997,7 +1121,7 @@ function resolveEffectiveColumnKey(col: AnalyzedSheetInfo["columns"][number]): s
 
 function isBankConstantHeader(header: string): boolean {
   const norm = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
-  return /^(branch(\s*name|\s*code)?|bank\s*name|currency|account\s*opening\s*officer|opening\s*officer|opening\s*date|dated?|sr\.?\s*no\.?|serial\s*no\.?)$/i.test(
+  return /^((branch|br\.?)(\s*name|\s*code|\s*cd)?|bank\s*name|currency|account\s*opening\s*officer|opening\s*officer|(account\s+|a\/?c\s+)?opening\s*date|dated?|sr\.?\s*no\.?|serial\s*no\.?)$/i.test(
     norm
   );
 }
@@ -1096,7 +1220,8 @@ export async function fillWorkbookSurgically(
     const isAddrLine2 =
       (!isForeignAddress && /\b(address|adress)\s*line\s*2\b/i.test(norm)) ||
       fieldKey === "present_address_2" ||
-      fieldKey === "excel_address_line_2";
+      fieldKey === "excel_address_line_2" ||
+      fieldKey === "excel_present_address_line_2";
     if (isAddrLine1 || isAddrLine2) {
       const explicitLine2 =
         isAddrLine2 && fieldKey !== "present_address"
@@ -1114,6 +1239,50 @@ export async function fillWorkbookSurgically(
         return explicitLine2;
       }
       return line2;
+    }
+
+    // Strict Branch Code / Branch Name / Bare Branch separation (handles combined strings & stale "branch" mappings)
+    if (isBranchCodeHeader(norm) || fieldKey === "branch_code") {
+      if (isMappingBlockedByMemory(header, "branch_code", opts.blockedMappings)) return "";
+      const directCode = (values.branch_code ?? "").trim();
+      const splitDirect = directCode ? splitBranchCodeAndName(directCode).code : "";
+      const fromBranch = (values.branch ?? "").trim()
+        ? splitBranchCodeAndName(values.branch).code
+        : "";
+      const fromName = (values.branch_name ?? "").trim()
+        ? splitBranchCodeAndName(values.branch_name).code
+        : "";
+      const code = splitDirect || fromBranch || fromName;
+      return code && isValueCompatibleWithField("branch_code", header, code) ? code : "";
+    }
+    if (isBranchNameHeader(norm) || fieldKey === "branch_name") {
+      if (isMappingBlockedByMemory(header, "branch_name", opts.blockedMappings)) return "";
+      const directName = (values.branch_name ?? "").trim();
+      const splitDirect = directName ? splitBranchCodeAndName(directName).name : "";
+      const fromBranch = (values.branch ?? "").trim()
+        ? splitBranchCodeAndName(values.branch).name
+        : "";
+      const fromCode = (values.branch_code ?? "").trim()
+        ? splitBranchCodeAndName(values.branch_code).name
+        : "";
+      const name = splitDirect || fromBranch || fromCode;
+      return name && isValueCompatibleWithField("branch_name", header, name) ? name : "";
+    }
+    if (isBareBranchHeader(norm) || fieldKey === "branch") {
+      if (isMappingBlockedByMemory(header, "branch", opts.blockedMappings)) return "";
+      const rawBranch = (values.branch ?? "").trim();
+      if (rawBranch) return rawBranch;
+      const bCode = (values.branch_code ?? "").trim();
+      const bName = (values.branch_name ?? "").trim();
+      if (bCode && bName) return `${bCode} - ${bName}`;
+      return bName || bCode || "";
+    }
+
+    // Strict Opening Date guard (blocks stale title_of_account / account_number profiles from polluting Opening Date)
+    if (isOpeningDateHeader(norm)) {
+      if (isMappingBlockedByMemory(header, "opening_date", opts.blockedMappings)) return "";
+      const dt = (values.opening_date ?? "").trim();
+      return dt && parseFlexibleDate(dt) !== null ? dt : "";
     }
 
     // Learned Mini Brain block rule: operator taught SheetBridge never to map this header -> fieldKey
@@ -1139,14 +1308,30 @@ export async function fillWorkbookSurgically(
       return "";
     }
 
+    // Hard bidirectional Address separation: NEVER mix Business/Office/Employer/Workplace Address with Present/Permanent Address
+    const fkLow = fieldKey.toLowerCase();
+    const fkIsWorkAddr = /(business|bus|company|firm|shop|store|office|employer|work|workplace|factory|commercial|branch).*address/i.test(fkLow);
+    const fkIsHomeOrPermAddr =
+      fkLow === "present_address" ||
+      fkLow === "permanent_address" ||
+      fkLow === "present_address_1" ||
+      fkLow === "present_address_2";
+    if (isWorkOrOfficeAddressHeader(norm) && fkIsHomeOrPermAddr) {
+      return "";
+    }
+    if (isHomeOrPermanentAddressHeader(norm) && !isWorkOrOfficeAddressHeader(norm) && fkIsWorkAddr) {
+      return "";
+    }
+    if (/\b(permanent|perm\.?|native)\b/i.test(norm) && /\b(address|adress|addr)\b/i.test(norm) && fkLow === "present_address") {
+      return "";
+    }
+    if (/\b(present|residential|res\.?|current|mailing|correspondence)\b/i.test(norm) && /\b(address|adress|addr)\b/i.test(norm) && fkLow === "permanent_address") {
+      return "";
+    }
+
     // Fix B: Strict separation — Account Title vs Customer Name (NEVER cross-fill)
     // Note: "Job Title" maps to designation, NOT title_of_account!
-    const isAccountTitle =
-      !/\bjob\s+title\b/i.test(norm) &&
-      /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title)\b|^title$/i.test(
-        norm
-      );
-    if (isAccountTitle) {
+    if (isAccountTitleHeader(norm)) {
       const titleVal = (values.title_of_account ?? "").trim();
       return isValueCompatibleWithField("title_of_account", header, titleVal) ? titleVal : "";
     }
@@ -1168,6 +1353,12 @@ export async function fillWorkbookSurgically(
     }
 
     let val = (values[fieldKey] ?? "").trim();
+    // Clean fallback between business_address <-> employer_address (never present/permanent!)
+    if (!val && (fkLow === "business_address" || (isWorkOrOfficeAddressHeader(norm) && !/\bbranch\b/i.test(norm)))) {
+      val = (values.business_address || values.employer_address || "").trim();
+    } else if (!val && fkLow === "employer_address") {
+      val = (values.employer_address || values.business_address || "").trim();
+    }
     if (fieldKey.includes("address") || /\b(address|adress)\b/i.test(norm)) {
       val = cleanAddressText(val);
     }
@@ -1317,7 +1508,8 @@ export async function fillWorkbookSurgically(
       }
 
       const isAllowed = isColumnAllowedForActivePacket(col);
-      step1MappedFieldKeys.add(effectiveKey);
+      const slotToken = getFieldWriteSlotToken(col.header, effectiveKey);
+      step1MappedFieldKeys.add(slotToken);
 
       const rawIncoming = isAllowed
         ? resolveIncomingValueForHeader(col.header, effectiveKey, extractedValues)
@@ -1325,6 +1517,9 @@ export async function fillWorkbookSurgically(
       const isCheckedByUser =
         !selectedFieldKeys ||
         selectedFieldKeys.has(effectiveKey) ||
+        selectedFieldKeys.has(slotToken) ||
+        ((slotToken === "branch_code" || slotToken === "branch_name") &&
+          selectedFieldKeys.has("branch")) ||
         (effectiveKey === "present_address" && selectedFieldKeys.has("present_address_1"));
 
       // If user explicitly unchecked a NON-EMPTY field, keep existing cell untouched
@@ -1333,7 +1528,6 @@ export async function fillWorkbookSurgically(
       }
 
       const incomingVal = isAllowed && isCheckedByUser ? rawIncoming : "";
-      const slotToken = getFieldWriteSlotToken(col.header, effectiveKey);
 
       if (incomingVal !== "") {
         if (writtenFieldKeys.has(slotToken)) {
@@ -1354,7 +1548,9 @@ export async function fillWorkbookSurgically(
       } else {
         // Fix A: Clear old values on update (except preserved bank defaults when allowed & absent in PDF)
         const preserveDefault =
-          (isAllowed && PRESERVE_WHEN_EMPTY_ON_UPDATE.has(effectiveKey)) ||
+          (isAllowed &&
+            (PRESERVE_WHEN_EMPTY_ON_UPDATE.has(effectiveKey) ||
+              PRESERVE_WHEN_EMPTY_ON_UPDATE.has(slotToken))) ||
           isBankConstantHeader(col.header);
         if (preserveDefault || !prev || prev.value.trim() === "") {
           continue;
@@ -1363,7 +1559,9 @@ export async function fillWorkbookSurgically(
 
       if (incomingVal !== "") {
         writtenFieldKeys.add(slotToken);
-        writtenFieldKeys.add(effectiveKey);
+        if (slotToken !== "branch_code" && slotToken !== "branch_name") {
+          writtenFieldKeys.add(effectiveKey);
+        }
       }
 
       const parsedRef = parseCellRef(cellRef);
@@ -1508,7 +1706,8 @@ export async function fillWorkbookSurgically(
       }
 
       const isAllowed = isColumnAllowedForActivePacket(col);
-      step1MappedFieldKeys.add(effectiveKey);
+      const slotToken = getFieldWriteSlotToken(col.header, effectiveKey);
+      step1MappedFieldKeys.add(slotToken);
 
       const rawIncoming = isAllowed
         ? resolveIncomingValueForHeader(col.header, effectiveKey, extractedValues)
@@ -1516,6 +1715,9 @@ export async function fillWorkbookSurgically(
       const isCheckedByUser =
         !selectedFieldKeys ||
         selectedFieldKeys.has(effectiveKey) ||
+        selectedFieldKeys.has(slotToken) ||
+        ((slotToken === "branch_code" || slotToken === "branch_name") &&
+          selectedFieldKeys.has("branch")) ||
         (effectiveKey === "present_address" && selectedFieldKeys.has("present_address_1"));
 
       if (isAllowed && !isCheckedByUser && rawIncoming !== "") {
@@ -1523,7 +1725,6 @@ export async function fillWorkbookSurgically(
       }
 
       const incomingVal = isAllowed && isCheckedByUser ? rawIncoming : "";
-      const slotToken = getFieldWriteSlotToken(col.header, effectiveKey);
 
       if (incomingVal !== "") {
         if (writtenFieldKeys.has(slotToken)) {
@@ -1544,7 +1745,9 @@ export async function fillWorkbookSurgically(
       } else {
         if (resolvedMode !== "update") continue;
         const preserveDefault =
-          (isAllowed && PRESERVE_WHEN_EMPTY_ON_UPDATE.has(effectiveKey)) ||
+          (isAllowed &&
+            (PRESERVE_WHEN_EMPTY_ON_UPDATE.has(effectiveKey) ||
+              PRESERVE_WHEN_EMPTY_ON_UPDATE.has(slotToken))) ||
           isBankConstantHeader(col.header);
         if (preserveDefault || !prev || prev.value.trim() === "") {
           continue;
@@ -1553,7 +1756,9 @@ export async function fillWorkbookSurgically(
 
       if (incomingVal !== "") {
         writtenFieldKeys.add(slotToken);
-        writtenFieldKeys.add(effectiveKey);
+        if (slotToken !== "branch_code" && slotToken !== "branch_name") {
+          writtenFieldKeys.add(effectiveKey);
+        }
       }
 
       const inheritedStyle =
@@ -1764,14 +1969,20 @@ export async function fillWorkbookSurgically(
 
         const hit = matchLabelToFieldSafe(inline.label, template, customSynonyms);
         if (!hit) continue;
-        if (writtenFieldKeys.has(hit.fieldKey) || step1MappedFieldKeys.has(hit.fieldKey)) continue;
+        const hitSlotToken = getFieldWriteSlotToken(inline.label, hit.fieldKey);
+        if (writtenFieldKeys.has(hitSlotToken) || step1MappedFieldKeys.has(hitSlotToken)) continue;
         if (isMappingBlockedByMemory(inline.label, hit.fieldKey, opts.blockedMappings)) continue;
 
         const isRemit = Boolean(packetType && packetType !== "remittance" && isRemittanceLabel(inline.label, hit.fieldKey));
         const rawIncoming = isRemit
           ? ""
           : resolveIncomingValueForHeader(inline.label, hit.fieldKey, extractedValues);
-        const isCheckedByUser = !selectedFieldKeys || selectedFieldKeys.has(hit.fieldKey);
+        const isCheckedByUser =
+          !selectedFieldKeys ||
+          selectedFieldKeys.has(hit.fieldKey) ||
+          selectedFieldKeys.has(hitSlotToken) ||
+          ((hitSlotToken === "branch_code" || hitSlotToken === "branch_name") &&
+            selectedFieldKeys.has("branch"));
         if (!isRemit && !isCheckedByUser && rawIncoming !== "") continue;
 
         const incomingVal = !isRemit && isCheckedByUser ? rawIncoming : "";
@@ -1780,7 +1991,12 @@ export async function fillWorkbookSurgically(
         if (!incomingVal) {
           // Clear stale inline value on update mode for target row / vertical sheet
           const onTarget = resolvedMode === "update" && (isVerticalKv || rNum === targetRow);
-          if (!onTarget || !inline.value || PRESERVE_WHEN_EMPTY_ON_UPDATE.has(hit.fieldKey)) {
+          if (
+            !onTarget ||
+            !inline.value ||
+            PRESERVE_WHEN_EMPTY_ON_UPDATE.has(hit.fieldKey) ||
+            PRESERVE_WHEN_EMPTY_ON_UPDATE.has(hitSlotToken)
+          ) {
             continue;
           }
           const clearedText = `${inline.label}${sepTrimmed}`;
@@ -1805,7 +2021,7 @@ export async function fillWorkbookSurgically(
           continue;
         }
 
-        writtenFieldKeys.add(hit.fieldKey);
+        writtenFieldKeys.add(hitSlotToken);
 
         // Preserve exact label prefix + colon spacing from the user's cell
         const nextText = `${inline.label}${sepTrimmed} ${incomingVal}`;
@@ -1863,7 +2079,8 @@ export async function fillWorkbookSurgically(
         const labelText = endsWithColon ? trimmed.replace(/[:：=]\s*$/, "").trim() : trimmed;
         const hit = matchLabelToFieldSafe(labelText, template, customSynonyms);
         if (!hit || hit.confidence < (endsWithColon ? 76 : 86)) continue;
-        if (writtenFieldKeys.has(hit.fieldKey) || step1MappedFieldKeys.has(hit.fieldKey)) continue;
+        const hitSlotToken = getFieldWriteSlotToken(labelText, hit.fieldKey);
+        if (writtenFieldKeys.has(hitSlotToken) || step1MappedFieldKeys.has(hitSlotToken)) continue;
         if (isMappingBlockedByMemory(labelText, hit.fieldKey, opts.blockedMappings)) continue;
         if (packetType && packetType !== "remittance" && isRemittanceLabel(labelText, hit.fieldKey)) continue;
 
@@ -1873,7 +2090,12 @@ export async function fillWorkbookSurgically(
         if (writtenCellRefs.has(targetRef) || verticalProtectedRefs.has(targetRef)) continue;
 
         const rawIncoming = resolveIncomingValueForHeader(labelText, hit.fieldKey, extractedValues);
-        const isCheckedByUser = !selectedFieldKeys || selectedFieldKeys.has(hit.fieldKey);
+        const isCheckedByUser =
+          !selectedFieldKeys ||
+          selectedFieldKeys.has(hit.fieldKey) ||
+          selectedFieldKeys.has(hitSlotToken) ||
+          ((hitSlotToken === "branch_code" || hitSlotToken === "branch_name") &&
+            selectedFieldKeys.has("branch"));
         if (!isCheckedByUser && rawIncoming !== "") continue;
 
         const incomingVal = isCheckedByUser ? rawIncoming : "";
@@ -1886,7 +2108,8 @@ export async function fillWorkbookSurgically(
             adj &&
             !adj.isFormula &&
             adj.text.trim() !== "" &&
-            !PRESERVE_WHEN_EMPTY_ON_UPDATE.has(hit.fieldKey)
+            !PRESERVE_WHEN_EMPTY_ON_UPDATE.has(hit.fieldKey) &&
+            !PRESERVE_WHEN_EMPTY_ON_UPDATE.has(hitSlotToken)
           ) {
             pendingWrites.push({
               cellRef: targetRef,

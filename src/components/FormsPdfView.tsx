@@ -281,7 +281,7 @@ const PreviewPageFrame: React.FC<PreviewPageFrameProps> = React.memo(
           />
         ) : (
           <div
-            className="bg-white border border-[#E2E6EC] rounded-sm shadow-sm flex items-center justify-center text-xs text-[#94A3B8] origin-top-left"
+            className="bg-white border border-[#E2E8F0] rounded-sm shadow-sm flex items-center justify-center text-xs text-[#94A3B8] origin-top-left"
             style={{
               width: `${naturalFrameW}px`,
               height: `${contentHeightPx}px`,
@@ -395,6 +395,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const [showPacketChecklist, setShowPacketChecklist] = useState(false);
   const [showPacketEditor, setShowPacketEditor] = useState(false);
   const [showQuickEdit, setShowQuickEdit] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState<"forms" | "applicants" | "print">("forms");
 
   const desktopApi: ElectronDesktopApi | undefined =
     typeof window !== "undefined"
@@ -1407,7 +1408,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
 
   return (
     <div
-      className={`space-y-4 rounded-lg transition-colors ${isDraggingXlsx ? "ring-2 ring-[#106C43] ring-offset-2" : ""}`}
+      className={`space-y-4 rounded-xl transition-colors ${isDraggingXlsx ? "ring-2 ring-[#0C6B41] ring-offset-2" : ""}`}
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingXlsx(true);
@@ -1417,18 +1418,18 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       }}
       onDrop={handleDropXlsx}
     >
-      {/* Top Action Header */}
-      <div className="bg-white border border-[#E2E6EC] rounded-lg px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+      {/* Top Command Bar */}
+      <div className="bg-white border border-[#E2E8F0] rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-md bg-[#ECFDF3] text-[#106C43] flex items-center justify-center shrink-0">
+          <div className="w-9 h-9 rounded-lg bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center shrink-0">
             <Printer className="w-4.5 h-4.5" aria-hidden="true" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-[#0F172A]">
-              Export &amp; Print Excel Forms to PDF
+            <h2 className="text-[14px] font-semibold text-[#0F172A] tracking-tight">
+              Forms &amp; PDF Preview
             </h2>
             <p className="text-xs text-[#64748B] truncate">
-              Choose sheets, applicant records (single or joint), page range &amp; preview before printing or saving PDF
+              Choose sheets, applicants, and print settings before exporting or printing
             </p>
           </div>
         </div>
@@ -1453,7 +1454,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 value={activeProfile?.id || ""}
                 onChange={(e) => onSelectProfile(e.target.value)}
                 aria-label="Select workbook"
-                className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md max-w-[200px]"
+                className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg max-w-[200px] focus:outline-none focus:border-[#0C6B41]"
               >
                 {profiles.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -1465,36 +1466,36 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onDeleteProfile(activeProfile.id)}
-                  title={`Delete saved workbook "${activeProfile.fileName}"`}
+                  title={`Delete saved workbook "${activeProfile.fileName}" from app memory (your original .xlsx file on disk is untouched)`}
                   aria-label="Delete saved workbook"
-                  className="p-1.5 text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] border border-[#D4DAE3] hover:border-[#FECACA] rounded-md transition-colors"
+                  className="p-1.5 text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] border border-[#E2E8F0] hover:border-[#FECACA] rounded-lg transition-colors"
                 >
                   <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               )}
             </div>
           )}
+          <span className="h-5 w-px bg-[#E2E8F0] hidden sm:inline-block" aria-hidden="true" />
           <button
             type="button"
             onClick={handleExportSelectedXlsx}
             disabled={!workbookBuffer || isExporting}
             title="Downloads a surgically filled copy of the ORIGINAL .xlsx — zero changes to any form sheet, column, row, Print_Area, page break, font, border, or logo"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap transition-colors"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
             Export .xlsx
           </button>
-          <span className="h-5 w-px bg-[#E2E6EC] hidden sm:inline-block" aria-hidden="true" />
           <button
             type="button"
             onClick={handlePrintSelected}
             disabled={pagesToExport.length === 0 || isExporting}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
+            title="Send the checked preview pages straight to your printer using the exact layout shown on screen."
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap transition-colors"
           >
             <Printer className="w-3.5 h-3.5" aria-hidden="true" />
             Print ({pagesToExport.length})
           </button>
-          <span className="h-5 w-px bg-[#E2E6EC] hidden sm:inline-block" aria-hidden="true" />
           {desktopApi?.isElectron && (
             <>
               <button
@@ -1502,9 +1503,9 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 onClick={handleOpenInExcel}
                 disabled={!workbookBuffer || isExporting}
                 title="Open a filled copy in Microsoft Excel (keeps master file untouched)"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#D4DAE3] rounded-md hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap transition-colors"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
                 Open in Excel
               </button>
               {activeRecords.length >= 2 && typeof desktopApi.exportBatchPdfsNativeExcel === "function" && (
@@ -1513,7 +1514,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                   onClick={handleBatchExportPdfViaExcel}
                   disabled={pagesToExport.length === 0 || isExporting}
                   title="Export each selected holder/packet as its own separate .xlsx + native Excel PDF"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] disabled:opacity-45 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] rounded-lg hover:bg-[#DEF2E7] disabled:opacity-45 whitespace-nowrap transition-colors"
                 >
                   <Users className="w-3.5 h-3.5" aria-hidden="true" />
                   Batch ({activeRecords.length})
@@ -1526,7 +1527,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             onClick={handleExportFullPacketFolder}
             disabled={pagesToExport.length === 0 || isExporting || !workbookBuffer}
             title="Export organized subfolder (AccountNo - Name) with filled .xlsx and PDFs together (downloads .zip in browser)"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#106C43] bg-[#F2FBF6] border border-[#BBF7D0] rounded-md hover:bg-[#DCFCE7] disabled:opacity-45 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] rounded-lg hover:bg-[#DEF2E7] disabled:opacity-45 whitespace-nowrap transition-colors"
           >
             <FolderDown className="w-3.5 h-3.5" aria-hidden="true" />
             Full Packet
@@ -1544,24 +1545,25 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 ? "Runs Microsoft Excel silently in the background to export exact native Print Area PDFs"
                 : "Exports the exact same layout shown in Live Preview and Print"
             }
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md text-white bg-[#106C43] hover:bg-[#0D5A37] disabled:opacity-45 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg text-white bg-[#0C6B41] hover:bg-[#095534] disabled:opacity-45 whitespace-nowrap transition-colors"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             {isExporting
               ? "Preparing..."
               : pdfEngine === "excel" && desktopApi?.isElectron
-              ? `Export PDF via Excel (${pagesToExport.length})`
+              ? `Export PDF (${pagesToExport.length})`
               : `Export PDF (${pagesToExport.length})`}
           </button>
         </div>
       </div>
 
       {loadError && (
-        <div className="px-4 py-2.5 text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-md flex items-center justify-between gap-2">
+        <div className="px-4 py-2.5 text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-xl flex items-center justify-between gap-2">
           <span>{loadError}</span>
           <button
             type="button"
             onClick={() => setLoadError(null)}
+            title="Close this error message."
             aria-label="Dismiss error"
             className="p-0.5 text-[#991B1B] hover:bg-[#FEE2E2] rounded shrink-0"
           >
@@ -1571,16 +1573,17 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       )}
 
       {statusNotice && (
-        <div className="px-4 py-2.5 text-xs text-[#14532D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md flex items-center justify-between gap-2">
+        <div className="px-4 py-2.5 text-xs text-[#14532D] bg-[#EDF7F2] border border-[#CBEAD9] rounded-xl flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <Check className="w-4 h-4 shrink-0 text-[#0C6B41]" aria-hidden="true" />
             <span className="truncate" title={statusNotice}>{statusNotice}</span>
           </div>
           <button
             type="button"
             onClick={() => setStatusNotice(null)}
+            title="Close this status notice."
             aria-label="Dismiss notice"
-            className="p-0.5 text-[#14532D] hover:bg-[#DCFCE7] rounded shrink-0"
+            className="p-0.5 text-[#14532D] hover:bg-[#DEF2E7] rounded shrink-0"
           >
             <X className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
@@ -1588,21 +1591,35 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       )}
 
       {!activeProfile ? (
-        <div className="bg-white border border-[#E2E6EC] rounded-lg px-8 py-14 text-center">
-          <div className="w-12 h-12 mx-auto rounded-md bg-[#F1F5F9] text-[#475569] flex items-center justify-center">
+        <div className="bg-white border border-[#E2E8F0] rounded-xl px-8 py-14 text-center">
+          <div className="w-12 h-12 mx-auto rounded-xl bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center">
             <FileSpreadsheet className="w-6 h-6" aria-hidden="true" />
           </div>
-          <h3 className="mt-4 text-base font-semibold text-[#0F172A]">
-            Load an Excel workbook to export its forms as PDF
+          <h3 className="mt-4 text-base font-semibold text-[#0F172A] tracking-tight">
+            Load an Excel workbook to preview and export PDFs
           </h3>
-          <p className="mt-1.5 text-xs text-[#64748B] max-w-md mx-auto">
-            Upload or drag &amp; drop your multi-sheet `.xlsx` file (Master Data + Form sheets). SheetBridge keeps every form sheet read-only, uses your exact Excel print style (paper size, orientation, margins, and print area), and generates clean PDFs.
+          <p className="mt-1.5 text-xs text-[#64748B] max-w-md mx-auto leading-relaxed">
+            Upload or drag &amp; drop your multi-sheet .xlsx file. SheetBridge keeps every form sheet read-only and preserves your exact Excel print style.
           </p>
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+          <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-xl mx-auto text-left">
+            {[
+              { step: "01", title: "Upload workbook", desc: "Drag & drop your multi-sheet .xlsx file" },
+              { step: "02", title: "Pick forms & holder", desc: "Choose account preset or single/joint holders" },
+              { step: "03", title: "Print or save PDF", desc: "Export packet PDF, filled .xlsx, or print directly" },
+            ].map((s) => (
+              <div key={s.step} className="p-3.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]">
+                <span className="text-[10px] font-mono font-semibold text-[#0C6B41]">{s.step}</span>
+                <p className="mt-1 text-xs font-semibold text-[#0F172A]">{s.title}</p>
+                <p className="mt-0.5 text-[11px] text-[#64748B] leading-snug">{s.desc}</p>
+              </div>
+            ))}
+          </div>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
             <button
               type="button"
               onClick={() => uploadRef.current?.click()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#106C43] rounded-md hover:bg-[#0D5A37]"
+              title="Browse for a multi-sheet .xlsx workbook containing your Master Data sheet and banking form sheets."
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors"
             >
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               Upload .xlsx workbook
@@ -1611,212 +1628,204 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-          {/* Left Configuration Column */}
-          <div className="xl:col-span-4 space-y-4">
-            {/* 1. Select Sheets / Forms */}
-            <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-[#ECEFF4] bg-[#FAFBFD] flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-[#0F172A]">
-                  1. Sheets / Forms ({selectedSheets.size}/{activeProfile.sheets.length})
-                </h3>
-                <div className="flex items-center gap-2 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUsePacketRules(false);
-                      setSelectedSheets(
-                        new Set(activeProfile.sheets.filter((s) => s.role === "form").map((s) => s.name))
-                      );
-                    }}
-                    className="text-[#106C43] font-medium hover:underline"
-                  >
-                    Forms
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUsePacketRules(false);
-                      setSelectedSheets(new Set(activeProfile.sheets.map((s) => s.name)));
-                    }}
-                    className="text-[#334155] hover:underline"
-                  >
-                    All
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUsePacketRules(false);
-                      setSelectedSheets(new Set());
-                    }}
-                    className="text-[#64748B] hover:underline"
-                  >
-                    None
-                  </button>
-                </div>
+          {/* Left Tabbed Inspector Card */}
+          <div className="xl:col-span-4 bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+            {/* 3-Tab Switcher */}
+            <div className="p-2 border-b border-[#E2E8F0] bg-[#F8FAFC]">
+              <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#E2E8F0]/60 rounded-lg" role="tablist" aria-label="PDF setup panels">
+                {([
+                  { id: "forms", label: `Forms (${selectedSheets.size})`, tip: "Choose Account Packet Preset and which Excel form sheets to include in the PDF" },
+                  { id: "applicants", label: `Holders (${selectedRecordIds.size})`, tip: "Select one or multiple applicants, configure Joint / Dependent roles, and quick-edit values" },
+                  { id: "print", label: "Print", tip: "Choose Built-in PDF or Microsoft Excel engine, paper size, page range, and layout options" },
+                ] as const).map((t) => {
+                  const active = inspectorTab === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setInspectorTab(t.id)}
+                      title={t.tip}
+                      className={`px-2 py-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                        active
+                          ? "bg-white text-[#0F172A] shadow-sm"
+                          : "text-[#475569] hover:text-[#0F172A]"
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
               </div>
-              {/* Smart Account-Type Form Packet Selector */}
-              <div className="px-4 py-3 border-b border-[#ECEFF4] bg-[#F8FAFC] space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-[#0F172A]">
-                    Account Packet Preset
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleAutoDetectPacket}
-                    className="text-[10px] font-semibold text-[#106C43] hover:underline"
-                    title="Auto-detect account type and Current/Saving KFS from extracted PDF fields"
-                  >
-                    Auto-detect
-                  </button>
-                </div>
+            </div>
 
-                <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Account packet type">
-                  {([
-                    ["asaan", "Asaan Account"],
-                    ["business", "Business / Self-Emp"],
-                    ["salaried", "Salaried / Govt"],
-                    ["remittance", "Home Remittance"],
-                    ["joint-minor-eos", "Joint Minor (E/S)"],
-                  ] as const).map(([key, label]) => {
-                    const active = usePacketRules && packetType === key;
-                    const ov = packetOverrides[key];
-                    const addCount = ov?.includeSheets?.length || 0;
-                    const remCount = ov?.excludeSheets?.length || 0;
-                    const hasCustom = addCount > 0 || remCount > 0;
-                    return (
+            {/* TAB 1: FORMS & PACKET PRESET */}
+            {inspectorTab === "forms" && (
+              <div>
+                <div className="p-4 border-b border-[#E2E8F0] space-y-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[#0F172A]">
+                        Account Packet Preset
+                      </span>
                       <button
-                        key={key}
                         type="button"
-                        role="radio"
-                        aria-checked={active}
-                        onClick={() => applyPacketSelection(key)}
-                        className={`px-2 py-1.5 text-[10px] font-medium rounded border transition-colors text-left flex items-center gap-1.5 ${
-                          active
-                            ? "bg-[#106C43] text-white border-[#106C43]"
-                            : "bg-white text-[#334155] border-[#D4DAE3] hover:border-[#106C43]/60"
-                        }`}
+                        onClick={handleAutoDetectPacket}
+                        className="text-[11px] font-medium text-[#0C6B41] hover:underline"
+                        title="Auto-detect account type and Current/Saving KFS from extracted PDF fields"
                       >
-                        <span
-                          className={`w-3 h-3 rounded-full border shrink-0 flex items-center justify-center ${
-                            active ? "border-white bg-white/15" : "border-[#94A3B8]"
-                          }`}
-                          aria-hidden="true"
-                        >
-                          {active && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
-                        </span>
-                        <span className="truncate flex-1">{label}</span>
-                        {hasCustom && (
-                          <span
-                            className={`text-[9px] font-semibold shrink-0 ${
-                              active ? "text-[#DCFCE7]" : "text-[#106C43]"
-                            }`}
-                            title={`Custom forms: ${addCount} added, ${remCount} excluded`}
-                          >
-                            {addCount > 0 ? `+${addCount}` : ""}
-                            {remCount > 0 ? `−${remCount}` : ""}
-                          </span>
-                        )}
+                        Auto-detect
                       </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                  <div className="flex items-center gap-1">
-                    <span className="text-[#64748B]">KFS:</span>
-                    {(["auto", "current", "saving"] as const).map((cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => applyPacketSelection(packetType, cat, packetFlags)}
-                        className={`px-1.5 py-0.5 rounded font-medium ${
-                          accountCategory === cat
-                            ? "bg-[#DCFCE7] text-[#14532D]"
-                            : "text-[#475569] hover:bg-white"
-                        }`}
-                      >
-                        {cat === "auto"
-                          ? `Auto (${resolvedPacket?.effectiveCategory === "saving" ? "Sav" : "Cur"})`
-                          : cat === "current"
-                          ? "Current"
-                          : "Saving"}
-                      </button>
-                    ))}
+                    </div>
+                    <select
+                      value={usePacketRules ? packetType : "custom"}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === "custom") setUsePacketRules(false);
+                        else applyPacketSelection(val as AccountPacketType);
+                      }}
+                      aria-label="Account packet preset"
+                      className="w-full px-3 py-2 text-xs font-medium text-[#0F172A] bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
+                    >
+                      <option value="asaan">Asaan Account</option>
+                      <option value="business">Business / Self-Employed</option>
+                      <option value="salaried">Salaried / Govt</option>
+                      <option value="remittance">Home Remittance</option>
+                      <option value="joint-minor-eos">Joint Minor (Either / Survivor)</option>
+                      <option value="custom">Custom manual selection</option>
+                    </select>
                   </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-[#64748B]">KFS variant</span>
+                    <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-lg">
+                      {(["auto", "current", "saving"] as const).map((cat) => {
+                        const active = accountCategory === cat;
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => applyPacketSelection(packetType, cat, packetFlags)}
+                            title={
+                              cat === "auto"
+                                ? "Detect Current or Saving Key Fact Statement (KFS) sheet automatically from extracted PDF data."
+                                : cat === "current"
+                                ? "Include the Current Account KFS form sheet in this packet."
+                                : "Include the Saving Account KFS form sheet in this packet."
+                            }
+                            className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                              active
+                                ? "bg-white text-[#0C6B41] shadow-sm"
+                                : "text-[#475569] hover:text-[#0F172A]"
+                            }`}
+                          >
+                            {cat === "auto"
+                              ? `Auto (${resolvedPacket?.effectiveCategory === "saving" ? "Sav" : "Cur"})`
+                              : cat === "current"
+                              ? "Current"
+                              : "Saving"}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {packetType === "joint-minor-eos" && (
-                    <div className="flex items-center gap-1">
-                      <span className="text-[#64748B]">Provider:</span>
-                      {([
-                        ["auto", "Auto"],
-                        ["yes", "Business"],
-                        ["no", "Salaried"],
-                      ] as const).map(([val, lbl]) => (
-                        <button
-                          key={val}
-                          type="button"
-                          onClick={() =>
-                            applyPacketSelection(packetType, accountCategory, {
-                              ...packetFlags,
-                              providerIsBusiness: val,
-                            })
-                          }
-                          className={`px-1.5 py-0.5 rounded font-medium ${
-                            packetFlags.providerIsBusiness === val
-                              ? "bg-[#DCFCE7] text-[#14532D]"
-                              : "text-[#475569] hover:bg-white"
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#64748B]">Provider</span>
+                      <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-lg">
+                        {([
+                          ["auto", "Auto"],
+                          ["yes", "Business"],
+                          ["no", "Salaried"],
+                        ] as const).map(([val, lbl]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() =>
+                              applyPacketSelection(packetType, accountCategory, {
+                                ...packetFlags,
+                                providerIsBusiness: val,
+                              })
+                            }
+                            title={
+                              val === "auto"
+                                ? "Auto-detect whether the guardian/funds provider is Business or Salaried."
+                                : val === "yes"
+                                ? "Use Business / Self-Employed supporting forms for the guardian."
+                                : "Use Salaried / Govt supporting forms for the guardian."
+                            }
+                            className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                              packetFlags.providerIsBusiness === val
+                                ? "bg-white text-[#0C6B41] shadow-sm"
+                                : "text-[#475569] hover:text-[#0F172A]"
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
-                </div>
 
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#334155]">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={packetFlags.signDiffer}
-                      onChange={(e) =>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
                         applyPacketSelection(packetType, accountCategory, {
                           ...packetFlags,
-                          signDiffer: e.target.checked,
+                          signDiffer: !packetFlags.signDiffer,
                         })
                       }
-                      className="w-3 h-3 accent-[#106C43]"
-                    />
-                    <span>Sign Differ</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={packetFlags.naSignDeclaration}
-                      onChange={(e) =>
+                      aria-pressed={packetFlags.signDiffer}
+                      title="Include the Signature Difference undertaking form in this packet."
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-lg border transition-colors ${
+                        packetFlags.signDiffer
+                          ? "bg-[#EDF7F2] text-[#0C6B41] border-[#CBEAD9]"
+                          : "bg-white text-[#475569] border-[#E2E8F0] hover:bg-[#F8FAFC]"
+                      }`}
+                    >
+                      {packetFlags.signDiffer && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                      Sign Differ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
                         applyPacketSelection(packetType, accountCategory, {
                           ...packetFlags,
-                          naSignDeclaration: e.target.checked,
+                          naSignDeclaration: !packetFlags.naSignDeclaration,
                         })
                       }
-                      className="w-3 h-3 accent-[#106C43]"
-                    />
-                    <span>N/A Sign Decl.</span>
-                  </label>
+                      aria-pressed={packetFlags.naSignDeclaration}
+                      title="Include the N/A Signature Declaration form in this packet."
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-lg border transition-colors ${
+                        packetFlags.naSignDeclaration
+                          ? "bg-[#EDF7F2] text-[#0C6B41] border-[#CBEAD9]"
+                          : "bg-white text-[#475569] border-[#E2E8F0] hover:bg-[#F8FAFC]"
+                      }`}
+                    >
+                      {packetFlags.naSignDeclaration && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                      N/A Sign Decl.
+                    </button>
+                  </div>
+
                   {usePacketRules && resolvedPacket && (
-                    <div className="ml-auto flex items-center gap-2">
+                    <div className="flex items-center justify-between pt-1 text-[11px]">
                       <button
                         type="button"
                         onClick={() => setShowPacketEditor((v) => !v)}
-                        className="inline-flex items-center gap-0.5 text-[#334155] font-medium hover:text-[#106C43]"
+                        className="inline-flex items-center gap-1 text-[#334155] font-medium hover:text-[#0C6B41]"
                         title="Include or exclude specific Excel forms for this account type"
                       >
                         <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
-                        {showPacketEditor ? "Done" : "Edit forms"}
+                        {showPacketEditor ? "Done editing" : "Edit preset forms"}
                       </button>
                       <button
                         type="button"
                         onClick={() => setShowPacketChecklist((v) => !v)}
-                        className="inline-flex items-center gap-0.5 text-[#106C43] font-medium hover:underline"
+                        title="Show or hide which required forms for this account packet preset were matched inside your workbook."
+                        className="inline-flex items-center gap-0.5 text-[#0C6B41] font-medium hover:underline tabular-nums"
                       >
                         {resolvedPacket.checklist.filter((c) => c.found).length}/{resolvedPacket.checklist.length} matched
                         {showPacketChecklist ? (
@@ -1827,406 +1836,496 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                       </button>
                     </div>
                   )}
-                </div>
 
-                {usePacketRules && showPacketEditor && resolvedPacket && (
-                  <div className="pt-2 border-t border-[#E2E6EC] space-y-1.5 text-[10px]">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold text-[#0F172A]">
-                        Include / Exclude for {ACCOUNT_PACKET_LABELS[packetType]}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={handleSaveCurrentTicksToPacket}
-                          className="text-[#106C43] font-medium hover:underline"
-                          title="Save the checked sheets below as this account type's custom form list"
-                        >
-                          Save current ticks
-                        </button>
-                        {packetOverrides[packetType] && (
+                  {usePacketRules && showPacketEditor && resolvedPacket && (
+                    <div className="pt-2.5 border-t border-[#E2E8F0] space-y-2 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[#0F172A]">
+                          Rules for {ACCOUNT_PACKET_LABELS[packetType]}
+                        </span>
+                        <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={handleResetPacketOverride}
-                            className="inline-flex items-center gap-0.5 text-[#92400E] font-medium hover:underline"
-                            title="Remove custom include/exclude overrides for this account type"
+                            onClick={handleSaveCurrentTicksToPacket}
+                            className="text-[#0C6B41] font-medium hover:underline"
+                            title="Save the checked sheets below as this account type's custom form list"
                           >
-                            <RotateCcw className="w-2.5 h-2.5" aria-hidden="true" />
-                            Reset type
+                            Save current
                           </button>
+                          {packetOverrides[packetType] && (
+                            <button
+                              type="button"
+                              onClick={handleResetPacketOverride}
+                              className="inline-flex items-center gap-0.5 text-[#92400E] font-medium hover:underline"
+                              title="Remove custom include/exclude overrides for this account type"
+                            >
+                              <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                              Reset
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="max-h-44 overflow-y-auto divide-y divide-[#F1F5F9] bg-white border border-[#E2E8F0] rounded-lg">
+                        {formSheetNames.length === 0 ? (
+                          <div className="px-3 py-2 text-[#64748B]">No form sheets found in workbook.</div>
+                        ) : (
+                          formSheetNames.map((sheetName) => {
+                            const isDefault = resolvedPacket.defaultSelectedSheets.has(sheetName);
+                            const isIncluded = resolvedPacket.allSelectedSheets.has(sheetName);
+                            const isCustomAdded = isIncluded && !isDefault;
+                            const isCustomExcluded = !isIncluded && isDefault;
+                            return (
+                              <button
+                                key={sheetName}
+                                type="button"
+                                onClick={() => handleToggleSheetInPacket(sheetName, !isIncluded)}
+                                title={`Toggle whether "${sheetName}" is included in the ${ACCOUNT_PACKET_LABELS[packetType]} preset.`}
+                                className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[#F8FAFC] transition-colors"
+                              >
+                                <span
+                                  className={`w-4 h-4 rounded-full shrink-0 flex items-center justify-center border transition-colors ${
+                                    isIncluded
+                                      ? "bg-[#0C6B41] border-[#0C6B41] text-white"
+                                      : "bg-white border-[#CBD5E1]"
+                                  }`}
+                                  aria-hidden="true"
+                                >
+                                  {isIncluded && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                </span>
+                                <span
+                                  className={`truncate flex-1 ${
+                                    isCustomExcluded
+                                      ? "line-through text-[#94A3B8]"
+                                      : isIncluded
+                                      ? "text-[#0F172A] font-medium"
+                                      : "text-[#64748B]"
+                                  }`}
+                                >
+                                  {sheetName}
+                                </span>
+                                {isCustomAdded && (
+                                  <span className="text-[10px] font-medium text-[#0C6B41] shrink-0">Added</span>
+                                )}
+                                {isCustomExcluded && (
+                                  <span className="text-[10px] font-medium text-[#B45309] shrink-0">Excluded</span>
+                                )}
+                                {isDefault && !isCustomExcluded && (
+                                  <span className="text-[10px] text-[#94A3B8] shrink-0">Default</span>
+                                )}
+                              </button>
+                            );
+                          })
                         )}
                       </div>
                     </div>
-                    <p className="text-[#64748B] leading-snug">
-                      Saved automatically in portable storage for future packets of this type.
-                    </p>
-                    <div className="max-h-44 overflow-y-auto divide-y divide-[#EEF2F6] bg-white border border-[#E2E6EC] rounded">
-                      {formSheetNames.length === 0 ? (
-                        <div className="px-2.5 py-2 text-[#64748B]">No form sheets found in workbook.</div>
-                      ) : (
-                        formSheetNames.map((sheetName) => {
-                          const isDefault = resolvedPacket.defaultSelectedSheets.has(sheetName);
-                          const isIncluded = resolvedPacket.allSelectedSheets.has(sheetName);
-                          const isCustomAdded = isIncluded && !isDefault;
-                          const isCustomExcluded = !isIncluded && isDefault;
-                          return (
-                            <label
-                              key={sheetName}
-                              className="flex items-center gap-2 px-2 py-1.5 cursor-pointer hover:bg-[#F8FAFC]"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isIncluded}
-                                onChange={(e) => handleToggleSheetInPacket(sheetName, e.target.checked)}
-                                className="w-3 h-3 accent-[#106C43] shrink-0"
-                              />
-                              <span
-                                className={`truncate flex-1 ${
-                                  isCustomExcluded
-                                    ? "line-through text-[#94A3B8]"
-                                    : isIncluded
-                                    ? "text-[#0F172A] font-medium"
-                                    : "text-[#64748B]"
-                                }`}
-                                title={sheetName}
-                              >
-                                {sheetName}
-                              </span>
-                              {isCustomAdded && (
-                                <span className="text-[9px] font-semibold text-[#14532D] bg-[#DCFCE7] px-1 py-0.5 rounded shrink-0">
-                                  + Added
-                                </span>
-                              )}
-                              {isCustomExcluded && (
-                                <span className="text-[9px] font-semibold text-[#92400E] bg-[#FEF3C7] px-1 py-0.5 rounded shrink-0">
-                                  − Excluded
-                                </span>
-                              )}
-                              {isDefault && !isCustomExcluded && (
-                                <span className="text-[9px] text-[#64748B] shrink-0">Default</span>
-                              )}
-                            </label>
-                          );
-                        })
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {usePacketRules && showPacketChecklist && resolvedPacket && (
-                  <div className="pt-1.5 border-t border-[#E2E6EC] space-y-1 max-h-40 overflow-y-auto text-[10px]">
-                    <p className="text-[#64748B] font-medium">
-                      {ACCOUNT_PACKET_LABELS[packetType]} ·{" "}
-                      {resolvedPacket.effectiveCategory === "saving" ? "Saving" : "Current"}
-                      {packetType === "joint-minor-eos"
-                        ? ` · Provider: ${resolvedPacket.effectiveProviderIsBusiness ? "Business/Self-Emp" : "Salaried/Govt"}`
-                        : ""}
-                    </p>
-                    {resolvedPacket.checklist.map((item) => (
-                      <div key={item.id} className="flex items-center justify-between gap-2">
-                        <span className={item.found ? "text-[#14532D]" : "text-[#92400E]"}>
-                          {item.found ? "✓" : "○"} {item.label}
-                        </span>
-                        <span className="text-[#64748B] truncate max-w-[110px]">
-                          {item.found ? item.matchedSheets.join(", ") : "not in workbook"}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="divide-y divide-[#F1F5F9] max-h-[340px] overflow-y-auto">
-                {activeProfile.sheets.map((sheet) => {
-                  const checked = selectedSheets.has(sheet.name);
-                  const fields = sheetFieldsMap.get(sheet.name) || [];
-                  const excludedSet = excludedFieldsBySheet[sheet.name];
-                  const excludedCount = excludedSet ? [...excludedSet].filter((id) => fields.some((f) => f.id === id)).length : 0;
-                  const keptCount = Math.max(0, fields.length - excludedCount);
-                  const isExpanded = expandedFieldSheet === sheet.name && checked;
-
-                  return (
-                    <div key={sheet.name} className="px-4 py-2">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <label className="flex items-center gap-2.5 min-w-0 cursor-pointer flex-1">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleSheet(sheet.name)}
-                            className="w-3.5 h-3.5 accent-[#106C43] shrink-0"
-                          />
-                          <span className="font-medium text-[#0F172A] truncate">
-                            {sheet.name}
-                          </span>
-                        </label>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {sheet.name !== activeProfile.masterSheetName && (
-                            <span
-                              title="Read-only form sheet — never modified in Excel"
-                              className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[#106C43]"
-                            >
-                              <Lock className="w-2.5 h-2.5" aria-hidden="true" />
-                              RO
-                            </span>
-                          )}
-                          {checked && fields.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setExpandedFieldSheet(isExpanded ? null : sheet.name)}
-                              className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[#334155] hover:text-[#106C43] tabular-nums"
-                            >
-                              {keptCount}/{fields.length}
-                              {isExpanded ? (
-                                <ChevronUp className="w-3 h-3" aria-hidden="true" />
-                              ) : (
-                                <ChevronDown className="w-3 h-3" aria-hidden="true" />
-                              )}
-                            </button>
-                          )}
-                          {sheet.name !== activeProfile.masterSheetName && onUpdateProfile && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedSheets((prev) => {
-                                  const next = new Set(prev);
-                                  next.delete(sheet.name);
-                                  return next;
-                                });
-                                onUpdateProfile({
-                                  ...activeProfile,
-                                  sheets: activeProfile.sheets.filter((s) => s.name !== sheet.name),
-                                });
-                              }}
-                              title={`Remove "${sheet.name}" from app list (original .xlsx untouched — Re-study restores all)`}
-                              aria-label={`Remove sheet ${sheet.name}`}
-                              className="p-0.5 text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded transition-colors"
-                            >
-                              <X className="w-3 h-3" aria-hidden="true" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {isExpanded && (
-                        <div className="mt-2 pt-2 border-t border-[#F1F5F9] space-y-1.5">
-                          <div className="flex items-center justify-between text-[10px] text-[#64748B] px-1">
-                            <span>Keep fields in PDF:</span>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setSheetFieldsMode(sheet.name, "all")}
-                                className="text-[#106C43] font-medium hover:underline"
-                              >
-                                All
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setSheetFieldsMode(sheet.name, "filled")}
-                                className="text-[#334155] hover:underline"
-                              >
-                                Filled
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setSheetFieldsMode(sheet.name, "none")}
-                                className="text-[#64748B] hover:underline"
-                              >
-                                None
-                              </button>
-                            </div>
-                          </div>
-                          <div className="max-h-44 overflow-y-auto divide-y divide-[#F8FAFC] border border-[#E2E6EC] rounded bg-[#FAFBFD]">
-                            {fields.map((f) => {
-                              const isKept = !excludedSet?.has(f.id);
-                              return (
-                                <label
-                                  key={f.id}
-                                  className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] cursor-pointer hover:bg-white"
-                                >
-                                  <span className="flex items-center gap-2 min-w-0">
-                                    <input
-                                      type="checkbox"
-                                      checked={isKept}
-                                      onChange={() => toggleSheetField(sheet.name, f.id)}
-                                      className="w-3 h-3 accent-[#106C43] shrink-0"
-                                    />
-                                    <span className="truncate font-medium text-[#334155]">
-                                      {f.label}
-                                    </span>
-                                  </span>
-                                  <span
-                                    dir="auto"
-                                    className={`truncate max-w-[92px] text-[10px] font-mono ${
-                                      f.value.trim() ? "text-[#106C43]" : "text-[#94A3B8] italic"
-                                    }`}
-                                  >
-                                    {f.value.trim() || "(blank)"}
-                                  </span>
-                                </label>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="px-4 py-2 border-t border-[#ECEFF4] bg-[#F7FEF9] text-[10px] text-[#14532D] flex items-center gap-1.5">
-                <Lock className="w-3 h-3 shrink-0 text-[#106C43]" aria-hidden="true" />
-                <span>Original Excel &amp; form sheets stay read-only — changes apply only to PDF/print output.</span>
-              </div>
-            </div>
-
-            {/* 2. Select Files / Applicant Records (supports Joint!) */}
-            <div className="bg-white border border-[#E2E6EC] rounded-lg overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-[#ECEFF4] bg-[#FAFBFD] flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-[#0F172A] flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5 text-[#106C43]" aria-hidden="true" />
-                  2. Applicants / Files ({selectedRecordIds.size})
-                </h3>
-                <div className="flex items-center gap-2.5">
-                  {availableRecords.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedRecordIds(
-                          selectedRecordIds.size === availableRecords.length
-                            ? new Set([availableRecords[0].id])
-                            : new Set(availableRecords.map((r) => r.id))
-                        )
-                      }
-                      className="text-[11px] text-[#106C43] font-medium hover:underline"
-                    >
-                      {selectedRecordIds.size === availableRecords.length ? "Only first" : "Select all"}
-                    </button>
                   )}
-                  {availableRecords.length > 0 && onClearAllApplicants && (
+
+                  {usePacketRules && showPacketChecklist && resolvedPacket && (
+                    <div className="pt-2 border-t border-[#E2E8F0] space-y-1 max-h-40 overflow-y-auto text-[11px]">
+                      <p className="text-[#64748B] font-medium">
+                        {ACCOUNT_PACKET_LABELS[packetType]} ·{" "}
+                        {resolvedPacket.effectiveCategory === "saving" ? "Saving" : "Current"}
+                        {packetType === "joint-minor-eos"
+                          ? ` · Provider: ${resolvedPacket.effectiveProviderIsBusiness ? "Business" : "Salaried"}`
+                          : ""}
+                      </p>
+                      {resolvedPacket.checklist.map((item) => (
+                        <div key={item.id} className="flex items-center justify-between gap-2">
+                          <span className={item.found ? "text-[#0C6B41]" : "text-[#B45309]"}>
+                            {item.found ? "✓" : "○"} {item.label}
+                          </span>
+                          <span className="text-[#64748B] truncate max-w-[110px]">
+                            {item.found ? item.matchedSheets.join(", ") : "missing"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Sheet List */}
+                <div className="px-4 py-2.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-[#0F172A] tabular-nums">
+                    Workbook sheets ({selectedSheets.size}/{activeProfile.sheets.length})
+                  </span>
+                  <div className="flex items-center gap-2.5">
                     <button
                       type="button"
                       onClick={() => {
-                        onClearAllApplicants();
-                        setSelectedRecordIds(new Set());
-                        setStatusNotice("Cleared all applicant records.");
+                        setUsePacketRules(false);
+                        setSelectedSheets(
+                          new Set(activeProfile.sheets.filter((s) => s.role === "form").map((s) => s.name))
+                        );
                       }}
-                      className="text-[11px] text-[#DC2626] font-medium hover:underline"
-                      title="Delete all loaded customer records so data never mixes"
+                      title="Check only the printable form sheets and skip the Master Data sheet."
+                      className="text-[#0C6B41] font-medium hover:underline"
                     >
-                      Clear all
+                      Forms
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUsePacketRules(false);
+                        setSelectedSheets(new Set(activeProfile.sheets.map((s) => s.name)));
+                      }}
+                      title="Check every sheet in the workbook including Master Data for preview and export."
+                      className="text-[#334155] hover:underline"
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUsePacketRules(false);
+                        setSelectedSheets(new Set());
+                      }}
+                      title="Uncheck all sheets so you can pick only specific forms manually."
+                      className="text-[#64748B] hover:underline"
+                    >
+                      None
+                    </button>
+                  </div>
+                </div>
+
+                <div className="divide-y divide-[#F1F5F9] max-h-[420px] overflow-y-auto">
+                  {activeProfile.sheets.map((sheet) => {
+                    const checked = selectedSheets.has(sheet.name);
+                    const fields = sheetFieldsMap.get(sheet.name) || [];
+                    const excludedSet = excludedFieldsBySheet[sheet.name];
+                    const excludedCount = excludedSet ? [...excludedSet].filter((id) => fields.some((f) => f.id === id)).length : 0;
+                    const keptCount = Math.max(0, fields.length - excludedCount);
+                    const isExpanded = expandedFieldSheet === sheet.name && checked;
+
+                    return (
+                      <div key={sheet.name} className={`transition-colors ${checked ? "bg-white" : "bg-[#F8FAFC]/50"}`}>
+                        <div className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => toggleSheet(sheet.name)}
+                            aria-pressed={checked}
+                            title={checked ? `Exclude "${sheet.name}" from PDF preview and export.` : `Include "${sheet.name}" in PDF preview and export.`}
+                            className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                          >
+                            <span
+                              className={`w-[18px] h-[18px] rounded-full shrink-0 flex items-center justify-center border transition-colors ${
+                                checked
+                                  ? "bg-[#0C6B41] border-[#0C6B41] text-white"
+                                  : "bg-white border-[#CBD5E1] hover:border-[#0C6B41]"
+                              }`}
+                              aria-hidden="true"
+                            >
+                              {checked && <Check className="w-3 h-3 stroke-[2.75]" />}
+                            </span>
+                            <span className={`truncate ${checked ? "font-medium text-[#0F172A]" : "text-[#64748B]"}`}>
+                              {sheet.name}
+                            </span>
+                          </button>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {sheet.name !== activeProfile.masterSheetName && (
+                              <span
+                                title="Read-only form sheet — never modified in Excel"
+                                className="text-[#94A3B8]"
+                              >
+                                <Lock className="w-3 h-3" aria-hidden="true" />
+                              </span>
+                            )}
+                            {checked && fields.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setExpandedFieldSheet(isExpanded ? null : sheet.name)}
+                                title={isExpanded ? "Hide individual field toggles for this form sheet." : "Choose which specific extracted fields to show or hide in this sheet's PDF preview."}
+                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#475569] hover:text-[#0C6B41] tabular-nums"
+                              >
+                                {keptCount}/{fields.length}
+                                {isExpanded ? (
+                                  <ChevronUp className="w-3 h-3" aria-hidden="true" />
+                                ) : (
+                                  <ChevronDown className="w-3 h-3" aria-hidden="true" />
+                                )}
+                              </button>
+                            )}
+                            {sheet.name !== activeProfile.masterSheetName && onUpdateProfile && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedSheets((prev) => {
+                                    const next = new Set(prev);
+                                    next.delete(sheet.name);
+                                    return next;
+                                  });
+                                  onUpdateProfile({
+                                    ...activeProfile,
+                                    sheets: activeProfile.sheets.filter((s) => s.name !== sheet.name),
+                                  });
+                                }}
+                                title={`Remove "${sheet.name}" from app list (original .xlsx untouched — Re-study restores all)`}
+                                aria-label={`Remove sheet ${sheet.name}`}
+                                className="p-0.5 text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded transition-colors"
+                              >
+                                <X className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="px-4 pb-3 space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] text-[#64748B]">
+                              <span>Visible overlay fields</span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setSheetFieldsMode(sheet.name, "all")}
+                                  title="Include every mapped field on this form sheet's PDF output."
+                                  className="text-[#0C6B41] font-medium hover:underline"
+                                >
+                                  All
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSheetFieldsMode(sheet.name, "filled")}
+                                  title="Include only fields that have extracted values (hide blank ones) on this sheet's PDF output."
+                                  className="text-[#334155] hover:underline"
+                                >
+                                  Filled
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSheetFieldsMode(sheet.name, "none")}
+                                  title="Hide all overlay fields on this sheet to print the blank Excel layout as-is."
+                                  className="text-[#64748B] hover:underline"
+                                >
+                                  None
+                                </button>
+                              </div>
+                            </div>
+                            <div className="max-h-44 overflow-y-auto divide-y divide-[#F1F5F9] border border-[#E2E8F0] rounded-lg bg-[#F8FAFC]">
+                              {fields.map((f) => {
+                                const isKept = !excludedSet?.has(f.id);
+                                return (
+                                  <button
+                                    key={f.id}
+                                    type="button"
+                                    onClick={() => toggleSheetField(sheet.name, f.id)}
+                                    title={isKept ? `Hide "${f.label}" from this sheet's PDF preview.` : `Show "${f.label}" on this sheet's PDF preview.`}
+                                    className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-left hover:bg-white transition-colors"
+                                  >
+                                    <span className="flex items-center gap-2 min-w-0">
+                                      <span
+                                        className={`w-3.5 h-3.5 rounded-full shrink-0 flex items-center justify-center border ${
+                                          isKept
+                                            ? "bg-[#0C6B41] border-[#0C6B41] text-white"
+                                            : "bg-white border-[#CBD5E1]"
+                                        }`}
+                                        aria-hidden="true"
+                                      >
+                                        {isKept && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                      </span>
+                                      <span className={`truncate font-medium ${isKept ? "text-[#0F172A]" : "text-[#94A3B8]"}`}>
+                                        {f.label}
+                                      </span>
+                                    </span>
+                                    <span
+                                      dir="auto"
+                                      className={`truncate max-w-[92px] text-[10px] font-mono ${
+                                        f.value.trim() ? "text-[#0C6B41]" : "text-[#94A3B8] italic"
+                                      }`}
+                                    >
+                                      {f.value.trim() || "(blank)"}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="px-4 py-2.5 border-t border-[#E2E8F0] bg-[#F8FAFC] text-[11px] text-[#64748B] flex items-center gap-1.5">
+                  <Lock className="w-3 h-3 shrink-0 text-[#0C6B41]" aria-hidden="true" />
+                  <span>Original form sheets stay read-only in Excel.</span>
                 </div>
               </div>
+            )}
 
-              {availableRecords.length === 0 ? (
-                <p className="px-4 py-4 text-xs text-[#64748B]">
-                  No extracted PDF or Master Sheet records yet — previewing workbook defaults.
-                </p>
-              ) : (
-                <>
-                  <div className="divide-y divide-[#F1F5F9] max-h-48 overflow-y-auto">
-                    {availableRecords.map((rec) => {
-                      const checked = selectedRecordIds.has(rec.id);
-                      const canDelete =
-                        (rec.id === "current-pdf" && Boolean(onClearCurrentPdf)) ||
-                        (rec.id.startsWith("batch-") && Boolean(onDeleteBatchItem)) ||
-                        (rec.id.startsWith("row-") && Boolean(onDeleteMasterRow));
-                      return (
-                        <div
-                          key={rec.id}
-                          className="px-4 py-2 flex items-start gap-2.5 text-xs hover:bg-[#FAFBFD]"
-                        >
-                          <label className="flex items-start gap-2.5 flex-1 min-w-0 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleRecord(rec.id)}
-                              className="w-3.5 h-3.5 accent-[#106C43] mt-0.5 shrink-0"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <p dir="auto" className="font-medium text-[#0F172A] truncate">
-                                {rec.label}
-                              </p>
-                              <p className="text-[11px] text-[#64748B] truncate">
-                                {rec.role} · {rec.sourceFile}
-                              </p>
-                            </div>
-                          </label>
-                          {canDelete && (
+            {/* TAB 2: APPLICANTS / HOLDERS */}
+            {inspectorTab === "applicants" && (
+              <div>
+                <div className="px-4 py-2.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-[#0F172A]">
+                    Loaded applicants ({availableRecords.length})
+                  </span>
+                  <div className="flex items-center gap-2.5">
+                    {availableRecords.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedRecordIds(
+                            selectedRecordIds.size === availableRecords.length
+                              ? new Set([availableRecords[0].id])
+                              : new Set(availableRecords.map((r) => r.id))
+                          )
+                        }
+                        title={
+                          selectedRecordIds.size === availableRecords.length
+                            ? "Keep only the first customer record selected."
+                            : "Select all loaded customer records for batch or joint packet preview and export."
+                        }
+                        className="text-[#0C6B41] font-medium hover:underline"
+                      >
+                        {selectedRecordIds.size === availableRecords.length ? "Only first" : "Select all"}
+                      </button>
+                    )}
+                    {availableRecords.length > 0 && onClearAllApplicants && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClearAllApplicants();
+                          setSelectedRecordIds(new Set());
+                          setStatusNotice("Cleared all applicant records.");
+                        }}
+                        className="text-[#DC2626] font-medium hover:underline"
+                        title="Delete all loaded customer records so data never mixes"
+                      >
+                        Clear all
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {availableRecords.length === 0 ? (
+                  <p className="px-4 py-8 text-xs text-[#64748B] text-center">
+                    No extracted PDF or Master Sheet records yet. Previewing workbook defaults.
+                  </p>
+                ) : (
+                  <>
+                    <div className="divide-y divide-[#F1F5F9] max-h-60 overflow-y-auto">
+                      {availableRecords.map((rec) => {
+                        const checked = selectedRecordIds.has(rec.id);
+                        const canDelete =
+                          (rec.id === "current-pdf" && Boolean(onClearCurrentPdf)) ||
+                          (rec.id.startsWith("batch-") && Boolean(onDeleteBatchItem)) ||
+                          (rec.id.startsWith("row-") && Boolean(onDeleteMasterRow));
+                        return (
+                          <div
+                            key={rec.id}
+                            className={`px-4 py-2.5 flex items-center gap-2.5 text-xs transition-colors ${
+                              checked ? "bg-[#EDF7F2]/50" : "hover:bg-[#F8FAFC]"
+                            }`}
+                          >
                             <button
                               type="button"
-                              onClick={() => {
-                                if (rec.id === "current-pdf") onClearCurrentPdf?.();
-                                else if (rec.id.startsWith("batch-"))
-                                  onDeleteBatchItem?.(rec.id.slice("batch-".length));
-                                else if (rec.id.startsWith("row-"))
-                                  onDeleteMasterRow?.(rec.id.slice("row-".length));
-                                setSelectedRecordIds((prev) => {
-                                  const next = new Set(prev);
-                                  next.delete(rec.id);
-                                  return next;
-                                });
-                              }}
-                              title={`Delete "${rec.label}"`}
-                              aria-label={`Delete ${rec.label}`}
-                              className="p-1 text-[#94A3B8] hover:text-[#DC2626] rounded hover:bg-[#FEF2F2] shrink-0"
+                              onClick={() => toggleRecord(rec.id)}
+                              aria-pressed={checked}
+                              title={checked ? `Deselect "${rec.label}" from PDF preview and export.` : `Select "${rec.label}" for PDF preview and export.`}
+                              className="flex items-center gap-2.5 flex-1 min-w-0 text-left"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <span
+                                className={`w-[18px] h-[18px] rounded-full shrink-0 flex items-center justify-center border transition-colors ${
+                                  checked
+                                    ? "bg-[#0C6B41] border-[#0C6B41] text-white"
+                                    : "bg-white border-[#CBD5E1]"
+                                }`}
+                                aria-hidden="true"
+                              >
+                                {checked && <Check className="w-3 h-3 stroke-[2.75]" />}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p dir="auto" className="font-medium text-[#0F172A] truncate">
+                                  {rec.label}
+                                </p>
+                                <p className="text-[11px] text-[#64748B] truncate">
+                                  {rec.role} · {rec.sourceFile}
+                                </p>
+                              </div>
                             </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="px-4 py-3 border-t border-[#D1FAE5] bg-[#F2FBF6] space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-[#065F46]">
-                        Batch / Joint Packet Mode
-                      </span>
-                      {jointPacketMode !== "single" && rawSelectedRecords.length >= 2 && (
-                        <button
-                          type="button"
-                          onClick={handleSwapJointRoles}
-                          className="inline-flex items-center gap-1 text-[10px] font-medium text-[#106C43] hover:underline"
-                        >
-                          <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
-                          Swap Roles
-                        </button>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5 text-[10px] font-semibold">
-                      {([
-                        ["single", "Single"],
-                        ["joint-dependent", "Joint / Dependent"],
-                        ["joint-minor-eos", "Minor (E/S)"],
-                      ] as const).map(([mode, label]) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => {
-                            setJointPacketMode(mode);
-                            if (mode === "joint-minor-eos") {
-                              setPacketType("joint-minor-eos");
-                              setUsePacketRules(true);
-                            }
-                            if (mode !== "single") setCombineJointRecords(false);
-                          }}
-                          className={`px-2 py-1.5 rounded border transition-colors ${
-                            jointPacketMode === mode
-                              ? "bg-[#106C43] text-white border-[#106C43] shadow-sm"
-                              : "bg-white text-[#334155] border-[#CBD5E1] hover:border-[#106C43]"
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      ))}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (rec.id === "current-pdf") onClearCurrentPdf?.();
+                                  else if (rec.id.startsWith("batch-"))
+                                    onDeleteBatchItem?.(rec.id.slice("batch-".length));
+                                  else if (rec.id.startsWith("row-"))
+                                    onDeleteMasterRow?.(rec.id.slice("row-".length));
+                                  setSelectedRecordIds((prev) => {
+                                    const next = new Set(prev);
+                                    next.delete(rec.id);
+                                    return next;
+                                  });
+                                }}
+                                title={`Delete "${rec.label}"`}
+                                aria-label={`Delete ${rec.label}`}
+                                className="p-1 text-[#94A3B8] hover:text-[#DC2626] rounded hover:bg-[#FEF2F2] shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
 
-                    {jointPacketMode !== "single" ? (
+                    <div className="p-4 border-t border-[#E2E8F0] space-y-3 bg-[#F8FAFC]/70">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[#0F172A]">
+                          Packet Mode
+                        </span>
+                        {jointPacketMode !== "single" && rawSelectedRecords.length >= 2 && (
+                          <button
+                            type="button"
+                            onClick={handleSwapJointRoles}
+                            title="Switch which applicant is treated as the income/funds provider and which is the dependent or minor."
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0C6B41] hover:underline"
+                          >
+                            <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
+                            Swap Roles
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#E2E8F0]/60 rounded-lg text-[11px] font-medium">
+                        {([
+                          ["single", "Single"],
+                          ["joint-dependent", "Joint"],
+                          ["joint-minor-eos", "Minor (E/S)"],
+                        ] as const).map(([mode, label]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => {
+                              setJointPacketMode(mode);
+                              if (mode === "joint-minor-eos") {
+                                setPacketType("joint-minor-eos");
+                                setUsePacketRules(true);
+                              }
+                              if (mode !== "single") setCombineJointRecords(false);
+                            }}
+                            title={
+                              mode === "single"
+                                ? "Generate an independent form packet for each selected customer."
+                                : mode === "joint-dependent"
+                                ? "Keep one shared Account Title across both holders while assigning Provider and Dependent roles."
+                                : "Use Joint Minor (Either or Survivor) rules with Guardian and Minor roles."
+                            }
+                            className={`px-2 py-1.5 rounded-md transition-colors ${
+                              jointPacketMode === mode
+                                ? "bg-white text-[#0C6B41] shadow-sm"
+                                : "text-[#475569] hover:text-[#0F172A]"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {jointPacketMode !== "single" ? (
                         <div className="space-y-2 text-[11px]">
                           <label className="block space-y-1">
-                            <span className="text-[10px] text-[#64748B] block">
-                              Shared Account Title (kept identical on both packets)
+                            <span className="text-[11px] text-[#64748B] block">
+                              Shared Account Title
                             </span>
                             <input
                               type="text"
@@ -2234,16 +2333,16 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                               value={sharedAccountTitle}
                               onChange={(e) => setSharedAccountTitle(e.target.value)}
                               placeholder="e.g. Ali Raza & Sara Ali"
-                              className="w-full px-2 py-1 text-[11px] bg-white border border-[#CBD5E1] rounded"
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
                             />
                           </label>
-                          <div className="space-y-1">
+                          <div className="space-y-1.5">
                             {activeRecords.map((rec) => {
                               const isDep = Boolean(rec.incomeStatus?.isDependent);
                               return (
                                 <div
                                   key={rec.id}
-                                  className="px-2 py-1.5 bg-white border border-[#E2E6EC] rounded flex items-center justify-between gap-2"
+                                  className="px-2.5 py-2 bg-white border border-[#E2E8F0] rounded-lg flex items-center justify-between gap-2"
                                 >
                                   <div className="min-w-0">
                                     <p dir="auto" className="font-medium text-[#0F172A] truncate">
@@ -2256,10 +2355,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                                     </p>
                                   </div>
                                   <span
-                                    className={`text-[9px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-                                      isDep
-                                        ? "bg-[#FEF3C7] text-[#92400E]"
-                                        : "bg-[#ECFDF3] text-[#14532D]"
+                                    className={`text-[10px] font-semibold shrink-0 ${
+                                      isDep ? "text-[#B45309]" : "text-[#0C6B41]"
                                     }`}
                                   >
                                     {jointPacketMode === "joint-minor-eos"
@@ -2274,310 +2371,333 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                               );
                             })}
                           </div>
-                          <p className="text-[10px] text-[#64748B]">
-                            Generates {activeRecords.length} separate form packets — Account Title stays shared, Customer Name &amp; personal details change per individual.
+                          <p className="text-[11px] text-[#64748B] leading-snug">
+                            Creates {activeRecords.length} separate packets sharing the same Account Title.
                           </p>
                         </div>
                       ) : (
-                        <label className="flex items-start gap-2 text-[11px] text-[#334155] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={combineJointRecords}
-                            onChange={(e) => setCombineJointRecords(e.target.checked)}
-                            className="w-3.5 h-3.5 accent-[#106C43] mt-0.5 shrink-0"
-                          />
-                          <span>
-                            Combine selected joint holders into 1 shared form packet (maps Joint/2nd Applicant labels automatically)
+                        <button
+                          type="button"
+                          onClick={() => setCombineJointRecords((v) => !v)}
+                          aria-pressed={combineJointRecords}
+                          title="Combine selected joint holders into one shared packet, mapping Joint/2nd Applicant labels automatically."
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 text-left text-[11px] rounded-lg border transition-colors ${
+                            combineJointRecords
+                              ? "bg-[#EDF7F2] text-[#0C6B41] border-[#CBEAD9]"
+                              : "bg-white text-[#475569] border-[#E2E8F0] hover:bg-[#F8FAFC]"
+                          }`}
+                        >
+                          <span
+                            className={`w-4 h-4 rounded-full shrink-0 flex items-center justify-center border ${
+                              combineJointRecords
+                                ? "bg-[#0C6B41] border-[#0C6B41] text-white"
+                                : "bg-white border-[#CBD5E1]"
+                            }`}
+                            aria-hidden="true"
+                          >
+                            {combineJointRecords && <Check className="w-2.5 h-2.5 stroke-[3]" />}
                           </span>
-                        </label>
-                      )}
-                  </div>
-                  {onUpdateRecordField && activeTemplate && rawSelectedRecords[0] && (
-                    <div className="border-t border-[#ECEFF4] bg-[#FAFBFD]">
-                      <button
-                        type="button"
-                        onClick={() => setShowQuickEdit((v) => !v)}
-                        className="w-full px-4 py-2 flex items-center justify-between text-[11px] font-medium text-[#334155] hover:text-[#106C43]"
-                      >
-                        <span className="inline-flex items-center gap-1.5">
-                          <Pencil className="w-3 h-3" aria-hidden="true" />
-                          Quick edit: {rawSelectedRecords[0].customerName || rawSelectedRecords[0].label}
-                        </span>
-                        {showQuickEdit ? (
-                          <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
-                        ) : (
-                          <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-                        )}
-                      </button>
-                      {showQuickEdit && (
-                        <div className="px-4 pb-3 space-y-2 border-t border-[#ECEFF4]">
-                          <div className="pt-2 flex items-center justify-between text-[10px] text-[#64748B]">
-                            <span>Changes apply live to preview, .xlsx &amp; PDF</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const rec = rawSelectedRecords[0];
-                                let changed = 0;
-                                for (const f of activeTemplate.fields) {
-                                  const raw = rec.values[f.key] ?? "";
-                                  if (!raw.trim()) continue;
-                                  const norm = normalizeBankingFieldValue(f.key, raw, f.type);
-                                  if (norm !== raw) {
-                                    onUpdateRecordField(rec.id, f.key, norm);
-                                    changed += 1;
-                                  }
-                                }
-                                setStatusNotice(
-                                  changed > 0
-                                    ? `Cleaned & formatted ${changed} ${changed === 1 ? "field" : "fields"}.`
-                                    : "Selected record is already cleanly formatted."
-                                );
-                              }}
-                              className="inline-flex items-center gap-1 text-[#106C43] font-semibold hover:underline"
-                            >
-                              <Wand2 className="w-3 h-3" aria-hidden="true" />
-                              Clean format
-                            </button>
-                          </div>
-                          <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
-                            {activeTemplate.fields.map((f) => {
-                              const rec = rawSelectedRecords[0];
-                              const val = rec.values[f.key] ?? "";
-                              return (
-                                <label key={f.id} className="block space-y-0.5 text-[10px]">
-                                  <span className="text-[#64748B] truncate block">{f.label}</span>
-                                  <input
-                                    type="text"
-                                    dir="auto"
-                                    value={val}
-                                    onChange={(e) => onUpdateRecordField(rec.id, f.key, e.target.value)}
-                                    className="w-full px-2 py-1 text-[11px] text-[#0F172A] bg-white border border-[#D4DAE3] rounded focus:outline-none focus:ring-1 focus:ring-[#106C43]"
-                                  />
-                                </label>
-                              );
-                            })}
-                          </div>
-                        </div>
+                          <span>Combine selected holders into 1 shared packet</span>
+                        </button>
                       )}
                     </div>
-                  )}
-                </>
-              )}
-            </div>
 
-            {/* 3. Page & Print Configuration */}
-            <div className="bg-white border border-[#E2E6EC] rounded-lg p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-[#0F172A]">
-                  3. Page &amp; Print Style
-                </h3>
-                <span className="text-[10px] font-medium text-[#106C43]">
-                  {config.useExcelPrintSetup !== false ? "Excel Native" : "Custom"}
-                </span>
+                    {onUpdateRecordField && activeTemplate && rawSelectedRecords[0] && (
+                      <div className="border-t border-[#E2E8F0] bg-white">
+                        <button
+                          type="button"
+                          onClick={() => setShowQuickEdit((v) => !v)}
+                          title="Expand or collapse inline editing for this customer's fields. Edits update the preview, .xlsx, and PDF immediately."
+                          className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-medium text-[#334155] hover:text-[#0C6B41]"
+                        >
+                          <span className="inline-flex items-center gap-1.5 truncate">
+                            <Pencil className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            Quick edit: {rawSelectedRecords[0].customerName || rawSelectedRecords[0].label}
+                          </span>
+                          {showQuickEdit ? (
+                            <ChevronUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          )}
+                        </button>
+                        {showQuickEdit && (
+                          <div className="px-4 pb-3.5 space-y-2 border-t border-[#F1F5F9]">
+                            <div className="pt-2.5 flex items-center justify-between text-[11px] text-[#64748B]">
+                              <span>Live sync to preview &amp; PDF</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const rec = rawSelectedRecords[0];
+                                  let changed = 0;
+                                  for (const f of activeTemplate.fields) {
+                                    const raw = rec.values[f.key] ?? "";
+                                    if (!raw.trim()) continue;
+                                    const norm = normalizeBankingFieldValue(f.key, raw, f.type);
+                                    if (norm !== raw) {
+                                      onUpdateRecordField(rec.id, f.key, norm);
+                                      changed += 1;
+                                    }
+                                  }
+                                  setStatusNotice(
+                                    changed > 0
+                                      ? `Cleaned & formatted ${changed} ${changed === 1 ? "field" : "fields"}.`
+                                      : "Selected record is already cleanly formatted."
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 text-[#0C6B41] font-medium hover:underline"
+                                title="Standardize CNIC dashes, uppercase names/addresses, DD-MM-YYYY dates, and 03... mobile numbers on this record."
+                              >
+                                <Wand2 className="w-3 h-3" aria-hidden="true" />
+                                Clean format
+                              </button>
+                            </div>
+                            <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
+                              {activeTemplate.fields.map((f) => {
+                                const rec = rawSelectedRecords[0];
+                                const val = rec.values[f.key] ?? "";
+                                return (
+                                  <label key={f.id} className="block space-y-0.5 text-[11px]">
+                                    <span className="text-[#64748B] truncate block">{f.label}</span>
+                                    <input
+                                      type="text"
+                                      dir="auto"
+                                      value={val}
+                                      onChange={(e) => onUpdateRecordField(rec.id, f.key, e.target.value)}
+                                      className="w-full px-2.5 py-1.5 text-xs text-[#0F172A] bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41] focus:bg-white"
+                                    />
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
+            )}
 
-              <div className="space-y-1.5 rounded-md border border-[#E2E6EC] bg-[#FAFBFD] p-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[#0F172A]">PDF Engine (Optional)</span>
-                  <span className="text-[10px] text-[#64748B]">
-                    {desktopApi?.isElectron
-                      ? hasNativeExcel
-                        ? "Excel ready"
-                        : "Windows Excel"
-                      : "Desktop optional"}
-                  </span>
+            {/* TAB 3: PAGE & PRINT SETTINGS */}
+            {inspectorTab === "print" && (
+              <div className="p-4 space-y-4">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-[#0F172A]">PDF Export Engine</span>
+                    <span className="text-[#64748B]">
+                      {desktopApi?.isElectron
+                        ? hasNativeExcel
+                          ? "Excel ready"
+                          : "Windows Excel"
+                        : "Built-in active"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#E2E8F0]/60 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setPdfEngine("builtin")}
+                      title="Generate PDFs directly inside the app matching Live Preview and Print (works on any device without Excel installed)."
+                      className={`px-2 py-1.5 rounded-md text-[11px] font-medium text-center transition-colors ${
+                        pdfEngine === "builtin"
+                          ? "bg-white text-[#0C6B41] shadow-sm"
+                          : "text-[#475569] hover:text-[#0F172A]"
+                      }`}
+                    >
+                      Built-in PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPdfEngine("excel")}
+                      title="In the Windows Desktop app, run Microsoft Excel silently in the background to export exact native Print Areas, page breaks, fonts, and logos."
+                      className={`px-2 py-1.5 rounded-md text-[11px] font-medium text-center transition-colors ${
+                        pdfEngine === "excel"
+                          ? "bg-white text-[#0C6B41] shadow-sm"
+                          : "text-[#475569] hover:text-[#0F172A]"
+                      }`}
+                    >
+                      Excel Engine
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#64748B] leading-snug">
+                    {pdfEngine === "excel"
+                      ? desktopApi?.isElectron
+                        ? "Runs Microsoft Excel silently for exact native Print Areas and logos."
+                        : "Available in Windows Desktop app when Excel is installed."
+                      : "Matches Live Preview and direct Print identically on every device."}
+                  </p>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setPdfEngine("builtin")}
-                    className={`px-2 py-1.5 rounded text-[11px] font-medium border text-center transition-colors ${
-                      pdfEngine === "builtin"
-                        ? "bg-[#106C43] text-white border-[#106C43]"
-                        : "bg-white text-[#334155] border-[#D4DAE3] hover:bg-[#F8FAFC]"
-                    }`}
-                  >
-                    Built-in PDF / Print
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPdfEngine("excel")}
-                    className={`px-2 py-1.5 rounded text-[11px] font-medium border text-center transition-colors ${
-                      pdfEngine === "excel"
-                        ? "bg-[#106C43] text-white border-[#106C43]"
-                        : "bg-white text-[#334155] border-[#D4DAE3] hover:bg-[#F8FAFC]"
-                    }`}
-                  >
-                    Excel (Background)
-                  </button>
+
+                <div className="grid grid-cols-3 gap-2 text-xs">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#64748B] block">Paper</span>
+                    <select
+                      value={config.paperSize}
+                      onChange={(e) =>
+                        setConfig({ ...config, paperSize: e.target.value as FormPrintConfig["paperSize"] })
+                      }
+                      className="w-full px-2 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
+                    >
+                      <option value="A4">A4</option>
+                      <option value="Letter">Letter</option>
+                      <option value="Legal">Legal</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#64748B] block">Layout</span>
+                    <select
+                      value={config.orientation}
+                      onChange={(e) =>
+                        setConfig({ ...config, orientation: e.target.value as FormPrintConfig["orientation"] })
+                      }
+                      className="w-full px-2 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
+                    >
+                      <option value="portrait">Portrait</option>
+                      <option value="landscape">Landscape</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#64748B] block">Margins</span>
+                    <select
+                      value={config.margins}
+                      onChange={(e) =>
+                        setConfig({ ...config, margins: e.target.value as FormPrintConfig["margins"] })
+                      }
+                      className="w-full px-2 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
+                    >
+                      <option value="narrow">Narrow</option>
+                      <option value="normal">Normal</option>
+                      <option value="wide">Wide</option>
+                    </select>
+                  </label>
                 </div>
-                <p className="text-[10px] text-[#64748B] leading-snug">
-                  {pdfEngine === "excel"
-                    ? desktopApi?.isElectron
-                      ? "Microsoft Excel runs silently in the background to export exact Print Areas, page breaks, fonts & logos."
-                      : "Available in the Windows Desktop app when Microsoft Excel is installed. Using Built-in PDF/Print in browser."
-                    : "Built-in PDF matches Live Preview and direct Print identically."}
-                </p>
-              </div>
 
-              <label className="flex items-start gap-2 cursor-pointer text-xs text-[#0F172A] bg-[#F2FBF6] border border-[#BBF7D0] rounded px-2.5 py-2">
-                <input
-                  type="checkbox"
-                  checked={config.useExcelPrintSetup !== false}
-                  onChange={(e) => setConfig({ ...config, useExcelPrintSetup: e.target.checked })}
-                  className="w-3.5 h-3.5 accent-[#106C43] mt-0.5 shrink-0"
-                />
-                <span>
-                  Use each sheet&apos;s exact Excel print style (paper size, orientation, margins &amp; print area)
-                </span>
-              </label>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#64748B] block">
+                      Page range
+                    </span>
+                    <input
+                      type="text"
+                      value={config.pageRange}
+                      onChange={(e) => setConfig({ ...config, pageRange: e.target.value })}
+                      placeholder="All (e.g. 1, 3-4)"
+                      className="w-full px-2.5 py-1.5 font-mono text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
+                    />
+                  </label>
+                  <label className="block space-y-1" title="When Excel forms point to a fixed row like =Data!B2, enter 2 to overwrite that exact row in the exported copy">
+                    <span className="text-[11px] text-[#64748B] block">
+                      Data row{detectedSourceRow ? ` (#${detectedSourceRow})` : ""}
+                    </span>
+                    <input
+                      type="number"
+                      min={activeProfile ? activeProfile.headerRow + 1 : 2}
+                      value={targetRowInput}
+                      onChange={(e) => setTargetRowInput(e.target.value)}
+                      placeholder={detectedSourceRow ? `Auto (${detectedSourceRow})` : "Auto"}
+                      className="w-full px-2.5 py-1.5 font-mono text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
+                    />
+                  </label>
+                </div>
 
-              <div className="grid grid-cols-3 gap-2 text-xs">
-                <label className="space-y-1">
-                  <span className="text-[11px] text-[#64748B] block">Paper</span>
-                  <select
-                    value={config.paperSize}
-                    onChange={(e) =>
-                      setConfig({ ...config, paperSize: e.target.value as FormPrintConfig["paperSize"] })
-                    }
-                    className="w-full px-2 py-1.5 bg-white border border-[#D4DAE3] rounded"
-                  >
-                    <option value="A4">A4</option>
-                    <option value="Letter">Letter</option>
-                    <option value="Legal">Legal</option>
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] text-[#64748B] block">Layout</span>
-                  <select
-                    value={config.orientation}
-                    onChange={(e) =>
-                      setConfig({ ...config, orientation: e.target.value as FormPrintConfig["orientation"] })
-                    }
-                    className="w-full px-2 py-1.5 bg-white border border-[#D4DAE3] rounded"
-                  >
-                    <option value="portrait">Portrait</option>
-                    <option value="landscape">Landscape</option>
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] text-[#64748B] block">Margins</span>
-                  <select
-                    value={config.margins}
-                    onChange={(e) =>
-                      setConfig({ ...config, margins: e.target.value as FormPrintConfig["margins"] })
-                    }
-                    className="w-full px-2 py-1.5 bg-white border border-[#D4DAE3] rounded"
-                  >
-                    <option value="narrow">Narrow</option>
-                    <option value="normal">Normal</option>
-                    <option value="wide">Wide</option>
-                  </select>
-                </label>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <label className="block space-y-1">
+                <label className="block space-y-1 text-xs">
                   <span className="text-[11px] text-[#64748B] block">
-                    Page range (e.g. 1, 3-4)
+                    Custom header title (optional)
                   </span>
                   <input
                     type="text"
-                    value={config.pageRange}
-                    onChange={(e) => setConfig({ ...config, pageRange: e.target.value })}
-                    placeholder="All pages"
-                    className="w-full px-2.5 py-1.5 font-mono text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
+                    value={config.headerTitle}
+                    onChange={(e) => setConfig({ ...config, headerTitle: e.target.value })}
+                    placeholder="Uses Excel sheet name"
+                    className="w-full px-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
                   />
                 </label>
-                <label className="block space-y-1" title="When Excel forms point to a fixed row like =Data!B2, enter 2 to overwrite that exact row in the exported copy">
-                  <span className="text-[11px] text-[#64748B] block">
-                    Target Data row{detectedSourceRow ? ` (links to #${detectedSourceRow})` : ""}
-                  </span>
-                  <input
-                    type="number"
-                    min={activeProfile ? activeProfile.headerRow + 1 : 2}
-                    value={targetRowInput}
-                    onChange={(e) => setTargetRowInput(e.target.value)}
-                    placeholder={detectedSourceRow ? `Auto (row ${detectedSourceRow})` : "Auto"}
-                    className="w-full px-2.5 py-1.5 font-mono text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
-                  />
-                </label>
-              </div>
 
-              <label className="block space-y-1 text-xs">
-                <span className="text-[11px] text-[#64748B] block">
-                  Custom header title (optional)
-                </span>
-                <input
-                  type="text"
-                  value={config.headerTitle}
-                  onChange={(e) => setConfig({ ...config, headerTitle: e.target.value })}
-                  placeholder="Uses Excel sheet name"
-                  className="w-full px-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#D4DAE3] rounded focus:outline-none focus:ring-2 focus:ring-[#106C43]/30"
-                />
-              </label>
-
-              <div className="space-y-1.5 pt-1 text-xs text-[#334155]">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={config.autoFillFormSlots}
-                    onChange={(e) => setConfig({ ...config, autoFillFormSlots: e.target.checked })}
-                    className="w-3.5 h-3.5 accent-[#106C43]"
-                  />
-                  <span>Overlay extracted PDF data on blank form cells (PDF preview only — never edits Excel)</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={config.fitToWidth}
-                    onChange={(e) => setConfig({ ...config, fitToWidth: e.target.checked })}
-                    className="w-3.5 h-3.5 accent-[#106C43]"
-                  />
-                  <span>Fit columns to page width</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={config.showGridlines}
-                    onChange={(e) => setConfig({ ...config, showGridlines: e.target.checked })}
-                    className="w-3.5 h-3.5 accent-[#106C43]"
-                  />
-                  <span>Show cell borders / gridlines</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={config.showHeaderFooter}
-                    onChange={(e) => setConfig({ ...config, showHeaderFooter: e.target.checked })}
-                    className="w-3.5 h-3.5 accent-[#106C43]"
-                  />
-                  <span>Include sheet header &amp; page footer</span>
-                </label>
+                <div className="space-y-1.5 pt-2 border-t border-[#E2E8F0]">
+                  {([
+                    {
+                      active: config.useExcelPrintSetup !== false,
+                      label: "Use each sheet's exact Excel print style",
+                      tip: "Apply paper size, orientation, margins, and print area saved inside the uploaded Excel file.",
+                      toggle: () => setConfig({ ...config, useExcelPrintSetup: config.useExcelPrintSetup === false }),
+                    },
+                    {
+                      active: config.autoFillFormSlots,
+                      label: "Overlay extracted PDF data on preview",
+                      tip: "Display extracted PDF values on blank form cells in PDF preview only — never edits Excel.",
+                      toggle: () => setConfig({ ...config, autoFillFormSlots: !config.autoFillFormSlots }),
+                    },
+                    {
+                      active: config.fitToWidth,
+                      label: "Fit columns to page width",
+                      tip: "Scale wide Excel sheets down smoothly so every column fits on a single printed page.",
+                      toggle: () => setConfig({ ...config, fitToWidth: !config.fitToWidth }),
+                    },
+                    {
+                      active: config.showGridlines,
+                      label: "Show cell borders & gridlines",
+                      tip: "Draw visible cell borders and gridlines in the built-in PDF preview and print output.",
+                      toggle: () => setConfig({ ...config, showGridlines: !config.showGridlines }),
+                    },
+                    {
+                      active: config.showHeaderFooter,
+                      label: "Include sheet header & page footer",
+                      tip: "Print the sheet title header and page number footer on every generated page.",
+                      toggle: () => setConfig({ ...config, showHeaderFooter: !config.showHeaderFooter }),
+                    },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={opt.toggle}
+                      aria-pressed={opt.active}
+                      title={opt.tip}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 text-left text-xs rounded-lg border transition-colors ${
+                        opt.active
+                          ? "bg-[#EDF7F2] text-[#0F172A] border-[#CBEAD9]"
+                          : "bg-white text-[#475569] border-[#E2E8F0] hover:bg-[#F8FAFC]"
+                      }`}
+                    >
+                      <span
+                        className={`w-4 h-4 rounded-full shrink-0 flex items-center justify-center border transition-colors ${
+                          opt.active
+                            ? "bg-[#0C6B41] border-[#0C6B41] text-white"
+                            : "bg-white border-[#CBD5E1]"
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {opt.active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                      </span>
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           {/* Right Live Paginated Print Preview */}
           <div className="xl:col-span-8 space-y-3 min-w-0">
-            <div className="bg-white border border-[#E2E6EC] rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="bg-white border border-[#E2E8F0] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5 min-w-0">
                 <div className="text-xs text-[#475569] tabular-nums">
                   <strong className="text-[#0F172A]">
-                    {previewMode === "excel" ? "Excel native print preview:" : "Live preview:"}
-                  </strong>{" "}
-                  {pagesToExport.length} of {allPages.length} {allPages.length === 1 ? "page" : "pages"} selected · {config.paperSize} {config.orientation}
+                    {previewMode === "excel" ? "Excel native preview" : "Live preview"}
+                  </strong>
+                  <span className="mx-1.5 text-[#CBD5E1]" aria-hidden="true">·</span>
+                  {pagesToExport.length} of {allPages.length} {allPages.length === 1 ? "page" : "pages"}
+                  <span className="mx-1.5 text-[#CBD5E1]" aria-hidden="true">·</span>
+                  {config.paperSize} {config.orientation}
                 </div>
                 <p className="text-[11px] text-[#64748B]">
                   {previewMode === "excel"
                     ? "Exact Microsoft Excel Print Areas, page breaks, fonts & margins"
                     : desktopApi?.isElectron && hasNativeExcel
-                    ? "Fast HTML approximation · Switch to Preview via Excel for exact Excel print margins"
-                    : "Built-in vector print approximation"}
+                    ? "Fast HTML preview · Switch to Preview via Excel for exact Excel margins"
+                    : "Built-in vector print preview"}
                   {lastPdfEngineUsed && (
                     <>
                       <span aria-hidden="true"> · </span>
-                      <span>Last PDF: {lastPdfEngineUsed === "excel" ? "Microsoft Excel" : "Built-in Vector"}</span>
+                      <span>Last PDF: {lastPdfEngineUsed === "excel" ? "Microsoft Excel" : "Built-in"}</span>
                     </>
                   )}
                 </p>
@@ -2586,11 +2706,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 {desktopApi?.isElectron &&
                   hasNativeExcel &&
                   typeof desktopApi.previewPdfNativeExcel === "function" && (
-                    <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md">
+                    <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-lg">
                       <button
                         type="button"
                         onClick={() => setPreviewMode("html")}
-                        className={`px-2.5 py-1 text-[11px] font-medium rounded whitespace-nowrap transition-colors ${
+                        title="Show instant built-in HTML page previews while adjusting fields and sheets."
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md whitespace-nowrap transition-colors ${
                           previewMode === "html"
                             ? "bg-white text-[#0F172A] shadow-sm"
                             : "text-[#475569] hover:text-[#0F172A]"
@@ -2608,9 +2729,10 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                           }
                         }}
                         disabled={isGeneratingNativePreview || pagesToExport.length === 0 || !workbookBuffer}
-                        className={`px-2.5 py-1 text-[11px] font-medium rounded whitespace-nowrap transition-colors disabled:opacity-45 ${
+                        title="Render an exact PDF preview using Microsoft Excel in the background so you see true print margins, fonts, and page breaks."
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md whitespace-nowrap transition-colors disabled:opacity-45 ${
                           previewMode === "excel"
-                            ? "bg-[#106C43] text-white shadow-sm"
+                            ? "bg-[#0C6B41] text-white shadow-sm"
                             : "text-[#334155] hover:text-[#0F172A]"
                         }`}
                       >
@@ -2623,32 +2745,35 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                     type="button"
                     onClick={handleGenerateNativePreview}
                     disabled={isGeneratingNativePreview || pagesToExport.length === 0 || !workbookBuffer}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#334155] bg-white border border-[#D4DAE3] rounded hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
+                    title="Re-render the native Microsoft Excel PDF preview to reflect your latest field edits or sheet selection."
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
                   >
                     <RefreshCw className={`w-3 h-3 ${isGeneratingNativePreview ? "animate-spin" : ""}`} aria-hidden="true" />
-                    Refresh Excel
+                    Refresh
                   </button>
                 )}
                 {previewMode === "html" && (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => setZoom((z) => Math.max(50, z - 25))}
                       disabled={zoom <= 50}
+                      title="Zoom out the form preview by 25% to fit more of the page on screen."
                       aria-label="Zoom out"
-                      className="p-1 text-[#475569] border border-[#E2E6EC] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
+                      className="p-1.5 text-[#475569] border border-[#E2E8F0] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-40"
                     >
                       <ZoomOut className="w-3.5 h-3.5" />
                     </button>
-                    <span className="w-11 text-center font-mono tabular-nums text-[#0F172A]">
+                    <span className="w-11 text-center font-mono tabular-nums text-[#0F172A] text-[11px]">
                       {zoom}%
                     </span>
                     <button
                       type="button"
                       onClick={() => setZoom((z) => Math.min(125, z + 25))}
                       disabled={zoom >= 125}
+                      title="Zoom in the form preview by 25% to check small text and borders closely."
                       aria-label="Zoom in"
-                      className="p-1 text-[#475569] border border-[#E2E6EC] rounded hover:bg-[#F8FAFC] disabled:opacity-40"
+                      className="p-1.5 text-[#475569] border border-[#E2E8F0] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-40"
                     >
                       <ZoomIn className="w-3.5 h-3.5" />
                     </button>
@@ -2658,7 +2783,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             </div>
 
             {sanityIssues.length > 0 && (
-              <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-lg px-4 py-2.5 text-xs text-[#92400E] space-y-1">
+              <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-4 py-2.5 text-xs text-[#92400E] space-y-1">
                 <div className="flex items-center gap-2 font-semibold">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#B45309]" aria-hidden="true" />
                   <span>
@@ -2679,31 +2804,35 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             )}
 
             {allPages.length === 0 ? (
-              <div className="bg-white border border-[#E2E6EC] rounded-lg px-6 py-16 text-center">
+              <div className="bg-white border border-[#E2E8F0] rounded-xl px-6 py-16 text-center">
                 <FileText className="w-8 h-8 mx-auto text-[#94A3B8]" aria-hidden="true" />
                 <p className="mt-3 text-sm font-medium text-[#0F172A]">
                   Select at least one Excel sheet to preview
+                </p>
+                <p className="mt-1 text-xs text-[#64748B]">
+                  Use the Forms tab on the left to pick a preset or individual sheets.
                 </p>
               </div>
             ) : previewMode === "excel" && nativePreviewUrl ? (
               <div className="space-y-2">
                 {nativePreviewDirty && (
-                  <div className="px-4 py-2 bg-[#FFFBEB] border border-[#FDE68A] rounded-lg flex items-center justify-between gap-2 text-xs text-[#92400E]">
+                  <div className="px-4 py-2 bg-[#FFFBEB] border border-[#FDE68A] rounded-xl flex items-center justify-between gap-2 text-xs text-[#92400E]">
                     <span>Forms or data changed since this Excel render.</span>
                     <button
                       type="button"
                       onClick={handleGenerateNativePreview}
                       disabled={isGeneratingNativePreview}
-                      className="px-2.5 py-1 text-[11px] font-medium bg-white border border-[#F59E0B] rounded hover:bg-[#FEF3C7] whitespace-nowrap"
+                      title="Re-run Microsoft Excel to update this preview with your latest edits or selected sheets."
+                      className="px-2.5 py-1 text-[11px] font-medium bg-white border border-[#F59E0B] rounded-lg hover:bg-[#FEF3C7] whitespace-nowrap"
                     >
-                      {isGeneratingNativePreview ? "Rendering..." : "Update Excel preview"}
+                      {isGeneratingNativePreview ? "Rendering..." : "Update preview"}
                     </button>
                   </div>
                 )}
                 <iframe
                   title="Microsoft Excel Native Print Preview"
                   src={nativePreviewUrl}
-                  className="w-full h-[760px] bg-white border border-[#CBD5E1] rounded-lg"
+                  className="w-full h-[760px] bg-white border border-[#CBD5E1] rounded-xl"
                 />
               </div>
             ) : (
@@ -2714,24 +2843,39 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                   return (
                     <div
                       key={page.id}
-                      className={`bg-white border rounded-lg overflow-hidden transition-opacity ${
-                        included ? "border-[#CBD5E1]" : "border-[#E2E6EC] opacity-55"
+                      className={`bg-white border rounded-xl overflow-hidden transition-opacity ${
+                        included ? "border-[#CBD5E1]" : "border-[#E2E8F0] opacity-55"
                       }`}
                     >
-                      {/* Per-page selector strip */}
-                      <div className="px-4 py-2 bg-[#FAFBFD] border-b border-[#ECEFF4] flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <label className="flex items-center gap-2 cursor-pointer font-medium text-[#0F172A]">
-                          <input
-                            type="checkbox"
-                            checked={included}
-                            disabled={!inRange}
-                            onChange={() => togglePageInclude(page.id)}
-                            className="w-3.5 h-3.5 accent-[#106C43]"
-                          />
+                      <div className="px-4 py-2 bg-[#F8FAFC] border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          disabled={!inRange}
+                          onClick={() => togglePageInclude(page.id)}
+                          aria-pressed={included}
+                          title={
+                            !inRange
+                              ? "This page is outside your custom Page range filter."
+                              : included
+                              ? `Skip page ${page.pageNumber} (${page.sheetName}) from PDF export and printing.`
+                              : `Include page ${page.pageNumber} (${page.sheetName}) in PDF export and printing.`
+                          }
+                          className="flex items-center gap-2 font-medium text-[#0F172A] disabled:cursor-not-allowed"
+                        >
+                          <span
+                            className={`w-[18px] h-[18px] rounded-full shrink-0 flex items-center justify-center border transition-colors ${
+                              included
+                                ? "bg-[#0C6B41] border-[#0C6B41] text-white"
+                                : "bg-white border-[#CBD5E1]"
+                            }`}
+                            aria-hidden="true"
+                          >
+                            {included && <Check className="w-3 h-3 stroke-[2.75]" />}
+                          </span>
                           <span>
                             Page {page.pageNumber} · {page.sheetName}
                           </span>
-                        </label>
+                        </button>
                         <span className="text-[11px] text-[#64748B]">
                           {(() => {
                             const ps = config.useExcelPrintSetup !== false ? page.printSetup : undefined;
@@ -2743,8 +2887,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                         </span>
                       </div>
 
-                      {/* Exact Print-Matched Live Preview (Single Source of Truth with Print & Built-in PDF) */}
-                      <div className="p-3 sm:p-5 bg-[#E2E8F0]/60 overflow-x-auto">
+                      <div className="p-3 sm:p-5 bg-[#E2E8F0]/55 overflow-x-auto">
                         <PreviewPageFrame
                           page={page}
                           config={config}
