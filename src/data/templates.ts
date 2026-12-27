@@ -55,7 +55,7 @@ export const DEFAULT_TEMPLATES: SheetTemplate[] = [
       { id: "aof-nok-name", key: "next_of_kin_name", label: "Next of Kin Name", type: "text", required: false, anchors: ["next of kin name"], regex: "" },
       { id: "aof-nok-cnic", key: "next_of_kin_cnic", label: "Next of Kin CNIC", type: "text", required: false, anchors: ["next of kin cnic"], regex: "" },
       { id: "aof-nok-rel", key: "next_of_kin_relation", label: "Next of Kin Relation", type: "text", required: false, anchors: ["relationship"], regex: "", sectionHint: "NEXT OF KIN" },
-      { id: "aof-nok-phone", key: "next_of_kin_contact", label: "Next of Kin Contact", type: "phone", required: false, anchors: ["contact no"], regex: "", sectionHint: "NEXT OF KIN" },
+      { id: "aof-nok-phone", key: "next_of_kin_contact", label: "Next of Kin Contact", type: "phone", required: false, anchors: ["next of kin contact", "nok contact", "nominee contact", "emergency contact no"], regex: "", sectionHint: "NEXT OF KIN" },
       { id: "aof-debit", key: "debit_card", label: "Debit Card", type: "text", required: false, anchors: ["debit card preference"], regex: "" },
       { id: "aof-cheque", key: "cheque_book", label: "Cheque Book", type: "text", required: false, anchors: ["cheque book required"], regex: "" },
       { id: "aof-fatca", key: "fatca_status", label: "FATCA Status", type: "text", required: false, anchors: ["fatca status"], regex: "" },

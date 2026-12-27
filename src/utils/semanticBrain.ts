@@ -233,7 +233,24 @@ const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["source", "funds", "income", "salary", "turnover"], ["cnic", "nic", "identity", "address", "city", "title", "father", "mother"]],
   [["father", "husband", "guardian", "mother", "walid", "walida", "shohar"], ["account", "title", "branch", "cnic"]],
   [["landline", "ptcl", "fax"], ["email", "mail", "cnic", "address"]],
+  [["opening", "opened", "status", "category", "level", "mode", "mandate", "instruction", "instructions", "purpose", "currency", "ccy", "date", "dated"], ["number", "no", "num", "nmbr"]],
+  [["operating", "operation", "instruction", "instructions", "mandate", "mode", "level", "category", "status"], ["opening", "opened", "date", "dated", "officer"]],
+  [["joining", "incorporation", "registration", "established", "establishment", "expiry", "issue", "issuance", "birth", "dob", "maturity", "renewal", "effective", "approval", "print", "posting", "transaction"], ["opening", "opened"]],
+  [["swift", "bic"], ["branch", "br", "code", "iban", "account", "cnic", "mobile", "phone"]],
+  [["ntn", "tin", "tax", "filer"], ["nationality", "citizenship", "country", "name", "title", "branch"]],
+  [["email", "mail"], ["branch", "employer", "business", "office", "present", "permanent", "residential", "home"]],
+  [["product", "scheme", "plan"], ["occupation", "job", "employment", "profession", "designation", "employer"]],
+  [["branch", "bank", "br"], ["email", "mail", "swift", "bic"]],
+  [["card", "debit", "atm"], ["account", "branch", "email", "address"]],
 ];
+
+const GENERIC_HEAD_TOKENS = new Set([
+  "account", "ac", "acc", "acct", "code", "date", "dated", "number", "num", "no", "nmbr",
+  "id", "name", "type", "status", "address", "adress", "city", "mode", "level", "card",
+  "bank", "branch", "br", "detail", "details", "info", "information", "tax", "national",
+  "title", "value", "amount", "copy", "holder", "customer", "applicant", "client", "form",
+  "period", "limit", "category", "office", "employer", "business", "product", "opening",
+]);
 
 let loadedPack: SemanticPackJson | null = null;
 let loadPromise: Promise<{ loaded: boolean; sizeBytes: number; vocabCount: number }> | null = null;
@@ -928,31 +945,42 @@ function scoreCanonicalLabelPair(
   const bMasks = canB.meaningfulCharMasks;
   if (aM.length > 0 && bM.length > 0) {
     let hits = 0;
+    let nonGenericHits = 0;
     let jwSum = 0;
     for (let ai = 0; ai < aM.length; ai++) {
       const aw = aM[ai];
       const aMask = aMasks[ai];
       let best = 0;
+      let matchedWord = "";
       for (let bi = 0; bi < bM.length; bi++) {
         const bw = bM[bi];
         if (aw === bw) {
           best = 1;
+          matchedWord = bw;
           break;
         }
         if (aw.length >= 3 && bw.length >= 3) {
           const bMask = bMasks[bi];
           if (aMask !== -1 && bMask !== -1 && (aMask & bMask) === 0) continue;
           const jw = jaroWinkler(aw, bw);
-          if (jw > best) best = jw;
+          if (jw > best) {
+            best = jw;
+            matchedWord = bw;
+          }
         }
       }
       if (best >= 0.82) {
         hits += 1;
         jwSum += best;
+        if (!GENERIC_HEAD_TOKENS.has(aw) && !GENERIC_HEAD_TOKENS.has(matchedWord)) {
+          nonGenericHits += 1;
+        }
       }
     }
+    const isOnlyGenericSingleHit =
+      hits === 1 && nonGenericHits === 0 && (aM.length >= 2 || bM.length >= 2);
     const overlapRatio = hits / Math.max(aM.length, bM.length);
-    if (overlapRatio >= 0.5) {
+    if (!isOnlyGenericSingleHit && overlapRatio >= 0.5) {
       const avgQuality = jwSum / Math.max(1, hits);
       const tokenScore = Math.min(
         96,
@@ -1018,6 +1046,8 @@ function scoreCanonicalLabelPair(
   const maxWholeLen = lenA > lenB ? lenA : lenB;
   if (
     minWholeLen >= 4 &&
+    !canA.normalized.includes(" ") &&
+    !canB.normalized.includes(" ") &&
     (canA.wholeCharMask === -1 || canB.wholeCharMask === -1 || (canA.wholeCharMask & canB.wholeCharMask) !== 0)
   ) {
     const jwThreshold = mode === "strict" ? 0.9 : mode === "broad" ? 0.8 : 0.85;
@@ -1083,6 +1113,42 @@ export function explainFieldToLabel(
   mode: AiMiniToolsConfig["matchingMode"] = "balanced"
 ): SemanticMatchResult {
   const canPdf = canonicalizePhrase(pdfLabel);
+  const lowRaw = pdfLabel.replace(/[:：=?\s]+$/g, "").trim().toLowerCase();
+  if (
+    fieldKey === "name_as_per_cnic" &&
+    /\b(account|a\/?c|acct)\s+holder(\s+name)?\b/.test(lowRaw) &&
+    !/(father|husband|mother|kin|nominee|business|company|firm|title|number|no\b|num)/.test(lowRaw)
+  ) {
+    return {
+      score: 98,
+      mechanism: "concept-cluster",
+      reason: `Banking concept match · "${pdfLabel}" → Name as per CNIC`,
+    };
+  }
+  if (
+    fieldKey === "father_or_company" &&
+    (/\b(father|company|organization|organisation|walid)\b/.test(lowRaw) ||
+      lowRaw.includes("ولدیت") ||
+      lowRaw.includes("کمپنی"))
+  ) {
+    return {
+      score: 96,
+      mechanism: "concept-cluster",
+      reason: `Bilingual composite match · "${pdfLabel}"`,
+    };
+  }
+  if (
+    fieldKey === "cnic_or_tax_id" &&
+    (/\b(cnic|nic|ntn|tin|tax\s*id|national\s*tax)\b/.test(lowRaw) ||
+      lowRaw.includes("شناختی") ||
+      lowRaw.includes("ٹیکس"))
+  ) {
+    return {
+      score: 96,
+      mechanism: "concept-cluster",
+      reason: `Bilingual composite match · "${pdfLabel}"`,
+    };
+  }
   if (!canPdf.normalized) {
     return { score: 0, mechanism: "none", reason: "" };
   }

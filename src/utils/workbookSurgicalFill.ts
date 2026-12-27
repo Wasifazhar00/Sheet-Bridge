@@ -897,12 +897,43 @@ function isValueCompatibleWithField(fieldKey: string, header: string, rawValue: 
     return true;
   }
 
-  // Account Number / CIF slots: reject cities, emails, dates, and street addresses
+  // Account Number / CIF slots: reject IBANs, dates, dashed CNICs, cities, emails, status, and non-numeric text
   if (fk === "account_number" || fk === "cif_no") {
     if (cls.role === "city" || cls.role === "email" || cls.role === "date" || cls.role === "status" || cls.role === "category") {
       return false;
     }
-    if (!/\d/.test(val)) return false;
+    if (/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/i.test(val.replace(/\s+/g, ""))) return false;
+    if (parseFlexibleDate(val) !== null) return false;
+    if (/^\d{5}-\d{7}-\d$/.test(val)) return false;
+    const digits = val.replace(/\D/g, "");
+    if (digits.length < (fk === "account_number" ? 4 : 3)) return false;
+    if (
+      fk === "account_number" &&
+      /\b(opening|opened|date|dated|status|category|level|mode|mandate|instruction|operating|type|title|officer|branch|iban|swift|bic|ntn|tin|cif|cnic)\b/i.test(
+        norm
+      ) &&
+      !/\b(account|acct|acc|a\/?c)\s*(no|num|number|#)\b/i.test(norm)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  // Name on Debit Card slot: reject YES/NO checkboxes, dates, CNICs, emails, phones, pure numbers, cities
+  if (fk === "name_on_debit_card") {
+    if (/^(yes|no|y|n|required|not\s*required|n\/?a|none|nil)$/i.test(val)) return false;
+    if (
+      cls.role === "city" ||
+      cls.role === "status" ||
+      cls.role === "category" ||
+      cls.role === "cnic" ||
+      cls.role === "email" ||
+      cls.role === "mobile" ||
+      cls.role === "date"
+    ) {
+      return false;
+    }
+    if (/^\d[\d\s\-.,]*$/.test(val)) return false;
     return true;
   }
 

@@ -300,7 +300,7 @@ export const FIELD_ALIASES: Record<string, string[]> = {
   monthly_income: ["monthly income", "income", "inc", "salary", "sal", "annual income", "estimated income", "آمدنی"],
   account_type: ["account type", "product", "product name", "type of account", "acc type", "اکاؤنٹ کی قسم"],
   currency: ["currency", "ccy", "curr", "کرنسی"],
-  opening_date: ["opening date", "account opening date", "date op", "a c opening date", "date", "تاریخ"],
+  opening_date: ["opening date", "account opening date", "date op", "a c opening date", "date of opening", "form date", "application date", "تاریخ"],
   customer_type: ["customer type", "client type", "cust type"],
   zakat_exempted: ["zakat", "zkt", "zakat exempt", "zakat exempted", "cz 50", "cz50", "زکوٰۃ"],
   zakat_exemption_type: ["zakat exemption type", "zakat type", "exemption type"],
@@ -320,38 +320,6 @@ export const FIELD_ALIASES: Record<string, string[]> = {
   branch: ["branch", "branch name", "branch code", "br cd", "br code", "br name", "برانچ"],
   opening_officer: ["opening officer", "account opening officer", "officer", "ao", "prepared by", "officer name"],
 };
-
-const MALE_NAMES = new Set([
-  "muhammad", "mohammad", "mohammed", "m", "md", "ahmad", "ahmed", "ali", "fahad", "raza",
-  "usman", "umar", "omer", "hassan", "hussain", "bilal", "zain", "saad", "kamran", "asad",
-  "tariq", "imran", "hamza", "zeeshan", "salman", "faisal", "kashif", "rizwan", "adnan",
-  "naeem", "irfan", "waqas", "arslan", "hamza", "danish", "babar", "shahid", "nadeem",
-  "zubair", "javed", "rashid", "khalid", "sohail", "ahsan", "yasir", "farhan", "abbas",
-  "afzaal", "afzal", "akram", "aslam", "anwar", "arif", "asif", "atif", "awais", "ayub",
-  "farooq", "ghafoor", "ghulam", "habib", "haider", "hanif", "haris", "haroon", "iqbal",
-  "ismail", "jibran", "junaid", "kaleem", "karim", "khurram", "liaquat", "majid", "malik",
-  "mansoor", "masood", "mazhar", "mubarak", "mudassar", "murtaza", "mustafa", "nabeel",
-  "nasir", "naveed", "noman", "owais", "pervez", "qasim", "raheel", "rameez", "rehan",
-  "saeed", "sajid", "salahuddin", "sami", "saqib", "sarmad", "sarfaraz", "shafiq", "shahbaz",
-  "shahnawaz", "shakeel", "shoaib", "siddique", "sikandar", "suleman", "tahir", "taimoor",
-  "talha", "tanveer", "tayyab", "toqeer", "umair", "uzair", "wajahat", "waleed", "waqar",
-  "waseem", "yousaf", "yusuf", "zafar", "zaheer", "zahid", "zakir", "zeeshan", "zohaib",
-  "abdullah", "abdur", "abdul", "ibrahim", "yaseen", "yasin", "ijaz", "amin", "ameen",
-]);
-
-const FEMALE_NAMES = new Set([
-  "ayesha", "aisha", "fatima", "zainab", "maryam", "mariam", "sana", "hina", "amna", "amina",
-  "sidra", "kiran", "sadia", "nadia", "rabia", "sobia", "shakeela", "farah", "uzma", "shazia",
-  "asia", "nazia", "bushra", "tehmina", "zara", "maham", "iqra", "hira", "anum", "anam",
-  "nimra", "sumera", "sumaira", "kausar", "kousar", "bano", "begum", "bibi", "khatoon",
-  "sultana", "parveen", "perveen", "nasreen", "yasmeen", "yasmin", "shabana", "shaista",
-  "ruksana", "rukhsana", "rubina", "samina", "tahira", "zahida", "sajida", "humaira", "maria",
-  "mehwish", "misbah", "mahnoor", "laiba", "alishba", "areeba", "kinza", "komal", "neha",
-  "nida", "saba", "sadaf", "saher", "saima", "salma", "samiya", "sania", "sara", "sarah",
-  "seema", "shagufta", "shahnaz", "shama", "shumaila", "sonia", "sumbal", "tayyaba", "tooba",
-  "warda", "yusra", "zoya", "zulekha", "afshan", "amber", "anila", "asma", "attia", "azra",
-  "farzana", "fauzia", "fouzia", "ghazala", "hafsa", "javeria", "kanwal", "lubna", "madeeha",
-]);
 
 const COMMON_SPACING_FIXES: [RegExp, string][] = [
   [/\bTEHSI\s+L\b/gi, "TEHSIL"],
@@ -916,7 +884,6 @@ export function offlineAuditRecord(
   const val = (k: string) => (values[k] ?? "").trim();
 
   const title = val("title_of_account") || val("name_as_per_cnic");
-  const gender = val("gender").toUpperCase();
   const cnic = val("identity_no");
   const cnicDigits = cnic.replace(/\D/g, "");
   const mobile = val("mobile_no");
@@ -928,48 +895,8 @@ export function offlineAuditRecord(
   const issueDt = parseFlexibleDate(val("cnic_issue_date"));
   const expiryDt = parseFlexibleDate(val("cnic_expiry_date"));
 
-  // A. NADRA CNIC last-digit parity vs Gender (Pakistan banking rule: odd = Male, even = Female)
-  if (cnicDigits.length === 13 && (gender === "MALE" || gender === "FEMALE")) {
-    const lastDigit = Number(cnicDigits[12]);
-    const cnicImplies = lastDigit % 2 === 1 ? "MALE" : "FEMALE";
-    if (cnicImplies !== gender) {
-      findings.push({
-        fieldKey: "gender",
-        severity: "error",
-        title: "Gender contradicts CNIC digit",
-        detail: `CNIC ends in "${lastDigit}" (${lastDigit % 2 === 1 ? "odd = MALE" : "even = FEMALE"} under NADRA numbering), but Gender is "${gender}". Confirm against original CNIC copy.`,
-        suggestedValue: cnicImplies,
-      });
-    }
-  }
-
-  // B. Common Name vs Gender semantic hint (only if CNIC parity didn't already flag it)
-  if (
-    title &&
-    (gender === "MALE" || gender === "FEMALE") &&
-    !findings.some((f) => f.fieldKey === "gender")
-  ) {
-    const tokens = title.toLowerCase().split(/\s+/).filter(Boolean);
-    const maleHits = tokens.filter((t) => MALE_NAMES.has(t)).length;
-    const femaleHits = tokens.filter((t) => FEMALE_NAMES.has(t)).length;
-    if (gender === "FEMALE" && maleHits >= 1 && femaleHits === 0) {
-      findings.push({
-        fieldKey: "gender",
-        severity: "warning",
-        title: "Name & Gender look mismatched",
-        detail: `"${title}" normally indicates a male applicant, but Gender is marked "FEMALE". Verify against CNIC.`,
-        suggestedValue: "MALE",
-      });
-    } else if (gender === "MALE" && femaleHits >= 1 && maleHits === 0) {
-      findings.push({
-        fieldKey: "gender",
-        severity: "warning",
-        title: "Name & Gender look mismatched",
-        detail: `"${title}" normally indicates a female applicant, but Gender is marked "MALE". Verify against CNIC.`,
-        suggestedValue: "FEMALE",
-      });
-    }
-  }
+  // Note: Gender is NEVER inferred or suggested from CNIC digits or names.
+  // It is taken strictly from an explicit Gender/Sex value in the PDF scan; otherwise left blank.
 
   // C. PDF spacing / OCR typos across addresses & text fields
   for (const [k, raw] of Object.entries(values)) {

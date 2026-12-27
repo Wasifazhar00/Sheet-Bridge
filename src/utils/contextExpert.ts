@@ -524,6 +524,135 @@ export function auditContextMisplacements(
     });
   }
 
+  // 8. Account Number vs IBAN / Date / CNIC sanity (never accept IBAN, dates, or dashed CNIC)
+  const accNo = val("account_number");
+  if (accNo) {
+    const compact = accNo.replace(/\s+/g, "");
+    if (/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/i.test(compact)) {
+      pushUnique({
+        fieldKey: "account_number",
+        severity: "error",
+        title: "IBAN placed in Account Number",
+        detail: `"${accNo}" is an IBAN rather than a plain bank account number. Clear it or keep only the local account number.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    } else if (parseFlexibleDate(accNo) !== null) {
+      pushUnique({
+        fieldKey: "account_number",
+        severity: "error",
+        title: "Date placed in Account Number",
+        detail: `"${accNo}" looks like a date (possibly Account Opening Date) instead of an Account Number.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    } else if (/^\d{5}-\d{7}-\d$/.test(accNo)) {
+      pushUnique({
+        fieldKey: "account_number",
+        severity: "error",
+        title: "CNIC placed in Account Number",
+        detail: `"${accNo}" is a 13-digit CNIC, not an Account Number.`,
+        suggestedValue: "",
+        action: "clear",
+      });
+    }
+  }
+
+  // 9. Gender validity check (NEVER guess/infer from CNIC digit or name — only reject non-gender text!)
+  const genderVal = val("gender");
+  if (genderVal && !/^(male|female|m|f|transgender|other|مرد|عورت)$/i.test(genderVal)) {
+    pushUnique({
+      fieldKey: "gender",
+      severity: "error",
+      title: "Invalid value in Gender",
+      detail: `"${genderVal}" is not a valid Gender value. Leave Gender blank unless explicitly shown on the PDF scan.`,
+      suggestedValue: "",
+      action: "clear",
+    });
+  }
+
+  // 10. Email & Mobile format cross-check
+  const emailVal = val("email_address");
+  if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailVal)) {
+    pushUnique({
+      fieldKey: "email_address",
+      severity: "error",
+      title: "Invalid Email Address",
+      detail: `"${emailVal}" is not a valid email format (may have leaked from a physical/branch address).`,
+      suggestedValue: "",
+      action: "clear",
+    });
+  }
+  if (mobile && /^\d{5}-\d{7}-\d$/.test(mobile)) {
+    pushUnique({
+      fieldKey: "mobile_no",
+      severity: "error",
+      title: "CNIC placed in Mobile No",
+      detail: `"${mobile}" is a CNIC number, not a phone number.`,
+      suggestedValue: "",
+      action: "clear",
+    });
+  }
+
+  // 11. YES/NO checkbox leak into text/name/card-name fields
+  const cardName = val("name_on_debit_card");
+  if (cardName && /^(yes|no|y|n|required|not\s*required|n\/?a|none|nil)$/i.test(cardName)) {
+    pushUnique({
+      fieldKey: "name_on_debit_card",
+      severity: "error",
+      title: "Checkbox value in Name on Debit Card",
+      detail: `"${cardName}" looks like a Yes/No checkbox rather than the name to print on the card.`,
+      suggestedValue: "",
+      action: "clear",
+    });
+  }
+
+  // 12. Chronological banking date sanity checks
+  const dobD = parseFlexibleDate(val("date_of_birth"));
+  const issueD = parseFlexibleDate(val("cnic_issue_date"));
+  const expiryRaw = val("cnic_expiry_date");
+  const expiryD = /^(life\s*time|lifetime)$/i.test(expiryRaw) ? null : parseFlexibleDate(expiryRaw);
+  const openD = parseFlexibleDate(val("opening_date"));
+  const todayMs = Date.now();
+  const toMs = (d: Date) => d.getTime();
+
+  if (dobD && toMs(dobD) > todayMs) {
+    pushUnique({
+      fieldKey: "date_of_birth",
+      severity: "error",
+      title: "Date of Birth is in the future",
+      detail: `"${val("date_of_birth")}" is after today's date.`,
+      suggestedValue: "",
+    });
+  }
+  if (dobD && issueD && toMs(issueD) < toMs(dobD)) {
+    pushUnique({
+      fieldKey: "cnic_issue_date",
+      severity: "error",
+      title: "CNIC Issue Date is before DOB",
+      detail: `Issue Date "${val("cnic_issue_date")}" cannot be earlier than Date of Birth "${val("date_of_birth")}".`,
+      suggestedValue: "",
+    });
+  }
+  if (issueD && expiryD && toMs(expiryD) < toMs(issueD)) {
+    pushUnique({
+      fieldKey: "cnic_expiry_date",
+      severity: "error",
+      title: "CNIC Expiry Date is before Issue Date",
+      detail: `Expiry Date "${expiryRaw}" cannot be earlier than Issue Date "${val("cnic_issue_date")}".`,
+      suggestedValue: "",
+    });
+  }
+  if (dobD && openD && toMs(openD) < toMs(dobD)) {
+    pushUnique({
+      fieldKey: "opening_date",
+      severity: "error",
+      title: "Account Opening Date is before DOB",
+      detail: `Opening Date "${val("opening_date")}" cannot be earlier than Date of Birth "${val("date_of_birth")}".`,
+      suggestedValue: "",
+    });
+  }
+
   return findings;
 }
 
@@ -558,6 +687,25 @@ function isHeaderDesignation(normH: string): boolean {
 
 function isHeaderCnic(normH: string): boolean {
   return /\b(cnic|nic|snic|nicop|identity\s*no|identity\s*number)\b/i.test(normH);
+}
+
+function isHeaderAccountNumber(normH: string): boolean {
+  return (
+    /\b(account|acct|acc|a\/?c)\s*(no|num|number|#)\b/i.test(normH) &&
+    !/\b(iban|opening|date|status|category|mode|mandate|type|title|officer|branch)\b/i.test(normH)
+  );
+}
+
+function isHeaderOpeningDate(normH: string): boolean {
+  return /\b(opening\s*date|date\s+of\s+opening|a\/?c\s*opening(\s*date)?|account\s*opening(\s*date)?)\b/i.test(normH);
+}
+
+function isHeaderGender(normH: string): boolean {
+  return /^(gender|sex|jins)$|\b(gender|sex)\b/i.test(normH);
+}
+
+function isHeaderEmail(normH: string): boolean {
+  return /\b(email|e-?mail)\b/i.test(normH) && !/\b(branch|office|employer|business)\s+address\b/i.test(normH);
 }
 
 export function auditWorkbookFillWithMiniBrain(params: {
@@ -813,6 +961,72 @@ export function auditWorkbookFillWithMiniBrain(params: {
         colHeader: col.header,
         fieldKey,
         writtenValue: value,
+      });
+    }
+
+    if (isHeaderOpeningDate(hn) && (fieldKey === "account_number" || parseFlexibleDate(value) === null)) {
+      add({
+        id: `val-bad-open-${hn}`,
+        severity: "error",
+        category: "value-role",
+        title: `Wrong value in "${col.header}"`,
+        detail: `"${value}" is not a valid date — Account Opening should never receive an account number.`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canClearField: true,
+        canSkipMapping: fieldKey === "account_number",
+      });
+    }
+
+    if (
+      isHeaderAccountNumber(hn) &&
+      (/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/i.test(value.replace(/\s+/g, "")) ||
+        parseFlexibleDate(value) !== null ||
+        /^\d{5}-\d{7}-\d$/.test(value))
+    ) {
+      add({
+        id: `val-bad-accno-${hn}`,
+        severity: "error",
+        category: "value-role",
+        title: `Invalid Account Number in "${col.header}"`,
+        detail: `"${value}" looks like an IBAN, date, or CNIC instead of a plain account number.`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canClearField: true,
+      });
+    }
+
+    if (isHeaderGender(hn) && !/^(male|female|m|f|transgender|other|مرد|عورت)$/i.test(value)) {
+      add({
+        id: `val-bad-gender-${hn}`,
+        severity: "error",
+        category: "value-role",
+        title: `Invalid Gender value in "${col.header}"`,
+        detail: `"${value}" is not an explicit Gender value. Leave blank if absent in PDF.`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canClearField: true,
+      });
+    }
+
+    if (isHeaderEmail(hn) && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value)) {
+      add({
+        id: `val-bad-email-${hn}`,
+        severity: "error",
+        category: "value-role",
+        title: `Invalid Email in "${col.header}"`,
+        detail: `"${value}" is not a valid email address.`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canClearField: true,
       });
     }
   }

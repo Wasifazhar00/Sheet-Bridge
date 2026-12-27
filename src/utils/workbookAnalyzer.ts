@@ -223,6 +223,7 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
     /\b(business|company|firm|shop|store|enterprise|employer|organization|org|institution|entity)\b/.test(low);
   if (
     isBusinessEntity &&
+    fk !== "father_or_company" &&
     (fk === "name_as_per_cnic" ||
       fk === "title_of_account" ||
       fk === "full_name" ||
@@ -321,11 +322,12 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   if (/^(date|dated|print\s*date|form\s*date)$/i.test(low) && (fk.includes("issue") || fk.includes("expiry") || fk === "date_of_birth")) {
     score -= 70;
   }
-  // Next of Kin / Nominee vs primary applicant
+  // Next of Kin / Nominee vs primary applicant (allow bare "relationship"/"relation" to match next_of_kin_relation)
   const isKin = /(kin|nominee|emergency|waris|nok)/.test(low);
   const fkIsKin = /(kin|nominee|nok)/.test(fk);
+  const isBareRelationship = /^(relationship|relation|rishta)$/.test(low) && fk === "next_of_kin_relation";
   if (isKin && !fkIsKin) score -= 75;
-  if (!isKin && fkIsKin) score -= 75;
+  if (!isKin && fkIsKin && !isBareRelationship) score -= 75;
   // Designation vs Operating Instructions / Account Type / Marital Status
   if (/(operating\s+instructions|mode\s+of\s+operation|mandate|account\s+type|marital\s+status)/.test(low) && fk === "designation") {
     score -= 90;
@@ -441,6 +443,85 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
 
   // Marital Status / Gender / Religion / Nationality / Zakat / FATCA / PEP isolated from Names, Titles, CNIC, Address
   if (/\b(marital\s*status|gender|sex|religion|nationality|zakat|fatca|pep)\b/.test(low) && (fk === "name_as_per_cnic" || fk === "title_of_account" || fk === "identity_no" || fk === "present_address" || fk === "permanent_address" || fk === "present_city")) {
+    score -= 95;
+  }
+
+  // Account Opening / Date / Status / Category / Mode / Mandate / Type / Title / IBAN / SWIFT MUST NEVER map to account_number
+  const isNonAccountNumberLabel =
+    /\b(opening|opened|date|dated|status|category|level|mode|mandate|instruction|instructions|operating|type|purpose|currency|ccy|officer|branch|title|iban|swift|bic|ntn|tin|cif)\b/.test(
+      low
+    ) && !/\b(account|acct|acc|a\/?c)\s*(no|num|number|#)\b/.test(low);
+  if (isNonAccountNumberLabel && fk === "account_number") {
+    score -= 95;
+  }
+
+  // Account Opening Branch -> branch (NOT opening_date / opening_officer)
+  if (/\b(account\s+)?opening\s+branch\b/.test(low)) {
+    if (fk === "opening_date" || fk === "opening_officer" || fk === "account_number") score -= 95;
+    if (fk === "branch") score += 20;
+  }
+
+  // Unrelated date labels & account metadata labels MUST NEVER map to opening_date
+  if (
+    (/\b(joining|incorporation|registration|established|establishment|expiry|expired|issue|issued|issuance|birth|dob|maturity|renewal|effective|approval|print|posting|transaction)\b/.test(
+      low
+    ) ||
+      /\b(account\s+(category|level|mode|mandate|status)|operating\s+instructions?)\b/.test(low)) &&
+    fk === "opening_date"
+  ) {
+    score -= 95;
+  }
+
+  // IBAN / SWIFT / BIC strictly isolated from account_number, branch, cif_no, identity_no, mobile_no
+  if (
+    /\b(iban|international\s+bank\s+account|swift|bic)\b/.test(low) &&
+    (fk === "account_number" || fk === "branch" || fk === "cif_no" || fk === "identity_no" || fk === "mobile_no")
+  ) {
+    score -= 95;
+  }
+
+  // NTN / TIN / Tax strictly isolated from nationality, names, titles, CNIC, account_number, city
+  if (
+    /\b(ntn|tin|national\s+tax|tax\s+(no|number|id|status))\b/.test(low) &&
+    fk !== "cnic_or_tax_id" &&
+    (fk === "nationality" || fk === "name_as_per_cnic" || fk === "title_of_account" || fk === "identity_no" || fk === "account_number" || fk === "present_city")
+  ) {
+    score -= 95;
+  }
+
+  // Relative CNIC ("Father CNIC", "Mother CNIC", "Husband CNIC", "Guardian CNIC") MUST NOT map to customer name/CNIC/dates
+  if (
+    /\b(father|mother|husband|guardian|walid|walida|shohar)\b/.test(low) &&
+    /\b(cnic|nic|snic|id\s*card|identity)\b/.test(low) &&
+    !/^(father|mother|husband|guardian)_cnic$/.test(fk)
+  ) {
+    score -= 95;
+  }
+
+  // "Name on Debit Card" / "Name on Card" / "Card Name" -> name_on_debit_card (NOT debit_card or customer name/title)
+  if (/\b(name\s+on\s+(debit\s+|atm\s+)?card|card\s+name)\b/.test(low)) {
+    if (fk === "name_on_debit_card") score += 25;
+    if (fk === "debit_card" || fk === "name_as_per_cnic" || fk === "title_of_account") score -= 95;
+  }
+
+  // Branch / Office / Employer / Business / Work Address MUST NOT map to email_address, employer_name, branch, or present/permanent address
+  if (
+    /\b(branch|office|employer|business|work|company)\s+(address|adress)\b/.test(low) &&
+    (fk === "email_address" || fk === "employer_name" || fk === "branch" || fk === "present_address" || fk === "permanent_address")
+  ) {
+    score -= 95;
+  }
+
+  // Product Type / Scheme MUST NOT map to occupation, opening_date, account_number, names
+  if (
+    /\b(product(\s+type|\s+name)?|scheme)\b/.test(low) &&
+    (fk === "occupation" || fk === "opening_date" || fk === "account_number" || fk === "name_as_per_cnic" || fk === "title_of_account")
+  ) {
+    score -= 95;
+  }
+
+  // Landline / PTCL / Fax isolated from email, CNIC, address
+  if (/\b(landline|ptcl|fax)\b/.test(low) && (fk === "email_address" || fk === "identity_no" || fk === "present_address")) {
     score -= 95;
   }
 
