@@ -117,40 +117,36 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Header Toolbar */}
-      <div className="bg-white border border-[#E2E8F0] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-md shrink-0">
+      <div className="sb-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="sb-seg shrink-0">
             <button
               type="button"
+              data-active={tab === "rules" ? "true" : "false"}
               onClick={() => setTab("rules")}
               title="Edit field names, data types, PDF keyword anchors, and optional regex patterns for this template"
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                tab === "rules"
-                  ? "bg-white text-[#0F172A] shadow-sm"
-                  : "text-[#475569] hover:text-[#0F172A]"
-              }`}
+              className="sb-seg-btn"
             >
               Column Rules ({activeTemplate.fields.length})
             </button>
             <button
               type="button"
+              data-active={tab === "learned" ? "true" : "false"}
               onClick={() => setTab("learned")}
               title="Review or forget PDF label rules you taught and Excel header mappings blocked by the Mini Brain"
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                tab === "learned"
-                  ? "bg-white text-[#0F172A] shadow-sm"
-                  : "text-[#475569] hover:text-[#0F172A]"
-              }`}
+              className="sb-seg-btn"
             >
               Learned Memory ({templateLearned.length})
             </button>
           </div>
 
+          <span className="sb-divider hidden sm:inline-block" aria-hidden="true" />
+
           <select
             value={activeTemplate.id}
             onChange={(e) => onSelectTemplate(e.target.value)}
             aria-label="Select template"
-            className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
+            className="sb-select"
           >
             {templates.map((t) => (
               <option key={t.id} value={t.id}>
@@ -160,35 +156,36 @@ export const FieldRulesView: React.FC<FieldRulesViewProps> = ({
           </select>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onResetDefaults}
             title="Restore built-in starter templates and field rules back to factory defaults"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#475569] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+            className="sb-btn-secondary sb-btn-compact"
           >
-            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            Reset defaults
+            <RotateCcw className="w-3.5 h-3.5 text-[#475569]" aria-hidden="true" />
+            <span>Reset defaults</span>
           </button>
           {templates.length > 1 && (
             <button
               type="button"
               onClick={() => onDeleteTemplate(activeTemplate.id)}
               title={`Delete the currently selected template "${activeTemplate.name}"`}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#DC2626] bg-white border border-[#FECACA] rounded-md hover:bg-[#FEF2F2] transition-colors whitespace-nowrap"
+              className="sb-btn-danger sb-btn-compact"
             >
               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-              Delete
+              <span>Delete</span>
             </button>
           )}
+          <span className="sb-divider hidden sm:inline-block" aria-hidden="true" />
           <button
             type="button"
             onClick={onCreateTemplate}
             title="Create a new blank extraction template for a different bank form or document layout"
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534] transition-colors whitespace-nowrap"
+            className="sb-btn-primary"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            New template
+            <span>New template</span>
           </button>
         </div>
       </div>

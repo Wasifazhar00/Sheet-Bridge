@@ -1418,10 +1418,10 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       }}
       onDrop={handleDropXlsx}
     >
-      {/* Top Command Bar */}
-      <div className="bg-white border border-[#E2E8F0] rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+      {/* Top Command Bar — 3 Grouped Clusters: Workbook | Print & Copy | Export Packet & PDF */}
+      <div className="sb-surface px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center shrink-0">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-b from-[#EFF9F4] to-[#E1F3EA] border border-[#CBE7D8] text-[#0C6B41] flex items-center justify-center shrink-0">
             <Printer className="w-4.5 h-4.5" aria-hidden="true" />
           </div>
           <div className="min-w-0">
@@ -1454,7 +1454,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 value={activeProfile?.id || ""}
                 onChange={(e) => onSelectProfile(e.target.value)}
                 aria-label="Select workbook"
-                className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg max-w-[200px] focus:outline-none focus:border-[#0C6B41]"
+                className="sb-select max-w-[200px]"
               >
                 {profiles.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -1468,69 +1468,74 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                   onClick={() => onDeleteProfile(activeProfile.id)}
                   title={`Delete saved workbook "${activeProfile.fileName}" from app memory (your original .xlsx file on disk is untouched)`}
                   aria-label="Delete saved workbook"
-                  className="p-1.5 text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] border border-[#E2E8F0] hover:border-[#FECACA] rounded-lg transition-colors"
+                  className="sb-icon-btn sb-icon-btn-danger"
                 >
                   <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               )}
             </div>
           )}
-          <span className="h-5 w-px bg-[#E2E8F0] hidden sm:inline-block" aria-hidden="true" />
-          <button
-            type="button"
-            onClick={handleExportSelectedXlsx}
-            disabled={!workbookBuffer || isExporting}
-            title="Downloads a surgically filled copy of the ORIGINAL .xlsx — zero changes to any form sheet, column, row, Print_Area, page break, font, border, or logo"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap transition-colors"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-            Export .xlsx
-          </button>
-          <button
-            type="button"
-            onClick={handlePrintSelected}
-            disabled={pagesToExport.length === 0 || isExporting}
-            title="Send the checked preview pages straight to your printer using the exact layout shown on screen."
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap transition-colors"
-          >
-            <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-            Print ({pagesToExport.length})
-          </button>
-          {desktopApi?.isElectron && (
-            <>
+
+          <span className="sb-divider hidden sm:inline-block" aria-hidden="true" />
+
+          <div className="sb-btn-group">
+            <button
+              type="button"
+              onClick={handleExportSelectedXlsx}
+              disabled={!workbookBuffer || isExporting}
+              title="Downloads a surgically filled copy of the ORIGINAL .xlsx — zero changes to any form sheet, column, row, Print_Area, page break, font, border, or logo"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
+              <span>Export .xlsx</span>
+            </button>
+            <button
+              type="button"
+              onClick={handlePrintSelected}
+              disabled={pagesToExport.length === 0 || isExporting}
+              title="Send the checked preview pages straight to your printer using the exact layout shown on screen."
+            >
+              <Printer className="w-3.5 h-3.5 text-[#334155]" aria-hidden="true" />
+              <span>Print ({pagesToExport.length})</span>
+            </button>
+            {desktopApi?.isElectron && (
               <button
                 type="button"
                 onClick={handleOpenInExcel}
                 disabled={!workbookBuffer || isExporting}
                 title="Open a filled copy in Microsoft Excel (keeps master file untouched)"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap transition-colors"
+                data-accent="true"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
-                Open in Excel
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Open in Excel</span>
               </button>
-              {activeRecords.length >= 2 && typeof desktopApi.exportBatchPdfsNativeExcel === "function" && (
-                <button
-                  type="button"
-                  onClick={handleBatchExportPdfViaExcel}
-                  disabled={pagesToExport.length === 0 || isExporting}
-                  title="Export each selected holder/packet as its own separate .xlsx + native Excel PDF"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] rounded-lg hover:bg-[#DEF2E7] disabled:opacity-45 whitespace-nowrap transition-colors"
-                >
-                  <Users className="w-3.5 h-3.5" aria-hidden="true" />
-                  Batch ({activeRecords.length})
-                </button>
-              )}
-            </>
-          )}
+            )}
+          </div>
+
+          <span className="sb-divider hidden md:inline-block" aria-hidden="true" />
+
+          {desktopApi?.isElectron &&
+            activeRecords.length >= 2 &&
+            typeof desktopApi.exportBatchPdfsNativeExcel === "function" && (
+              <button
+                type="button"
+                onClick={handleBatchExportPdfViaExcel}
+                disabled={pagesToExport.length === 0 || isExporting}
+                title="Export each selected holder/packet as its own separate .xlsx + native Excel PDF"
+                className="sb-btn-soft sb-btn-compact"
+              >
+                <Users className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Batch ({activeRecords.length})</span>
+              </button>
+            )}
           <button
             type="button"
             onClick={handleExportFullPacketFolder}
             disabled={pagesToExport.length === 0 || isExporting || !workbookBuffer}
             title="Export organized subfolder (AccountNo - Name) with filled .xlsx and PDFs together (downloads .zip in browser)"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] rounded-lg hover:bg-[#DEF2E7] disabled:opacity-45 whitespace-nowrap transition-colors"
+            className="sb-btn-soft sb-btn-compact"
           >
             <FolderDown className="w-3.5 h-3.5" aria-hidden="true" />
-            Full Packet
+            <span>Full Packet</span>
           </button>
           <button
             type="button"
@@ -1545,14 +1550,14 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 ? "Runs Microsoft Excel silently in the background to export exact native Print Area PDFs"
                 : "Exports the exact same layout shown in Live Preview and Print"
             }
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg text-white bg-[#0C6B41] hover:bg-[#095534] disabled:opacity-45 whitespace-nowrap transition-colors"
+            className="sb-btn-primary"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            {isExporting
-              ? "Preparing..."
-              : pdfEngine === "excel" && desktopApi?.isElectron
-              ? `Export PDF (${pagesToExport.length})`
-              : `Export PDF (${pagesToExport.length})`}
+            <span>
+              {isExporting
+                ? "Preparing..."
+                : `Export PDF (${pagesToExport.length})`}
+            </span>
           </button>
         </div>
       </div>
@@ -1591,8 +1596,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       )}
 
       {!activeProfile ? (
-        <div className="bg-white border border-[#E2E8F0] rounded-xl px-8 py-14 text-center">
-          <div className="w-12 h-12 mx-auto rounded-xl bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center">
+        <div className="sb-surface px-8 py-14 text-center">
+          <div className="w-12 h-12 mx-auto rounded-xl bg-gradient-to-b from-[#EFF9F4] to-[#E1F3EA] border border-[#CBE7D8] text-[#0C6B41] flex items-center justify-center">
             <FileSpreadsheet className="w-6 h-6" aria-hidden="true" />
           </div>
           <h3 className="mt-4 text-base font-semibold text-[#0F172A] tracking-tight">
@@ -1619,10 +1624,10 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
               type="button"
               onClick={() => uploadRef.current?.click()}
               title="Browse for a multi-sheet .xlsx workbook containing your Master Data sheet and banking form sheets."
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors"
+              className="sb-btn-primary sb-btn-primary-lg"
             >
-              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-              Upload .xlsx workbook
+              <Upload className="w-4 h-4" aria-hidden="true" />
+              <span>Upload .xlsx workbook</span>
             </button>
           </div>
         </div>

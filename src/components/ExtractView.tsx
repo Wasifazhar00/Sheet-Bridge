@@ -1289,13 +1289,13 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
         }}
         onDragLeave={() => setIsDragging(false)}
         onDrop={handleDrop}
-        className={`bg-white border rounded-xl transition-colors overflow-hidden ${
-          isDragging ? "border-[#0C6B41] bg-[#EDF7F2] ring-2 ring-[#0C6B41]/15" : "border-[#E2E8F0]"
+        className={`sb-surface transition-all overflow-hidden ${
+          isDragging ? "!border-[#0C6B41] !bg-[#EFF9F4] ring-2 ring-[#0C6B41]/20" : ""
         }`}
       >
-        <div className="px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="px-5 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-b from-[#EFF9F4] to-[#E1F3EA] border border-[#CBE7D8] text-[#0C6B41] flex items-center justify-center shrink-0">
               <Upload className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
@@ -1303,7 +1303,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 Extract PDF Documents
               </h2>
               <p className="text-xs text-[#64748B] truncate">
-                Drop one or multiple English, Urdu, or scanned PDFs · All processing runs offline on this device
+                Drop English, Urdu, or scanned PDFs · All processing stays offline on this device
               </p>
             </div>
           </div>
@@ -1322,43 +1322,45 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 }
               }}
             />
-            {rowCount > 0 && (
+            <div className="sb-btn-group">
+              {rowCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onOpenSheet}
+                  title="Jump to Master Sheet to view, search, edit, or export all collected customer rows."
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
+                  <span>Sheet ({rowCount})</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={onOpenSheet}
-                title="Jump to Master Sheet to view, search, edit, or export all collected customer rows."
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#334155] bg-white border border-[#E2E8F0] rounded-lg hover:bg-[#F8FAFC] hover:border-[#CBD5E1] transition-colors whitespace-nowrap"
+                onClick={() => setShowAiDrawer(true)}
+                title="Open offline Mini AI settings to toggle smart context matching and manage your custom PDF label synonyms."
+                data-accent="true"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
-                Sheet ({rowCount})
+                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>AI Settings</span>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowAiDrawer(true)}
-              title="Open offline Mini AI settings to toggle smart context matching and manage your custom PDF label synonyms."
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#334155] bg-white border border-[#E2E8F0] rounded-lg hover:bg-[#F8FAFC] hover:border-[#CBD5E1] transition-colors whitespace-nowrap"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
-              AI Settings
-            </button>
+            </div>
+            <span className="sb-divider hidden sm:inline-block" aria-hidden="true" />
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={isProcessing}
               title="Pick one or multiple PDF forms (digital or scanned English/Urdu) to extract fields offline."
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors whitespace-nowrap disabled:opacity-50 shadow-xs"
+              className="sb-btn-primary"
             >
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-              {isProcessing ? "Reading PDF..." : "Select PDF"}
+              <span>{isProcessing ? "Reading PDF..." : "Select PDF"}</span>
             </button>
           </div>
         </div>
 
-        {/* Clean Arranged Controls Strip — Dropdowns & Crisp Toggle Chips */}
-        <div className="px-5 py-3 border-t border-[#EEF2F6] bg-[#F8FAFC] grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 items-end">
+        {/* Group 1: Document & Packet Setup */}
+        <div className="px-5 py-3 border-t border-[#EBF0F5] bg-[#F8FAFC] grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 items-end">
           <label className="block space-y-1 min-w-0">
-            <span className="text-[11px] font-medium text-[#64748B] block">Batch Mode</span>
+            <span className="sb-toolbar-label block">Batch Mode</span>
             <select
               value={jointPacketMode}
               onChange={(e) => {
@@ -1367,7 +1369,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 if (next === "joint-minor-eos") onChangePacketType("joint-minor-eos");
               }}
               aria-label="Batch mode"
-              className="w-full px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] rounded-lg hover:border-[#CBD5E1] focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/20 focus:border-[#0C6B41]"
+              className="sb-select w-full"
             >
               <option value="single">Single Applicant</option>
               <option value="joint-dependent">Joint / Dependent</option>
@@ -1376,12 +1378,12 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
           </label>
 
           <label className="block space-y-1 min-w-0">
-            <span className="text-[11px] font-medium text-[#64748B] block">Account Type</span>
+            <span className="sb-toolbar-label block">Account Type</span>
             <select
               value={packetType}
               onChange={(e) => onChangePacketType(e.target.value as AccountPacketType)}
               aria-label="Account type"
-              className="w-full px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] rounded-lg hover:border-[#CBD5E1] focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/20 focus:border-[#0C6B41]"
+              className="sb-select w-full"
             >
               {(["asaan", "business", "salaried", "remittance", "joint-minor-eos"] as AccountPacketType[]).map(
                 (typeKey) => (
@@ -1394,12 +1396,13 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
           </label>
 
           <div className="space-y-1 min-w-0">
-            <span className="text-[11px] font-medium text-[#64748B] block">Account Category</span>
-            <div className="flex items-center gap-0.5 p-0.5 bg-[#E9EEF4] rounded-lg">
+            <span className="sb-toolbar-label block">Account Category</span>
+            <div className="sb-seg w-full">
               {(["auto", "current", "saving"] as AccountCategory[]).map((cat) => (
                 <button
                   key={cat}
                   type="button"
+                  data-active={accountCategory === cat ? "true" : "false"}
                   onClick={() => onChangeAccountCategory(cat)}
                   title={
                     cat === "auto"
@@ -1408,11 +1411,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       ? "Apply Current Account KFS form rules for this extraction and export."
                       : "Apply Saving Account KFS form rules for this extraction and export."
                   }
-                  className={`flex-1 px-2 py-1 text-[11px] font-medium rounded-md capitalize transition-all whitespace-nowrap ${
-                    accountCategory === cat
-                      ? "bg-white text-[#0F172A] shadow-xs font-semibold"
-                      : "text-[#475569] hover:text-[#0F172A]"
-                  }`}
+                  className="sb-seg-btn flex-1 capitalize"
                 >
                   {cat}
                 </button>
@@ -1421,12 +1420,12 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
           </div>
 
           <label className="block space-y-1 min-w-0">
-            <span className="text-[11px] font-medium text-[#64748B] block">Template</span>
+            <span className="sb-toolbar-label block">Template</span>
             <select
               value={activeTemplate.id}
               onChange={(e) => onSelectTemplate(e.target.value)}
               aria-label="Sheet template"
-              className="w-full px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] rounded-lg hover:border-[#CBD5E1] focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/20 focus:border-[#0C6B41]"
+              className="sb-select w-full"
             >
               {templates.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -1439,58 +1438,79 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
           </label>
         </div>
 
-        {/* Quiet Options & Summary Footer Strip */}
-        <div className="px-5 py-2 border-t border-[#EEF2F6] bg-white flex flex-wrap items-center justify-between gap-3 text-[11px]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                {
-                  active: packetFlags.signDiffer,
-                  label: "Sign Differ",
-                  tip: "Include the Signature Difference undertaking form when the customer's signature differs from CNIC.",
-                  onClick: () =>
-                    onChangePacketFlags({ ...packetFlags, signDiffer: !packetFlags.signDiffer }),
-                },
-                {
-                  active: packetFlags.naSignDeclaration,
-                  label: "N/A Sign Decl.",
-                  tip: "Include the N/A Signature Declaration form when applicable.",
-                  onClick: () =>
-                    onChangePacketFlags({
-                      ...packetFlags,
-                      naSignDeclaration: !packetFlags.naSignDeclaration,
-                    }),
-                },
-                {
-                  active: autoDetectTemplate,
-                  label: "Auto-detect template",
-                  tip: "Automatically pick the best matching template whenever you drop a PDF.",
-                  onClick: () => onToggleAutoDetect(!autoDetectTemplate),
-                },
-                {
-                  active: autoAppendRows,
-                  label: "Auto-add on drop",
-                  tip: "Automatically append extracted rows to Master Sheet right after reading a dropped PDF.",
-                  onClick: () => onToggleAutoAppend(!autoAppendRows),
-                },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.label}
-                type="button"
-                aria-pressed={opt.active}
-                title={opt.tip}
-                onClick={opt.onClick}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
-                  opt.active
-                    ? "bg-[#EDF7F2] border-[#BDE2CF] text-[#0C6B41]"
-                    : "bg-white border-[#E2E8F0] text-[#64748B] hover:text-[#0F172A] hover:border-[#CBD5E1]"
-                }`}
-              >
-                {opt.active && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
-                {opt.label}
-              </button>
-            ))}
+        {/* Group 2: Packet Flags & Automation Options */}
+        <div className="px-5 py-2.5 border-t border-[#EBF0F5] bg-white flex flex-wrap items-center justify-between gap-3 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="sb-toolbar-label mr-0.5">Packet</span>
+              {(
+                [
+                  {
+                    active: packetFlags.signDiffer,
+                    label: "Sign Differ",
+                    tip: "Include the Signature Difference undertaking form when the customer's signature differs from CNIC.",
+                    onClick: () =>
+                      onChangePacketFlags({ ...packetFlags, signDiffer: !packetFlags.signDiffer }),
+                  },
+                  {
+                    active: packetFlags.naSignDeclaration,
+                    label: "N/A Sign Decl.",
+                    tip: "Include the N/A Signature Declaration form when applicable.",
+                    onClick: () =>
+                      onChangePacketFlags({
+                        ...packetFlags,
+                        naSignDeclaration: !packetFlags.naSignDeclaration,
+                      }),
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  aria-pressed={opt.active}
+                  title={opt.tip}
+                  onClick={opt.onClick}
+                  className="sb-toggle"
+                >
+                  {opt.active && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <span className="sb-divider hidden sm:inline-block" aria-hidden="true" />
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="sb-toolbar-label mr-0.5">Auto</span>
+              {(
+                [
+                  {
+                    active: autoDetectTemplate,
+                    label: "Auto-detect template",
+                    tip: "Automatically pick the best matching template whenever you drop a PDF.",
+                    onClick: () => onToggleAutoDetect(!autoDetectTemplate),
+                  },
+                  {
+                    active: autoAppendRows,
+                    label: "Auto-add on drop",
+                    tip: "Automatically append extracted rows to Master Sheet right after reading a dropped PDF.",
+                    onClick: () => onToggleAutoAppend(!autoAppendRows),
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  aria-pressed={opt.active}
+                  title={opt.tip}
+                  onClick={opt.onClick}
+                  className="sb-toggle"
+                >
+                  {opt.active && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flex items-center gap-2 text-[#64748B] tabular-nums">
@@ -1592,9 +1612,9 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
 
       {/* Clean Self-Explanatory Empty State */}
       {!currentPdf && (
-        <div className="bg-white border border-[#E2E8F0] rounded-xl px-8 py-14">
+        <div className="sb-surface px-8 py-14">
           <div className="max-w-2xl mx-auto text-center">
-            <div className="w-12 h-12 mx-auto rounded-xl bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center">
+            <div className="w-12 h-12 mx-auto rounded-xl bg-gradient-to-b from-[#EFF9F4] to-[#E1F3EA] border border-[#CBE7D8] text-[#0C6B41] flex items-center justify-center">
               <FileText className="w-6 h-6" aria-hidden="true" />
             </div>
             <h3 className="mt-4 text-lg font-semibold text-[#0F172A]">
@@ -1608,10 +1628,10 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 title="Browse your computer for one or more PDF forms to extract offline."
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors whitespace-nowrap shadow-xs"
+                className="sb-btn-primary sb-btn-primary-lg"
               >
                 <Upload className="w-4 h-4" aria-hidden="true" />
-                Choose PDF file
+                <span>Choose PDF file</span>
               </button>
             </div>
           </div>
@@ -2226,9 +2246,10 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
           </div>
 
           {/* Right Panel: Clean Extracted Fields with Inline Teach & Remember */}
-          <div className="xl:col-span-7 bg-white border border-[#E2E8F0] rounded-xl flex flex-col min-w-0 overflow-hidden">
-            <div className="px-4 py-3 border-b border-[#ECEFF4] space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="xl:col-span-7 sb-surface flex flex-col min-w-0 overflow-hidden">
+            <div className="border-b border-[#EBF0F5]">
+              {/* Row 1: Title, counts, batch stepper, and view filter tabs */}
+              <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex items-center gap-3 min-w-0">
                   <div>
                     <h3 className="text-sm font-semibold text-[#0F172A]">
@@ -2243,14 +2264,14 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     </p>
                   </div>
                   {batchPosition && batchPosition.total > 1 && onStepBatch && (
-                    <div className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#F1F5F9] rounded-md text-[11px] font-mono text-[#334155] shrink-0">
+                    <div className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg text-[11px] font-mono text-[#334155] shrink-0">
                       <button
                         type="button"
                         onClick={() => onStepBatch(-1)}
                         disabled={batchPosition.index <= 0}
                         title="Previous queued PDF (Alt+←)"
                         aria-label="Previous queued PDF"
-                        className="p-0.5 rounded hover:bg-white disabled:opacity-35"
+                        className="p-0.5 rounded hover:bg-white disabled:opacity-35 cursor-pointer"
                       >
                         <ChevronLeft className="w-3.5 h-3.5" />
                       </button>
@@ -2263,7 +2284,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                         disabled={batchPosition.index >= batchPosition.total - 1}
                         title="Next queued PDF (Alt+→)"
                         aria-label="Next queued PDF"
-                        className="p-0.5 rounded hover:bg-white disabled:opacity-35"
+                        className="p-0.5 rounded hover:bg-white disabled:opacity-35 cursor-pointer"
                       >
                         <ChevronRight className="w-3.5 h-3.5" />
                       </button>
@@ -2271,28 +2292,76 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={onAiReadForm}
-                    disabled={isAiReading || (!currentPdf.hasTextLayer && currentPdf.lines.length === 0)}
-                    title="Re-run offline semantic matcher & Excel column alignment (zero internet required)"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8FAFC] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
-                    {isAiReading ? "Reading..." : "AI Re-Read"}
-                  </button>
+                <div className="sb-seg shrink-0">
+                  {(["all", "core", "filled", "blank", "issues"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      data-active={fieldFilter === mode ? "true" : "false"}
+                      onClick={() => setFieldFilter(mode)}
+                      title={
+                        mode === "all"
+                          ? "Show every field from the active template."
+                          : mode === "core"
+                          ? "Show only essential customer identity, account, and contact fields."
+                          : mode === "filled"
+                          ? "Show only fields that currently have a value."
+                          : mode === "blank"
+                          ? "Show only empty fields so you can quickly verify or fill missing details."
+                          : "Show only fields flagged with format warnings or possible mix-ups."
+                      }
+                      className={`sb-seg-btn ${
+                        fieldFilter !== mode && mode === "issues" && issueFieldKeys.size > 0
+                          ? "!text-[#B42318]"
+                          : ""
+                      }`}
+                    >
+                      {mode === "all"
+                        ? "All"
+                        : mode === "core"
+                        ? "Core"
+                        : mode === "filled"
+                        ? "Filled"
+                        : mode === "blank"
+                        ? "Blank"
+                        : `Issues${issueFieldKeys.size > 0 ? ` (${issueFieldKeys.size})` : ""}`}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                  <button
-                    type="button"
-                    onClick={onDeepRescueFields}
-                    disabled={!currentPdf.hasTextLayer && currentPdf.lines.length === 0}
-                    title="Scan unmatched PDF boxes & gazetteer values for missing fields and show clickable preview suggestions"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8FAFC] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-                  >
-                    <Search className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
-                    Deep Rescue
-                  </button>
+              {/* Row 2: Grouped Smart Tools & Teaching Action Bar */}
+              <div className="px-4 py-2 border-t border-[#F0F4F8] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="sb-btn-group">
+                    <button
+                      type="button"
+                      onClick={onAiReadForm}
+                      disabled={isAiReading || (!currentPdf.hasTextLayer && currentPdf.lines.length === 0)}
+                      title="Re-run offline semantic matcher & Excel column alignment (zero internet required)"
+                      data-accent="true"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{isAiReading ? "Reading..." : "AI Re-Read"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onDeepRescueFields}
+                      disabled={!currentPdf.hasTextLayer && currentPdf.lines.length === 0}
+                      title="Scan unmatched PDF boxes & gazetteer values for missing fields and show clickable preview suggestions"
+                    >
+                      <Search className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
+                      <span>Deep Rescue</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onNormalizeFields}
+                      title="Format CNIC dashes, uppercase IBAN & Latin names/addresses, standardize DD-MM-YYYY dates, normalize +92 mobile to 03..., and clean Urdu OCR spacing/punctuation"
+                    >
+                      <Wand2 className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
+                      <span>Clean</span>
+                    </button>
+                  </div>
 
                   <button
                     type="button"
@@ -2302,164 +2371,44 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                         ? "Cancel guided Label → Value teaching mode."
                         : "Start 2-step teaching: click a PDF label, then click its value to teach offline memory permanently."
                     }
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                    className={
                       guidedTeachStep !== "idle"
-                        ? "bg-[#0C6B41] text-white border-[#0C6B41]"
-                        : "bg-white text-[#0C6B41] border-[#CBEAD9] hover:bg-[#EDF7F2]"
-                    }`}
+                        ? "sb-btn-primary sb-btn-compact"
+                        : "sb-btn-soft sb-btn-compact"
+                    }
                   >
                     <MousePointerClick className="w-3.5 h-3.5" aria-hidden="true" />
-                    {guidedTeachStep !== "idle" ? "Cancel Teach" : "Teach Label → Value"}
+                    <span>{guidedTeachStep !== "idle" ? "Cancel Teach" : "Teach Label → Value"}</span>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={onNormalizeFields}
-                    title="Format CNIC dashes, uppercase IBAN & Latin names/addresses, standardize DD-MM-YYYY dates, normalize +92 mobile to 03..., and clean Urdu OCR spacing/punctuation"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8FAFC] transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <Wand2 className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
-                    Clean
-                  </button>
-
-                  <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md shrink-0">
-                    {(["all", "core", "filled", "blank", "issues"] as const).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => setFieldFilter(mode)}
-                        title={
-                          mode === "all"
-                            ? "Show every field from the active template."
-                            : mode === "core"
-                            ? "Show only essential customer identity, account, and contact fields."
-                            : mode === "filled"
-                            ? "Show only fields that currently have a value."
-                            : mode === "blank"
-                            ? "Show only empty fields so you can quickly verify or fill missing details."
-                            : "Show only fields flagged with format warnings or possible mix-ups."
-                        }
-                        className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                          fieldFilter === mode
-                            ? "bg-white text-[#0F172A] shadow-sm"
-                            : mode === "issues" && issueFieldKeys.size > 0
-                            ? "text-[#991B1B] hover:text-[#7F1D1D]"
-                            : "text-[#475569] hover:text-[#0F172A]"
-                        }`}
-                      >
-                        {mode === "all"
-                          ? "All"
-                          : mode === "core"
-                          ? "Core"
-                          : mode === "filled"
-                          ? "Filled"
-                          : mode === "blank"
-                          ? "Blank"
-                          : `Issues${issueFieldKeys.size > 0 ? ` (${issueFieldKeys.size})` : ""}`}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Clean Selection & Role Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                  <span>Select:</span>
-                  {excelMappedKeys && excelMappedKeys.size > 0 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleQuickSelect("excel")}
-                        title="Select only fields required by the active Excel Data sheet for this account type"
-                        className="text-[#0C6B41] font-semibold hover:underline"
-                      >
-                        Excel matched
-                      </button>
-                      <span aria-hidden="true">·</span>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleQuickSelect("core")}
-                    title="Check only the core essential fields for saving to Excel."
-                    className="text-[#0C6B41] font-medium hover:underline"
-                  >
-                    Core
-                  </button>
-                  <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    onClick={() => handleQuickSelect("filled")}
-                    title="Check every field that currently has an extracted value."
-                    className="text-[#334155] font-medium hover:underline"
-                  >
-                    Filled
-                  </button>
-                  <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    onClick={() => handleQuickSelect("all")}
-                    title="Check every single field in the template including blank ones."
-                    className="text-[#334155] font-medium hover:underline"
-                  >
-                    All
-                  </button>
-                  <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    onClick={() => handleQuickSelect("none")}
-                    title="Uncheck all fields so you can manually choose only specific fields to update."
-                    className="text-[#64748B] hover:text-[#0F172A] hover:underline"
-                  >
-                    None
-                  </button>
-                  {onToggleAutoSelectExcelOnly && excelMappedKeys && excelMappedKeys.size > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <label
-                        className="inline-flex items-center gap-1 text-[#0F172A] cursor-pointer select-none"
-                        title="Automatically check only fields matching your active Excel Data sheet and account type"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={autoSelectExcelOnly}
-                          onChange={(e) => onToggleAutoSelectExcelOnly(e.target.checked)}
-                          className="w-3 h-3 accent-[#0C6B41]"
-                        />
-                        <span>Auto-select Excel matches</span>
-                      </label>
-                    </>
-                  )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#64748B]">
                   <button
                     type="button"
                     onClick={handleCopySummary}
                     disabled={selectedFieldKeys.size === 0}
                     title="Copy selected fields as a clean text summary"
-                    className="inline-flex items-center gap-1 text-[#0F172A] font-medium hover:text-[#0C6B41] disabled:opacity-40"
+                    className="sb-btn-secondary sb-btn-compact !h-[1.75rem] !px-2 !text-[11px]"
                   >
                     {copiedSummary ? (
                       <>
                         <Check className="w-3 h-3 text-[#0C6B41]" aria-hidden="true" />
-                        Copied
+                        <span>Copied</span>
                       </>
                     ) : (
                       <>
                         <Copy className="w-3 h-3" aria-hidden="true" />
-                        Copy
+                        <span>Copy</span>
                       </>
                     )}
                   </button>
                   <span className="inline-flex items-center gap-1.5">
-                    <span>Role:</span>
+                    <span className="sb-toolbar-label">Role</span>
                     <select
                       value={applicantRole}
                       onChange={(e) => onChangeApplicantRole(e.target.value as ApplicantRole)}
                       aria-label="Applicant Role"
-                      className="px-1.5 py-0.5 text-[11px] font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded"
+                      className="sb-select !h-[1.75rem] !text-[11px] !px-2"
                     >
                       <option value="Primary Applicant">Primary Applicant</option>
                       <option value="Joint Applicant 2">Joint Applicant 2</option>
@@ -2468,6 +2417,76 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     </select>
                   </span>
                 </div>
+              </div>
+
+              {/* Row 3: Quick Field Selection Strip */}
+              <div className="px-4 py-1.5 border-t border-[#F0F4F8] bg-white flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#64748B]">
+                <span className="sb-toolbar-label">Select</span>
+                {excelMappedKeys && excelMappedKeys.size > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickSelect("excel")}
+                      title="Select only fields required by the active Excel Data sheet for this account type"
+                      className="text-[#0C6B41] font-semibold hover:underline cursor-pointer"
+                    >
+                      Excel matched
+                    </button>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleQuickSelect("core")}
+                  title="Check only the core essential fields for saving to Excel."
+                  className="text-[#0C6B41] font-medium hover:underline cursor-pointer"
+                >
+                  Core
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => handleQuickSelect("filled")}
+                  title="Check every field that currently has an extracted value."
+                  className="text-[#334155] font-medium hover:underline cursor-pointer"
+                >
+                  Filled
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => handleQuickSelect("all")}
+                  title="Check every single field in the template including blank ones."
+                  className="text-[#334155] font-medium hover:underline cursor-pointer"
+                >
+                  All
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => handleQuickSelect("none")}
+                  title="Uncheck all fields so you can manually choose only specific fields to update."
+                  className="text-[#64748B] hover:text-[#0F172A] hover:underline cursor-pointer"
+                >
+                  None
+                </button>
+                {onToggleAutoSelectExcelOnly && excelMappedKeys && excelMappedKeys.size > 0 && (
+                  <>
+                    <span className="sb-divider !h-3.5 mx-0.5" aria-hidden="true" />
+                    <label
+                      className="inline-flex items-center gap-1.5 text-[#0F172A] cursor-pointer select-none"
+                      title="Automatically check only fields matching your active Excel Data sheet and account type"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={autoSelectExcelOnly}
+                        onChange={(e) => onToggleAutoSelectExcelOnly(e.target.checked)}
+                        className="w-3 h-3 accent-[#0C6B41]"
+                      />
+                      <span>Auto-select Excel matches</span>
+                    </label>
+                  </>
+                )}
               </div>
             </div>
 
@@ -2689,20 +2708,20 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               ))}
             </div>
 
-            {/* Clean Footer Actions with Validation & Operator Approval Gate */}
-            <div className="px-4 py-3 border-t border-[#ECEFF4] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-2.5">
-              <div className="text-xs text-[#64748B] min-w-0 truncate flex items-center gap-2">
+            {/* Clean 3-Zone Footer Actions: Status | Review | Output */}
+            <div className="px-4 py-3 border-t border-[#EBF0F5] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="text-xs text-[#64748B] min-w-0 truncate flex items-center gap-2 tabular-nums">
                 {errCount > 0 ? (
-                  <span className="text-[#991B1B] font-medium">
+                  <span className="text-[#B42318] font-semibold">
                     {errCount} {errCount === 1 ? "error" : "errors"}
                     {warnCount > 0 ? ` · ${warnCount} review` : ""}
                   </span>
                 ) : warnCount > 0 ? (
-                  <span className="text-[#B45309] font-medium">
+                  <span className="text-[#B45309] font-semibold">
                     {warnCount} to review
                   </span>
                 ) : (
-                  <span className="text-[#0C6B41] font-medium">Validated</span>
+                  <span className="text-[#0C6B41] font-semibold">Validated</span>
                 )}
                 {matchedExisting && (
                   <>
@@ -2715,47 +2734,44 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={onAiAuditRecord}
-                  disabled={isAiAuditing || matchedCount === 0}
-                  title="Run the offline Mini Brain checker to catch swapped Name/Account Title/Business fields, CNIC/date errors, mixed addresses, and blank-safety issues."
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F1F5F9] transition-colors whitespace-nowrap disabled:opacity-50"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
-                  {isAiAuditing ? "Checking..." : "AI Check"}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onApproveCurrent}
-                  disabled={(!hasReadableText && matchedCount === 0) || isCurrentApproved}
-                  title={
-                    isCurrentApproved
-                      ? "Approved by operator"
-                      : "Confirm extracted fields before transferring to Excel"
-                  }
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap disabled:opacity-65 ${
-                    isCurrentApproved
-                      ? "bg-[#EDF7F2] text-[#0C6B41] border-[#CBEAD9]"
-                      : "bg-white text-[#0F172A] border-[#CBD5E1] hover:bg-[#F1F5F9]"
-                  }`}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                  {isCurrentApproved ? "Approved" : "Approve"}
-                </button>
-
-                {matchedExisting && (
+                <div className="sb-btn-group">
                   <button
                     type="button"
-                    onClick={() => setShowCompare((v) => !v)}
-                    title="Show a side-by-side comparison between this PDF and the matching row already saved in your Master Sheet so you can choose which fields to update."
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F1F5F9] transition-colors whitespace-nowrap"
+                    onClick={onAiAuditRecord}
+                    disabled={isAiAuditing || matchedCount === 0}
+                    title="Run the offline Mini Brain checker to catch swapped Name/Account Title/Business fields, CNIC/date errors, mixed addresses, and blank-safety issues."
+                    data-accent="true"
                   >
-                    <GitCompare className="w-3.5 h-3.5" aria-hidden="true" />
-                    Compare &amp; Update
+                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{isAiAuditing ? "Checking..." : "AI Check"}</span>
                   </button>
-                )}
+                  <button
+                    type="button"
+                    onClick={onApproveCurrent}
+                    disabled={(!hasReadableText && matchedCount === 0) || isCurrentApproved}
+                    title={
+                      isCurrentApproved
+                        ? "Approved by operator"
+                        : "Confirm extracted fields before transferring to Excel (Ctrl+Enter)"
+                    }
+                    data-accent={isCurrentApproved ? "true" : undefined}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{isCurrentApproved ? "Approved" : "Approve"}</span>
+                  </button>
+                  {matchedExisting && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCompare((v) => !v)}
+                      title="Show a side-by-side comparison between this PDF and the matching row already saved in your Master Sheet so you can choose which fields to update."
+                    >
+                      <GitCompare className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Compare &amp; Update</span>
+                    </button>
+                  )}
+                </div>
+
+                <span className="sb-divider hidden sm:inline-block" aria-hidden="true" />
 
                 {activeWorkbookName && onFillActiveWorkbook ? (
                   <button
@@ -2763,20 +2779,20 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     onClick={onFillActiveWorkbook}
                     disabled={isFillingWorkbook || selectedFieldKeys.size === 0}
                     title={`Fill only checked fields into ${activeWorkbookName} (other sheets untouched)`}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] rounded-md hover:bg-[#D1FAE5] transition-colors whitespace-nowrap disabled:opacity-50"
+                    className="sb-btn-soft sb-btn-compact"
                   >
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                    {isFillingWorkbook ? "Filling..." : "Fill Workbook"}
+                    <span>{isFillingWorkbook ? "Filling..." : "Fill Workbook"}</span>
                   </button>
                 ) : onOpenWorkbook ? (
                   <button
                     type="button"
                     onClick={onOpenWorkbook}
                     title="Go to Workbook to upload your multi-sheet .xlsx file so extracted data can fill it directly."
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#475569] bg-white border border-[#E2E8F0] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+                    className="sb-btn-secondary sb-btn-compact"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-                    Link Workbook
+                    <span>Link Workbook</span>
                   </button>
                 ) : null}
 
@@ -2784,10 +2800,10 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   type="button"
                   onClick={onOpenSheet}
                   title="Open Master Sheet to review, edit, filter, or export all saved customer rows."
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#475569] bg-white border border-[#E2E8F0] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
+                  className="sb-btn-secondary sb-btn-compact"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-                  Sheet
+                  <span>Sheet</span>
                 </button>
 
                 <button
@@ -2798,17 +2814,17 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     setTimeout(() => setJustAdded(false), 1800);
                   }}
                   title="Add the checked extracted fields as a new customer row inside Master Sheet."
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0C6B41] rounded-md hover:bg-[#095534] transition-colors whitespace-nowrap"
+                  className="sb-btn-primary"
                 >
                   {justAdded ? (
                     <>
                       <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                      Added
+                      <span>Added</span>
                     </>
                   ) : (
                     <>
                       <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                      Add Row
+                      <span>Add Row</span>
                     </>
                   )}
                 </button>

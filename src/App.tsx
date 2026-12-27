@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
+  Download,
   FileSpreadsheet,
   FileText,
   HelpCircle,
@@ -8,8 +9,14 @@ import {
   ListChecks,
   Menu,
   Monitor,
+  PanelLeftClose,
+  PanelLeftOpen,
   Printer,
+  Search,
+  ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
+  Wand2,
   X,
 } from "lucide-react";
 import { DEFAULT_TEMPLATES } from "./data/templates";
@@ -134,6 +141,7 @@ import {
   saveRows,
   saveTemplates,
 } from "./utils/storage";
+import { CommandPalette, type CommandPaletteAction } from "./components/CommandPalette";
 import { ExtractView } from "./components/ExtractView";
 import { HoverTooltip } from "./components/HoverTooltip";
 import { PWAInstallButton } from "./components/PWAInstallButton";
@@ -161,15 +169,25 @@ const HelpManualView = lazy(() =>
   import("./components/HelpManualView").then((m) => ({ default: m.HelpManualView }))
 );
 
-const NAV_ITEMS: { id: AppView; label: string; icon: typeof FileText; tip: string }[] = [
-  { id: "extract", label: "Extract PDF", icon: FileText, tip: "Upload customer PDFs, inspect extracted fields side-by-side, run AI Check, and fill your workbook" },
-  { id: "batch", label: "Batch & Log", icon: ListChecks, tip: "Review queued multi-PDF batches, approve clean records, transfer in bulk, and inspect activity logs" },
-  { id: "workbook", label: "Workbook (.xlsx)", icon: Layers, tip: "Upload and study your real Excel workbook, map/audit columns, fill data surgically, or clear workspace" },
-  { id: "forms", label: "Forms PDF", icon: Printer, tip: "Select account packet form sheets, quick-edit records, preview forms, and export/print filled PDFs" },
-  { id: "sheet", label: "Master Sheet", icon: FileSpreadsheet, tip: "View, search, sort, edit inline, import, or export your saved customer register rows" },
-  { id: "rules", label: "Rules & Memory", icon: SlidersHorizontal, tip: "Edit templates, field anchors, regex rules, learned PDF memory, and blocked column mappings" },
-  { id: "portable", label: "Windows & Offline", icon: Monitor, tip: "Check offline readiness, open portable data folder, and export/import verified .json backups" },
-  { id: "help", label: "Help & Manual", icon: BookOpen, tip: "Open the step-by-step User Manual, every-button guide, Mini Brain rules, shortcuts, and FAQ" },
+type NavGroup = "Capture & Review" | "Excel & Print" | "Setup & Guide";
+
+const NAV_GROUPS: NavGroup[] = ["Capture & Review", "Excel & Print", "Setup & Guide"];
+
+const NAV_ITEMS: {
+  id: AppView;
+  label: string;
+  group: NavGroup;
+  icon: typeof FileText;
+  tip: string;
+}[] = [
+  { id: "extract", label: "Extract PDF", group: "Capture & Review", icon: FileText, tip: "Upload customer PDFs, inspect extracted fields side-by-side, run AI Check, and fill your workbook" },
+  { id: "batch", label: "Batch & Log", group: "Capture & Review", icon: ListChecks, tip: "Review queued multi-PDF batches, approve clean records, transfer in bulk, and inspect activity logs" },
+  { id: "workbook", label: "Workbook (.xlsx)", group: "Excel & Print", icon: Layers, tip: "Upload and study your real Excel workbook, map/audit columns, fill data surgically, or clear workspace" },
+  { id: "forms", label: "Forms PDF", group: "Excel & Print", icon: Printer, tip: "Select account packet form sheets, quick-edit records, preview forms, and export/print filled PDFs" },
+  { id: "sheet", label: "Master Sheet", group: "Excel & Print", icon: FileSpreadsheet, tip: "View, search, sort, edit inline, import, or export your saved customer register rows" },
+  { id: "rules", label: "Rules & Memory", group: "Setup & Guide", icon: SlidersHorizontal, tip: "Edit templates, field anchors, regex rules, learned PDF memory, and blocked column mappings" },
+  { id: "portable", label: "Windows & Offline", group: "Setup & Guide", icon: Monitor, tip: "Check offline readiness, open portable data folder, and export/import verified .json backups" },
+  { id: "help", label: "Help & Manual", group: "Setup & Guide", icon: BookOpen, tip: "Open the step-by-step User Manual, every-button guide, Mini Brain rules, shortcuts, and FAQ" },
 ];
 
 const VIEW_TITLES: Record<AppView, string> = {
@@ -198,6 +216,26 @@ function getPortableStateApi(): ElectronPortableStateApi | undefined {
 export default function App() {
   const [view, setView] = useState<AppView>("extract");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("sheetbridge_sidebar_collapsed_v1") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("sheetbridge_sidebar_collapsed_v1", String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const [templates, setTemplates] = useState<SheetTemplate[]>(() => loadTemplates());
   const [activeTemplateId, setActiveTemplateId] = useState<string>(() => {
@@ -2546,6 +2584,11 @@ export default function App() {
     }
 
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      setPaletteOpen((prev) => !prev);
+      return;
+    }
     if (e.key.toLowerCase() === "s") {
       e.preventDefault();
       handleExportExcel();
@@ -2563,6 +2606,123 @@ export default function App() {
       setView(NAV_ITEMS[idx].id);
     }
   };
+
+  const commandActions: CommandPaletteAction[] = [
+    ...NAV_ITEMS.map((item, idx) => ({
+      id: `nav-${item.id}`,
+      label: item.label,
+      group: `Go to · ${item.group}`,
+      description: item.tip,
+      shortcut: `Ctrl+${idx + 1}`,
+      icon: item.icon,
+      onSelect: () => {
+        setView(item.id);
+        setSidebarOpen(false);
+      },
+    })),
+    {
+      id: "act-ai-reread",
+      label: "AI Re-Read active PDF",
+      group: "Smart Tools",
+      description: "Re-scan the loaded PDF using offline Mini Brain context extraction",
+      icon: Sparkles,
+      disabled: !currentPdf,
+      onSelect: () => {
+        setView("extract");
+        handleAiReadForm();
+      },
+    },
+    {
+      id: "act-deep-rescue",
+      label: "Deep Rescue missing fields",
+      group: "Smart Tools",
+      description: "Search across all PDF text blocks to recover blank banking fields",
+      icon: Wand2,
+      disabled: !currentPdf || !currentExtraction,
+      onSelect: () => {
+        setView("extract");
+        handleDeepRescueFields();
+      },
+    },
+    {
+      id: "act-normalize",
+      label: "Clean & normalize field formatting",
+      group: "Smart Tools",
+      description: "Standardize CNIC dashes, phone numbers, dates, and casing",
+      icon: SlidersHorizontal,
+      disabled: !currentExtraction,
+      onSelect: () => {
+        setView("extract");
+        handleNormalizeCurrentFields();
+      },
+    },
+    {
+      id: "act-ai-check",
+      label: "Run AI Check on active record",
+      group: "Review & Output",
+      description: "Validate CNIC, IBAN, dates, branch code/name, and address separation",
+      icon: ShieldCheck,
+      disabled: !currentExtraction,
+      onSelect: () => {
+        setView("extract");
+        handleAiAuditRecord();
+      },
+    },
+    {
+      id: "act-approve",
+      label: "Approve active record",
+      group: "Review & Output",
+      description: "Mark the current extracted PDF record as verified and ready for export",
+      shortcut: "Ctrl+Enter",
+      icon: ListChecks,
+      disabled: !currentPdf || !currentExtraction,
+      onSelect: () => {
+        setView("extract");
+        handleApproveCurrentRecord();
+      },
+    },
+    {
+      id: "act-ai-map",
+      label: "AI Study Workbook columns",
+      group: "Excel Workbook",
+      description: "Re-match your Excel workbook headers to extracted banking fields",
+      icon: Layers,
+      disabled: !activeWorkbookId,
+      onSelect: () => {
+        setView("workbook");
+        handleAiMapColumns();
+      },
+    },
+    {
+      id: "act-audit-workbook",
+      label: "Audit Excel Fill preview",
+      group: "Excel Workbook",
+      description: "Inspect every planned Excel cell write before saving to .xlsx",
+      icon: ShieldCheck,
+      disabled: !activeWorkbookId || !currentExtraction,
+      onSelect: () => {
+        setView("workbook");
+        handleAuditWorkbook();
+      },
+    },
+    {
+      id: "act-export-excel",
+      label: "Export Master Sheet (.xlsx)",
+      group: "Review & Output",
+      description: "Download all saved Master Sheet rows immediately as an Excel workbook",
+      shortcut: "Ctrl+S",
+      icon: Download,
+      onSelect: handleExportExcel,
+    },
+    {
+      id: "act-toggle-sidebar",
+      label: sidebarCollapsed ? "Expand navigation sidebar" : "Collapse sidebar to icon rail",
+      group: "View",
+      description: "Switch between full labels and compact icons for extra split-screen width",
+      icon: sidebarCollapsed ? PanelLeftOpen : PanelLeftClose,
+      onSelect: toggleSidebarCollapsed,
+    },
+  ];
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => keyHandlerRef.current(e);
@@ -2582,11 +2742,17 @@ export default function App() {
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-[244px] bg-white border-r border-[#E2E8F0] flex flex-col shrink-0 transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 bg-white border-r border-[#DCE4EC] flex flex-col shrink-0 transition-[transform,width] duration-200 lg:static lg:translate-x-0 ${
+          sidebarCollapsed ? "w-[244px] lg:w-[68px]" : "w-[244px]"
+        } ${
           sidebarOpen ? "translate-x-0 shadow-xl lg:shadow-none" : "-translate-x-full"
         }`}
       >
-        <div className="h-[60px] px-5 border-b border-[#EEF2F6] flex items-center justify-between shrink-0">
+        <div
+          className={`h-[60px] border-b border-[#EBF0F5] flex items-center shrink-0 ${
+            sidebarCollapsed ? "px-4 lg:px-0 lg:justify-center" : "px-4 justify-between"
+          }`}
+        >
           <button
             type="button"
             onClick={() => {
@@ -2594,124 +2760,175 @@ export default function App() {
               setSidebarOpen(false);
             }}
             title="Return to the Extract PDF home screen to load a new PDF or continue reviewing fields."
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 group"
+            className={`flex items-center gap-2.5 whitespace-nowrap shrink-0 group ${
+              sidebarCollapsed ? "lg:justify-center" : ""
+            }`}
           >
             <img
               src={`${(typeof import.meta !== "undefined" && import.meta.env?.BASE_URL) || "/"}icon.svg`}
               alt=""
-              className="w-7 h-7 rounded-lg shadow-xs ring-1 ring-black/5"
+              className="w-7 h-7 rounded-lg shadow-xs ring-1 ring-black/5 shrink-0"
               referrerPolicy="no-referrer"
             />
-            <span className="text-[15px] font-bold tracking-tight text-[#0F172A] group-hover:text-[#0C6B41] transition-colors">
+            <span
+              className={`text-[15px] font-bold tracking-tight text-[#0F172A] group-hover:text-[#0C6B41] transition-colors ${
+                sidebarCollapsed ? "lg:hidden" : ""
+              }`}
+            >
               SheetBridge
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={toggleSidebarCollapsed}
+            title={
+              sidebarCollapsed
+                ? "Expand the navigation sidebar to show screen names and counts"
+                : "Collapse the navigation sidebar to an icon rail for wider PDF and Excel space"
+            }
+            aria-label={sidebarCollapsed ? "Expand navigation sidebar" : "Collapse navigation sidebar"}
+            className={`hidden lg:inline-flex sb-icon-btn !w-7 !h-7 !border-transparent !shadow-none !bg-transparent hover:!bg-[#F1F5F9] ${
+              sidebarCollapsed ? "lg:hidden" : ""
+            }`}
+          >
+            <PanelLeftClose className="w-4 h-4 text-[#64748B]" />
           </button>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
             title="Close the navigation menu sidebar"
             aria-label="Close navigation"
-            className="lg:hidden p-1.5 text-[#475569] hover:text-[#0F172A] rounded-md hover:bg-[#F1F5F9]"
+            className="lg:hidden sb-icon-btn !w-7 !h-7 !border-transparent !shadow-none !bg-transparent hover:!bg-[#F1F5F9]"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4 text-[#475569]" />
           </button>
         </div>
 
-        <nav className="flex-1 px-3 py-4 overflow-y-auto space-y-5">
-          <div className="space-y-0.5">
-            <p className="px-3 pb-1.5 text-[11px] font-medium text-[#94A3B8]">
-              Workspace
-            </p>
-            {NAV_ITEMS.filter((i) => !["portable", "help"].includes(i.id)).map((item) => {
-              const navIdx = NAV_ITEMS.indexOf(item);
-              const Icon = item.icon;
-              const active = view === item.id;
-              const count =
-                item.id === "batch"
-                  ? batchItems.length
-                  : item.id === "workbook"
-                  ? workbookProfiles.length
-                  : item.id === "sheet"
-                  ? rows.length
-                  : item.id === "rules"
-                  ? learnedRules.length
-                  : 0;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  title={`${item.tip} (Ctrl+${navIdx + 1})`}
-                  onClick={() => {
-                    setView(item.id);
-                    setSidebarOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-[13px] rounded-lg transition-colors whitespace-nowrap ${
-                    active
-                      ? "bg-[#EDF7F2] text-[#0C6B41] font-semibold"
-                      : "text-[#475569] hover:bg-[#F4F6F8] hover:text-[#0F172A] font-medium"
+        {/* Quick Jump Command Palette trigger */}
+        <div className={`px-3 pt-3 pb-1 shrink-0 ${sidebarCollapsed ? "lg:px-2.5" : ""}`}>
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            title="Open the Quick Jump menu to search screens and run actions from the keyboard (Ctrl+K)"
+            aria-label="Open Quick Jump command palette"
+            className={`w-full flex items-center gap-2 h-8.5 rounded-lg border border-[#DCE4EC] bg-[#F8FAFC] hover:bg-white hover:border-[#B9C8D8] text-[#64748B] hover:text-[#0F172A] transition-all cursor-pointer ${
+              sidebarCollapsed
+                ? "px-2.5 justify-between lg:px-0 lg:justify-center"
+                : "px-2.5 justify-between"
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Search className="w-3.5 h-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
+              <span className={`text-[12px] font-medium truncate ${sidebarCollapsed ? "lg:hidden" : ""}`}>
+                Quick Jump…
+              </span>
+            </span>
+            <kbd className={`sb-kbd ${sidebarCollapsed ? "lg:hidden" : ""}`}>Ctrl+K</kbd>
+          </button>
+        </div>
+
+        <nav className={`flex-1 py-3 overflow-y-auto space-y-4 ${sidebarCollapsed ? "px-3 lg:px-2" : "px-3"}`}>
+          {NAV_GROUPS.map((group, groupIdx) => {
+            const items = NAV_ITEMS.filter((i) => i.group === group);
+            return (
+              <div
+                key={group}
+                className={`space-y-0.5 ${
+                  groupIdx > 0 ? "pt-3 border-t border-[#EDF2F7]" : ""
+                }`}
+              >
+                <p
+                  className={`px-2.5 pb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#94A3B8] ${
+                    sidebarCollapsed ? "lg:hidden" : ""
                   }`}
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon
-                      className={`w-4 h-4 shrink-0 ${active ? "text-[#0C6B41]" : "text-[#64748B]"}`}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {count > 0 && (
-                    <span
-                      className={`text-[11px] font-mono tabular-nums ${
-                        active ? "text-[#0C6B41]" : "text-[#94A3B8]"
+                  {group}
+                </p>
+                {items.map((item) => {
+                  const navIdx = NAV_ITEMS.indexOf(item);
+                  const Icon = item.icon;
+                  const active = view === item.id;
+                  const count =
+                    item.id === "batch"
+                      ? batchItems.length
+                      : item.id === "workbook"
+                      ? workbookProfiles.length
+                      : item.id === "sheet"
+                      ? rows.length
+                      : item.id === "rules"
+                      ? learnedRules.length
+                      : 0;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      title={`${item.tip} (Ctrl+${navIdx + 1})`}
+                      aria-label={item.label}
+                      onClick={() => {
+                        setView(item.id);
+                        setSidebarOpen(false);
+                      }}
+                      className={`group relative w-full flex items-center gap-2.5 py-2 text-[13px] rounded-[9px] transition-all whitespace-nowrap cursor-pointer ${
+                        sidebarCollapsed
+                          ? "px-2.5 justify-between lg:px-0 lg:justify-center"
+                          : "px-2.5 justify-between"
+                      } ${
+                        active
+                          ? "bg-gradient-to-b from-[#EFF9F4] to-[#E4F4EC] text-[#0A5A36] font-semibold shadow-[inset_0_0_0_1px_rgba(12,107,65,0.16)]"
+                          : "text-[#475569] hover:bg-[#F3F6F9] hover:text-[#0F172A] font-medium"
                       }`}
                     >
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="space-y-0.5 pt-4 border-t border-[#EEF2F6]">
-            <p className="px-3 pb-1.5 text-[11px] font-medium text-[#94A3B8]">
-              System &amp; Guide
-            </p>
-            {NAV_ITEMS.filter((i) => ["portable", "help"].includes(i.id)).map((item) => {
-              const navIdx = NAV_ITEMS.indexOf(item);
-              const Icon = item.icon;
-              const active = view === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  title={`${item.tip} (Ctrl+${navIdx + 1})`}
-                  onClick={() => {
-                    setView(item.id);
-                    setSidebarOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-[13px] rounded-lg transition-colors whitespace-nowrap ${
-                    active
-                      ? "bg-[#EDF7F2] text-[#0C6B41] font-semibold"
-                      : "text-[#475569] hover:bg-[#F4F6F8] hover:text-[#0F172A] font-medium"
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon
-                      className={`w-4 h-4 shrink-0 ${active ? "text-[#0C6B41]" : "text-[#64748B]"}`}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                      <span
+                        className={`flex items-center gap-2.5 min-w-0 ${
+                          sidebarCollapsed ? "lg:justify-center" : ""
+                        }`}
+                      >
+                        <span
+                          className={`inline-flex items-center justify-center w-6 h-6 rounded-md shrink-0 transition-colors ${
+                            active
+                              ? "bg-[#0C6B41] text-white shadow-[0_1px_2px_rgba(12,107,65,0.28)]"
+                              : "text-[#64748B] group-hover:text-[#0F172A] group-hover:bg-white"
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                        </span>
+                        <span className={`truncate ${sidebarCollapsed ? "lg:hidden" : ""}`}>
+                          {item.label}
+                        </span>
+                      </span>
+                      {count > 0 && (
+                        <span
+                          className={`text-[10.5px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
+                            sidebarCollapsed ? "lg:hidden" : ""
+                          } ${
+                            active
+                              ? "bg-white/80 text-[#0A5A36] font-semibold"
+                              : "bg-[#F1F5F9] text-[#64748B]"
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
         </nav>
 
-        <div className="px-4 py-3.5 border-t border-[#EEF2F6] text-[11px] text-[#64748B] shrink-0">
+        <div
+          className={`border-t border-[#EBF0F5] text-[11px] text-[#64748B] shrink-0 ${
+            sidebarCollapsed ? "px-3.5 py-3 lg:px-2 lg:flex lg:justify-center" : "px-3.5 py-3"
+          }`}
+        >
           {taskProgress?.active ? (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2 tabular-nums">
+            <div className="space-y-1.5 w-full">
+              <div
+                className={`flex items-center justify-between gap-2 tabular-nums ${
+                  sidebarCollapsed ? "lg:hidden" : ""
+                }`}
+              >
                 <span className="truncate text-[#0F172A] font-medium">{taskProgress.label}</span>
                 <span className="font-mono text-[#0C6B41] font-semibold">
                   {Math.round(taskProgress.percent)}%
@@ -2724,26 +2941,36 @@ export default function App() {
                 />
               </div>
             </div>
+          ) : sidebarCollapsed ? (
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              title="Expand the navigation sidebar to show screen names and counts"
+              aria-label="Expand navigation sidebar"
+              className="hidden lg:inline-flex sb-icon-btn !w-8 !h-8"
+            >
+              <PanelLeftOpen className="w-4 h-4 text-[#475569]" />
+            </button>
           ) : (
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate">Offline workspace</span>
-              <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">Ctrl+S</span>
+              <span className="truncate text-[#64748B]">100% offline workspace</span>
+              <span className="sb-kbd">Ctrl+S</span>
             </div>
           )}
         </div>
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0 lg:h-screen lg:overflow-hidden">
-        <header className="relative h-[60px] bg-white/95 backdrop-blur-sm border-b border-[#E2E8F0] px-4 lg:px-7 flex items-center justify-between gap-6 shrink-0 sticky top-0 z-20">
+        <header className="relative h-[60px] bg-white/95 backdrop-blur-sm border-b border-[#DCE4EC] px-4 lg:px-6 flex items-center justify-between gap-4 shrink-0 sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               title="Open the navigation menu to switch screens"
               aria-label="Open navigation"
-              className="lg:hidden p-1.5 -ml-1.5 text-[#475569] hover:text-[#0F172A] rounded-md hover:bg-[#F1F5F9]"
+              className="lg:hidden sb-icon-btn -ml-1"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-4 h-4 text-[#334155]" />
             </button>
             <div className="flex items-center gap-2 min-w-0 text-[13px]">
               <span className="hidden sm:inline text-[#64748B] whitespace-nowrap truncate max-w-[260px]">
@@ -2762,14 +2989,26 @@ export default function App() {
             <PWAInstallButton />
             <button
               type="button"
+              onClick={() => setPaletteOpen(true)}
+              title="Open Quick Jump to search screens, tools, and shortcuts (Ctrl+K)"
+              aria-label="Quick Jump menu"
+              className="sb-btn-secondary sb-btn-compact sm:px-2.5"
+            >
+              <Search className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
+              <span className="hidden md:inline text-[#475569]">Jump</span>
+              <kbd className="hidden lg:inline-flex sb-kbd ml-0.5">Ctrl+K</kbd>
+            </button>
+            <span className="sb-divider hidden sm:inline-block" aria-hidden="true" />
+            <button
+              type="button"
               onClick={() => setView("help")}
               title="Open the complete step-by-step User Manual, every-button guide, shortcuts, and troubleshooting FAQ (Ctrl+8)"
               aria-label="Open User Manual and Help"
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              className={
                 view === "help"
-                  ? "bg-[#EDF7F2] text-[#0C6B41] border-[#BDE2CF]"
-                  : "bg-white text-[#334155] border-[#E2E8F0] hover:bg-[#F8FAFC] hover:border-[#CBD5E1]"
-              }`}
+                  ? "sb-btn-soft sb-btn-compact"
+                  : "sb-btn-secondary sb-btn-compact"
+              }
             >
               <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">Help</span>
@@ -2778,10 +3017,10 @@ export default function App() {
               type="button"
               onClick={handleExportExcel}
               title="Download all saved Master Sheet customer rows as an Excel .xlsx file immediately (Ctrl+S)"
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors whitespace-nowrap shrink-0 shadow-xs"
+              className="sb-btn-primary"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-              Export Excel
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Export Excel</span>
             </button>
           </div>
 
@@ -3046,6 +3285,11 @@ export default function App() {
           </div>
         </main>
       </div>
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        actions={commandActions}
+      />
       <HoverTooltip />
     </div>
   );

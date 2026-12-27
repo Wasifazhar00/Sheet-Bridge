@@ -250,65 +250,66 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
   return (
     <div className="space-y-4">
       {/* Header Switcher */}
-      <div className="bg-white border border-[#E2E8F0] rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-0.5 bg-[#E2E8F0]/60 rounded-lg">
+      <div className="sb-surface px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="sb-seg">
           <button
             type="button"
+            data-active={tab === "batch" ? "true" : "false"}
             onClick={() => setTab("batch")}
             title="View all queued PDFs waiting for review, approval, or transfer into Excel"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-              tab === "batch" ? "bg-white text-[#0F172A] shadow-sm" : "text-[#475569] hover:text-[#0F172A]"
-            }`}
+            className="sb-seg-btn inline-flex items-center gap-1.5"
           >
             <ListChecks className="w-3.5 h-3.5" aria-hidden="true" />
-            Batch Register ({batchItems.length})
+            <span>Batch Register ({batchItems.length})</span>
           </button>
           <button
             type="button"
+            data-active={tab === "history" ? "true" : "false"}
             onClick={() => setTab("history")}
             title="View a timestamped audit log of every extraction, approval, Excel fill, and PDF export"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-              tab === "history" ? "bg-white text-[#0F172A] shadow-sm" : "text-[#475569] hover:text-[#0F172A]"
-            }`}
+            className="sb-seg-btn inline-flex items-center gap-1.5"
           >
             <History className="w-3.5 h-3.5" aria-hidden="true" />
-            Activity History ({activityLog.length})
+            <span>Activity History ({activityLog.length})</span>
           </button>
         </div>
 
         {tab === "batch" && batchItems.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleExportBatchCsv}
-              title="Download this batch queue summary as a CSV spreadsheet for daily branch reporting"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] whitespace-nowrap transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              CSV
-            </button>
-
-            {cleanPendingCount > 0 && (
+            <div className="sb-btn-group">
               <button
                 type="button"
-                onClick={onApproveAllClean}
-                title="Approve every pending PDF that has zero errors or review warnings in one click"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] whitespace-nowrap transition-colors"
+                onClick={handleExportBatchCsv}
+                title="Download this batch queue summary as a CSV spreadsheet for daily branch reporting"
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
-                Approve {cleanPendingCount} clean
+                <Download className="w-3.5 h-3.5 text-[#475569]" aria-hidden="true" />
+                <span>CSV</span>
               </button>
-            )}
+
+              {cleanPendingCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onApproveAllClean}
+                  title="Approve every pending PDF that has zero errors or review warnings in one click"
+                  data-accent="true"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Approve {cleanPendingCount} clean</span>
+                </button>
+              )}
+            </div>
+
+            <span className="sb-divider hidden sm:inline-block" aria-hidden="true" />
 
             <button
               type="button"
               onClick={onTransferApprovedToSheet}
               disabled={approvedItems.length === 0 || isTransferringBatch}
               title="Append all approved queued customers as rows inside your local Master Sheet register"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap transition-colors"
+              className="sb-btn-secondary sb-btn-compact"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-              Add {approvedItems.length} Approved to Sheet
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#475569]" aria-hidden="true" />
+              <span>Add {approvedItems.length} Approved to Sheet</span>
             </button>
 
             {activeWorkbookName && (
@@ -317,12 +318,14 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
                 onClick={onTransferApprovedToWorkbook}
                 disabled={approvedItems.length === 0 || isTransferringBatch}
                 title="Write all approved batch records into your active Excel workbook (.xlsx) in one go"
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] disabled:opacity-45 whitespace-nowrap transition-colors"
+                className="sb-btn-primary"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                {isTransferringBatch
-                  ? "Filling..."
-                  : `Fill ${approvedItems.length} into .xlsx`}
+                <span>
+                  {isTransferringBatch
+                    ? "Filling..."
+                    : `Fill ${approvedItems.length} into .xlsx`}
+                </span>
               </button>
             )}
           </div>
@@ -331,7 +334,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
 
       {/* Batch Register Table */}
       {tab === "batch" && (
-        <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+        <div className="sb-surface overflow-hidden">
           {batchItems.length === 0 ? (
             <div className="px-6 py-14 text-center">
               <div className="w-12 h-12 mx-auto rounded-xl bg-[#EDF7F2] text-[#0C6B41] flex items-center justify-center">

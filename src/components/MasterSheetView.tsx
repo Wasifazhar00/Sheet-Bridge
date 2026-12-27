@@ -247,34 +247,30 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
   return (
     <div className="space-y-4">
       {/* Toolbar */}
-      <div className="bg-white border border-[#E2E8F0] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <div className="flex items-center gap-1 p-0.5 bg-[#E2E8F0]/60 rounded-lg shrink-0">
+      <div className="sb-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <div className="sb-seg shrink-0">
             <button
               type="button"
+              data-active={subTab === "data" ? "true" : "false"}
               onClick={() => setSubTab("data")}
               title="View, search, sort, and edit your structured Master Sheet customer rows"
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                subTab === "data"
-                  ? "bg-white text-[#0F172A] shadow-sm"
-                  : "text-[#475569] hover:text-[#0F172A]"
-              }`}
+              className="sb-seg-btn"
             >
               Master Data ({templateRows.length})
             </button>
             <button
               type="button"
+              data-active={subTab === "log" ? "true" : "false"}
               onClick={() => setSubTab("log")}
               title="Inspect the raw text extracted from every processed PDF for verification"
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                subTab === "log"
-                  ? "bg-white text-[#0F172A] shadow-sm"
-                  : "text-[#475569] hover:text-[#0F172A]"
-              }`}
+              className="sb-seg-btn"
             >
               Raw Text Log ({rawLogs.length})
             </button>
           </div>
+
+          <span className="sb-divider hidden sm:inline-block" aria-hidden="true" />
 
           <select
             value={activeTemplate.id}
@@ -284,7 +280,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               setRoleFilter("all");
             }}
             aria-label="Select master sheet template"
-            className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
+            className="sb-select"
           >
             {templates.map((t) => (
               <option key={t.id} value={t.id}>
@@ -298,7 +294,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               value={roleFilter}
               onChange={(e) => setRoleFilter(e.target.value)}
               aria-label="Filter by applicant role"
-              className="px-2.5 py-1.5 text-xs text-[#334155] bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41]"
+              className="sb-select"
             >
               <option value="all">All roles</option>
               {availableRoles.map((role) => (
@@ -316,7 +312,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search rows..."
-              className="w-44 sm:w-52 pl-8 pr-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0C6B41] focus:bg-white"
+              className="w-44 sm:w-52 h-8.5 pl-8 pr-3 text-xs bg-[#F8FAFC] border border-[#DCE4EC] rounded-lg focus:outline-none focus:border-[#0C6B41] focus:bg-white focus:ring-2 focus:ring-[#0C6B41]/15 transition-all"
             />
           </div>
         </div>
@@ -335,61 +331,65 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               }
             }}
           />
-          <button
-            type="button"
-            onClick={() => importRef.current?.click()}
-            title="Import rows from an existing .xlsx, .xls, or .csv spreadsheet into this Master Sheet"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
-          >
-            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-            Import .xlsx
-          </button>
-          <button
-            type="button"
-            onClick={onAddBlankRow}
-            title="Add a blank customer row so you can enter details manually without uploading a PDF"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            Add Row
-          </button>
-          <button
-            type="button"
-            onClick={handleCopyTsv}
-            disabled={filteredRows.length === 0}
-            title="Copy all visible rows as tab-separated values so you can paste them straight into Microsoft Excel with Ctrl+V"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-40"
-          >
-            {copiedTsv ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
-                Copied
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                Copy Excel
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => exportMasterCsv(activeTemplate, filteredRows)}
-            disabled={filteredRows.length === 0}
-            title="Download all visible Master Sheet rows as a plain CSV spreadsheet file"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] transition-colors whitespace-nowrap disabled:opacity-40"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            CSV
-          </button>
+          <div className="sb-btn-group">
+            <button
+              type="button"
+              onClick={() => importRef.current?.click()}
+              title="Import rows from an existing .xlsx, .xls, or .csv spreadsheet into this Master Sheet"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#475569]" aria-hidden="true" />
+              <span>Import .xlsx</span>
+            </button>
+            <button
+              type="button"
+              onClick={onAddBlankRow}
+              title="Add a blank customer row so you can enter details manually without uploading a PDF"
+            >
+              <Plus className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
+              <span>Add Row</span>
+            </button>
+          </div>
+
+          <div className="sb-btn-group">
+            <button
+              type="button"
+              onClick={handleCopyTsv}
+              disabled={filteredRows.length === 0}
+              title="Copy all visible rows as tab-separated values so you can paste them straight into Microsoft Excel with Ctrl+V"
+            >
+              {copiedTsv ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 text-[#475569]" aria-hidden="true" />
+                  <span>Copy Excel</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => exportMasterCsv(activeTemplate, filteredRows)}
+              disabled={filteredRows.length === 0}
+              title="Download all visible Master Sheet rows as a plain CSV spreadsheet file"
+            >
+              <Download className="w-3.5 h-3.5 text-[#475569]" aria-hidden="true" />
+              <span>CSV</span>
+            </button>
+          </div>
+
+          <span className="sb-divider hidden sm:inline-block" aria-hidden="true" />
+
           <button
             type="button"
             onClick={onExportExcel}
             title="Export this Master Sheet register to a formatted Excel .xlsx file with SUM() totals (Ctrl+S)"
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#0C6B41] rounded-lg hover:bg-[#095534] transition-colors whitespace-nowrap"
+            className="sb-btn-primary"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-            Export Excel
+            <span>Export Excel</span>
           </button>
         </div>
       </div>
