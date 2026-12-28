@@ -82,6 +82,11 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          // Ensure chat screenshot attachments never ship inside dist/ or portable .exe packages
+          const distChatAssets = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(distChatAssets)) {
+            fs.rmSync(distChatAssets, {recursive: true, force: true});
+          }
         },
       },
       // Serves & bundles lightweight offline OCR worker, LSTM WASM cores, and EN+UR traineddata locally

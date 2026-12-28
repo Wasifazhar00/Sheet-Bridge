@@ -395,24 +395,27 @@ function buildSheetRefRegex(sheetNames: Iterable<string>): RegExp | null {
 
 function clearStaleMasterFormulaCaches(
   sheetXml: string,
-  dirtySheetNames: Iterable<string> | string
+  dirtySheetNames: Iterable<string> | string,
+  clearAllFormulas = false
 ): { xml: string; cleared: number } {
   if (!sheetXml.includes("<f")) return { xml: sheetXml, cleared: 0 };
   const names = typeof dirtySheetNames === "string" ? [dirtySheetNames] : Array.from(dirtySheetNames);
-  const refRe = buildSheetRefRegex(names);
-  if (!refRe) return { xml: sheetXml, cleared: 0 };
+  const refRe = clearAllFormulas ? null : buildSheetRefRegex(names);
+  if (!clearAllFormulas && !refRe) return { xml: sheetXml, cleared: 0 };
 
   // First pass: collect shared formula group IDs (si="...") whose master formula references a dirty sheet
   const dirtySharedIds = new Set<string>();
-  const fTagRe = /<f\b([^>]*)>([\s\S]*?)<\/f>/gi;
-  let fm: RegExpExecArray | null;
-  while ((fm = fTagRe.exec(sheetXml)) !== null) {
-    const fAttrs = fm[1] || "";
-    const decodedExpr = decodeXmlEntities(fm[2] || "");
-    if (!refRe.test(decodedExpr)) continue;
-    if (/\bt="shared"/i.test(fAttrs)) {
-      const siMatch = /\bsi="([^"]+)"/i.exec(fAttrs);
-      if (siMatch) dirtySharedIds.add(siMatch[1]);
+  if (!clearAllFormulas && refRe) {
+    const fTagRe = /<f\b([^>]*)>([\s\S]*?)<\/f>/gi;
+    let fm: RegExpExecArray | null;
+    while ((fm = fTagRe.exec(sheetXml)) !== null) {
+      const fAttrs = fm[1] || "";
+      const decodedExpr = decodeXmlEntities(fm[2] || "");
+      if (!refRe.test(decodedExpr)) continue;
+      if (/\bt="shared"/i.test(fAttrs)) {
+        const siMatch = /\bsi="([^"]+)"/i.exec(fAttrs);
+        if (siMatch) dirtySharedIds.add(siMatch[1]);
+      }
     }
   }
 
@@ -420,12 +423,14 @@ function clearStaleMasterFormulaCaches(
   const xml = sheetXml.replace(/<c\b([^>]*)>([\s\S]*?)<\/c>/gi, (full, attrs: string, inner: string) => {
     const fOpenMatch = /<f\b([^>]*)(?:\/>|>([\s\S]*?)<\/f>)/i.exec(inner);
     if (!fOpenMatch) return full;
-    const fAttrs = fOpenMatch[1] || "";
-    const fBody = fOpenMatch[2] || "";
-    const isDirectHit = Boolean(fBody && refRe.test(decodeXmlEntities(fBody)));
-    const siMatch = /\bsi="([^"]+)"/i.exec(fAttrs);
-    const isSharedHit = Boolean(siMatch && /\bt="shared"/i.test(fAttrs) && dirtySharedIds.has(siMatch[1]));
-    if (!isDirectHit && !isSharedHit) return full;
+    if (!clearAllFormulas && refRe) {
+      const fAttrs = fOpenMatch[1] || "";
+      const fBody = fOpenMatch[2] || "";
+      const isDirectHit = Boolean(fBody && refRe.test(decodeXmlEntities(fBody)));
+      const siMatch = /\bsi="([^"]+)"/i.exec(fAttrs);
+      const isSharedHit = Boolean(siMatch && /\bt="shared"/i.test(fAttrs) && dirtySharedIds.has(siMatch[1]));
+      if (!isDirectHit && !isSharedHit) return full;
+    }
     if (!/<v\b/i.test(inner)) return full;
     const nextInner = inner.replace(/<v\b[^>]*>[\s\S]*?<\/v>|<v\b[^>]*\/>/gi, "");
     const nextAttrs = attrs.replace(/\s+t="(?:str|inlineStr|s|b|e)"/gi, "");
@@ -1142,7 +1147,7 @@ function resolveEffectiveColumnKey(col: AnalyzedSheetInfo["columns"][number]): s
 
   // Preserve explicit secondary-section or mandate/relationship mappings so auto-healing never hijacks them
   if (
-    /^(remitter_|remittance_|next_of_kin_relation|mandate_of_account|operating_instructions|mode_of_operation)/.test(
+    /^(remitter_|remittance_|funds_provider_|funds_from$|next_of_kin_relation|mandate_of_account|operating_instructions|mode_of_operation)/.test(
       mapped
     )
   ) {
@@ -1152,10 +1157,22 @@ function resolveEffectiveColumnKey(col: AnalyzedSheetInfo["columns"][number]): s
     return "mandate_of_account";
   }
   if (/^(relationship|relation|rishta)$/i.test(norm)) {
-    return col.section === "Remittance / Remitter" ? "remitter_relationship" : "next_of_kin_relation";
+    return col.section === "Remittance Info" || col.section === "Remittance / Remitter"
+      ? "remitter_relationship"
+      : "next_of_kin_relation";
   }
-  if (col.section === "Remittance / Remitter" && /^(cnic|snic|nic|address|adress)$/i.test(norm)) {
-    return /cnic|nic/i.test(norm) ? "remitter_cnic" : "remitter_address";
+  if ((col.section === "Remittance Info" || col.section === "Remittance / Remitter") && /^(name|cnic|snic|nic|address|adress|country)$/i.test(norm)) {
+    if (/cnic|nic/i.test(norm)) return "remitter_cnic";
+    if (/country/i.test(norm)) return "remitter_country";
+    if (/^name$/i.test(norm)) return "remitter_name";
+    return "remitter_address";
+  }
+  if (col.section === "Funds Provider Info" && /^(name|cnic|snic|nic|address|adress|mobile|phone|capacity)$/i.test(norm)) {
+    if (/cnic|nic/i.test(norm)) return "funds_provider_cnic";
+    if (/mobile|phone/i.test(norm)) return "funds_provider_mobile";
+    if (/capacity/i.test(norm)) return "funds_provider_capacity";
+    if (/^name$/i.test(norm)) return "funds_provider_name";
+    return "funds_provider_address";
   }
 
   // Auto-heal persistent stale saved mappings (e.g. old profiles collapsing branch_code/name into "branch",
@@ -1212,6 +1229,10 @@ export async function fillWorkbookSurgically(
     /(e[\s-]*remit|remittance|remitter|home[\s-]*remit)/i.test(lbl) ||
     Boolean(fk && /(remit|remittance|remitter)/i.test(fk));
 
+  const isFundsProviderLabel = (lbl: string, fk?: string) =>
+    /\b(funds?\s*provider|in\s+capacity\s+of|funds?\s+from)\b/i.test(lbl) ||
+    Boolean(fk && /^(funds_provider_|funds_from$)/i.test(fk));
+
   const isColumnAllowedForActivePacket = (col: AnalyzedSheetInfo["columns"][number]): boolean => {
     const effKey = resolveEffectiveColumnKey(col);
     const tok = effKey ? getFieldWriteSlotToken(col.header, effKey) : "";
@@ -1231,6 +1252,9 @@ export async function fillWorkbookSurgically(
     if (explicitlyChecked) return true;
 
     if (packetType && packetType !== "remittance" && isRemittanceLabel(col.header, effKey || col.mappedFieldKey)) {
+      return false;
+    }
+    if (packetType && packetType !== "joint-minor-eos" && isFundsProviderLabel(col.header, effKey || col.mappedFieldKey)) {
       return false;
     }
     if (
@@ -2158,10 +2182,13 @@ export async function fillWorkbookSurgically(
         const isRemitBlocked =
           !selectedFieldKeys &&
           Boolean(packetType && packetType !== "remittance" && isRemittanceLabel(inline.label, hit.fieldKey));
-        const rawIncoming = isRemitBlocked
+        const isFpBlocked =
+          !selectedFieldKeys &&
+          Boolean(packetType && packetType !== "joint-minor-eos" && isFundsProviderLabel(inline.label, hit.fieldKey));
+        const rawIncoming = isRemitBlocked || isFpBlocked
           ? ""
           : resolveIncomingValueForHeader(inline.label, hit.fieldKey, extractedValues);
-        const incomingVal = !isRemitBlocked ? rawIncoming : "";
+        const incomingVal = !isRemitBlocked && !isFpBlocked ? rawIncoming : "";
         const sepTrimmed = inline.separator.trimEnd();
 
         if (!incomingVal) {
@@ -2274,6 +2301,7 @@ export async function fillWorkbookSurgically(
 
         if (isMappingBlockedByMemory(labelText, hit.fieldKey, opts.blockedMappings)) continue;
         if (!selectedFieldKeys && packetType && packetType !== "remittance" && isRemittanceLabel(labelText, hit.fieldKey)) continue;
+        if (!selectedFieldKeys && packetType && packetType !== "joint-minor-eos" && isFundsProviderLabel(labelText, hit.fieldKey)) continue;
 
         const target = resolveSameRowValueTarget(rNum, sc.col, hit.fieldKey, byCol);
         if (!target) continue;
@@ -2452,6 +2480,16 @@ export async function fillWorkbookSurgically(
   // (including shared formulas & 2-hop transitive chains: Data -> Helper -> Form)
   // so Excel/WPS/SheetJS never show old customer text before recalculating.
   if (updatedCells > 0) {
+    // Also strip stale cached <v> values on helper formula cells inside the Master Data sheet itself
+    // (preserving every <f> formula untouched so Excel recalculates freshly on open).
+    const masterAfterXml = await zip.file(masterSheet.xmlPath)?.async("string");
+    if (masterAfterXml && masterAfterXml.includes("<f")) {
+      const cleanedMaster = clearStaleMasterFormulaCaches(masterAfterXml, [masterSheet.name], true);
+      if (cleanedMaster.cleared > 0) {
+        zip.file(masterSheet.xmlPath, cleanedMaster.xml);
+      }
+    }
+
     const dirtySheets = new Set<string>([masterSheet.name]);
     for (let pass = 0; pass < 2; pass++) {
       let addedDirty = false;
@@ -2573,6 +2611,8 @@ export interface ExcelDataCellSnapshot {
   isFormula: boolean;
   section?: string;
   tracedFormLabels?: string[];
+  tracedFormContexts?: import("../types").FormSentenceContext[];
+  expectedEntityRole?: import("../types").FormEntityRole;
   aiFormCorrected?: boolean;
   confidence?: number;
 }
@@ -2647,6 +2687,8 @@ export async function readMasterSheetCurrentValues(
       isFormula: Boolean(rawCell?.isFormula),
       section: col.section || classifyFieldSection(effectiveKey, col.header),
       tracedFormLabels: col.tracedFormLabels,
+      tracedFormContexts: col.tracedFormContexts,
+      expectedEntityRole: col.expectedEntityRole,
       aiFormCorrected: Boolean(col.aiFormCorrected),
       confidence: col.confidence,
     };

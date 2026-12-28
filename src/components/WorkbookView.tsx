@@ -660,6 +660,11 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                     <p className="text-xs text-[#475569] mt-0.5">
                       {workbookAuditResult.verdict}
                     </p>
+                    {workbookAuditResult.humanNarrative && (
+                      <p className="mt-1.5 text-[11px] font-medium text-[#0C6B41] bg-[#EFF7F3] border border-[#CBE7D8] rounded px-2 py-1 leading-snug">
+                        {workbookAuditResult.humanNarrative}
+                      </p>
+                    )}
                   </div>
                 </div>
                 {onDismissAudit && (

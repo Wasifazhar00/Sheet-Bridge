@@ -109,17 +109,31 @@ export function computeAutoSelectedFieldKeys(
   fields: ExtractedFieldValue[],
   workbook: WorkbookProfile | null,
   excelOnly = true,
-  activeFormSheetNames?: Set<string> | null
+  activeFormSheetNames?: Set<string> | null,
+  packetType?: string
 ): Set<string> {
+  const isAllowedForPacket = (key: string): boolean => {
+    if (packetType && packetType !== "remittance" && /^(remitter_|remittance_)/.test(key)) {
+      return false;
+    }
+    if (packetType && packetType !== "joint-minor-eos" && /^(funds_provider_|funds_from$)/.test(key)) {
+      return false;
+    }
+    return true;
+  };
   const excelKeys = excelOnly ? getActiveExcelMappedKeys(workbook, activeFormSheetNames) : new Set<string>();
   if (excelOnly && excelKeys.size > 0) {
     return new Set(
       fields
-        .filter((f) => f.value.trim() !== "" && excelKeys.has(f.key))
+        .filter((f) => f.value.trim() !== "" && excelKeys.has(f.key) && isAllowedForPacket(f.key))
         .map((f) => f.key)
     );
   }
-  return new Set(fields.filter((f) => f.value.trim() !== "").map((f) => f.key));
+  return new Set(
+    fields
+      .filter((f) => f.value.trim() !== "" && isAllowedForPacket(f.key))
+      .map((f) => f.key)
+  );
 }
 
 /**

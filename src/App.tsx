@@ -663,12 +663,13 @@ export default function App() {
         currentExtraction.fields,
         effectiveWorkbook,
         autoSelectExcelOnly,
-        activePacketFormSheetNames
+        activePacketFormSheetNames,
+        packetType
       )
     );
     // Intentionally exclude currentExtraction edits so user's manual checkbox ticks on the current PDF stay intact during typing
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoSelectExcelOnly, effectiveWorkbook?.id, activePacketSheetSig]);
+  }, [autoSelectExcelOnly, effectiveWorkbook?.id, activePacketSheetSig, packetType]);
 
   const activeTemplateRows = useMemo(
     () => rows.filter((r) => r.templateId === activeTemplate.id),
@@ -704,12 +705,13 @@ export default function App() {
             nextExt.fields,
             effectiveWorkbook,
             autoSelectExcelOnly,
-            activePacketFormSheetNames
+            activePacketFormSheetNames,
+            packetType
           )
         );
       }
     },
-    [templates, currentPdf, learnedRules, activeWorkbook, effectiveWorkbook, autoSelectExcelOnly, activePacketFormSheetNames, customSynonyms, aiConfig]
+    [templates, currentPdf, learnedRules, activeWorkbook, effectiveWorkbook, autoSelectExcelOnly, activePacketFormSheetNames, packetType, customSynonyms, aiConfig]
   );
 
   const processPdfFiles = useCallback(
@@ -911,7 +913,8 @@ export default function App() {
               lastResult.fields,
               effectiveWorkbook,
               autoSelectExcelOnly,
-              activePacketFormSheetNames
+              activePacketFormSheetNames,
+              packetType
             )
           );
           setActiveTemplateId(lastTplId);
@@ -1358,7 +1361,8 @@ export default function App() {
           nextFields,
           effectiveWorkbook,
           autoSelectExcelOnly,
-          activePacketFormSheetNames
+          activePacketFormSheetNames,
+          packetType
         )
       );
 
@@ -2536,7 +2540,8 @@ export default function App() {
           nextExt.fields,
           effectiveWorkbook,
           autoSelectExcelOnly,
-          activePacketFormSheetNames
+          activePacketFormSheetNames,
+          packetType
         )
       );
     }
@@ -2596,7 +2601,8 @@ export default function App() {
           item.extraction.fields,
           effectiveWorkbook,
           autoSelectExcelOnly,
-          activePacketFormSheetNames
+          activePacketFormSheetNames,
+          packetType
         )
       );
       setView("extract");
@@ -3267,11 +3273,12 @@ export default function App() {
               referrerPolicy="no-referrer"
             />
             <span
-              className={`text-[15px] font-bold tracking-tight text-[#0F172A] group-hover:text-[#0C6B41] transition-colors ${
+              className={`text-[15px] font-bold tracking-tight text-[#0F172A] group-hover:text-[#0C6B41] transition-colors inline-flex items-baseline gap-1.5 ${
                 sidebarCollapsed ? "lg:hidden" : ""
               }`}
             >
-              SheetBridge
+              <span>SheetBridge</span>
+              <span className="text-[10px] font-semibold font-mono text-[#64748B]">v2.0.0</span>
             </span>
           </button>
           <button

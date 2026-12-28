@@ -306,6 +306,64 @@ export interface PortableBackup {
 
 export type SheetRole = "master" | "form" | "other";
 
+export type FormEntityRole =
+  | "customer"
+  | "minor"
+  | "major"
+  | "dependent"
+  | "unemployed"
+  | "student"
+  | "housewife"
+  | "funds-provider"
+  | "joint-holder"
+  | "remitter"
+  | "nok";
+
+export type FormPurpose =
+  | "account-opening"
+  | "funds-provider"
+  | "dependent-declaration"
+  | "joint-minor"
+  | "remittance"
+  | "business-visit"
+  | "asaan"
+  | "salaried"
+  | "kyc-cdd"
+  | "fatca-crs"
+  | "pep"
+  | "kfs"
+  | "terms"
+  | "signature"
+  | "general";
+
+export interface FormSentenceContext {
+  sheetName: string;
+  /** Compact full-line sentence read from the form sheet with [VALUE] marking where the Excel cell lands */
+  sentence: string;
+  /** Immediate preceding words before the cell on the same line */
+  precedingWords: string;
+  /** Active sub-heading above this row on the form sheet (e.g. "FUNDS PROVIDER DETAILS") */
+  sectionHeading?: string;
+  /** Inferred entity role expected at this form position */
+  expectedRole: FormEntityRole;
+  /** Inferred field slot expected at this form position (e.g. "name", "cnic", "address") */
+  expectedSlot?: string;
+  /** True when sentence explicitly says minor/student/housewife/unemployed context */
+  dependentCue?: boolean;
+}
+
+export interface FormSheetContextProfile {
+  formPurpose: FormPurpose;
+  targetRoles: FormEntityRole[];
+  accountHints: Array<"asaan" | "business" | "salaried" | "joint-minor-eos" | "remittance">;
+  /** Plain-English 1-line summary of what this form sheet is about */
+  summary: string;
+  /** Sample meaningful lines read word-to-word from this form sheet */
+  keyLines: string[];
+  /** Number of formula links analyzed with full sentence context */
+  sentenceLinkCount: number;
+}
+
 export interface WorkbookColumnInfo {
   index: number;
   letter: string;
@@ -316,6 +374,10 @@ export interface WorkbookColumnInfo {
   confidence: number;
   /** Human labels discovered on linked Form sheets via formulas pointing to this column */
   tracedFormLabels?: string[];
+  /** Full sentence-level contexts read line-by-line from Form sheets referencing this cell/column */
+  tracedFormContexts?: FormSentenceContext[];
+  /** Consensus entity role expected by Form sheets referencing this cell/column */
+  expectedEntityRole?: FormEntityRole;
   /** Form sheet names whose formulas point directly to this Master Data cell/column */
   referencedByForms?: string[];
   /** Present when master sheet is a vertical Label | Value sheet (e.g. Col D label, Col E value) */
@@ -427,6 +489,8 @@ export interface AnalyzedSheetInfo {
   formulaLinkCount: number;
   linkedToMaster: boolean;
   formSlots: FormSheetSlot[];
+  /** Line-by-line prose understanding of this form sheet's purpose, roles, and account hints */
+  formContext?: FormSheetContextProfile;
   hasMergedCells: boolean;
   hasDrawings: boolean;
   visuals?: WorkbookSheetVisuals;
@@ -546,6 +610,10 @@ export interface AiAuditFinding {
 
 export interface AiAuditResult {
   verdict: string;
+  /** Plain-English banker's mental summary produced by the offline Human-AI Reasoning Mind */
+  humanNarrative?: string;
+  /** Account packet type recommended from combined life-stage & form logic */
+  suggestedPacketType?: string;
   findings: AiAuditFinding[];
 }
 
@@ -586,6 +654,8 @@ export interface WorkbookAuditFinding {
 
 export interface WorkbookAuditResult {
   verdict: string;
+  humanNarrative?: string;
+  suggestedPacketType?: string;
   checkedCells: number;
   linkedFormSheets: number;
   detectedPacketLabel?: string;

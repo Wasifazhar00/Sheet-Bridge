@@ -271,8 +271,11 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
         <ol className="text-xs text-[#475569] space-y-1 list-decimal list-inside leading-relaxed">
           <li>Push this project to your GitHub repository using the GitHub panel.</li>
           <li>Open <strong>Actions → Build Portable Windows App</strong> (runs automatically on push to <code className="font-mono">main</code> or manually).</li>
-          <li>Download the <strong>SheetBridge-Windows-Portable</strong> artifact to get <code className="font-mono">SheetBridge-Portable-1.0.0-x64.exe</code>.</li>
+          <li>Download the <strong>SheetBridge-Windows-Portable</strong> artifact to get <code className="font-mono">SheetBridge-Portable-2.0.0-x64.exe</code>.</li>
         </ol>
+        <p className="text-[11px] text-[#0C6B41] font-medium pt-1">
+          Self-contained privacy: all saved workbooks, learned rules, browser cache, temp print files, and exports are stored strictly inside <code className="font-mono bg-[#EFF7F3] px-1 py-0.5 rounded">SheetBridge-Data</code> right next to the app executable (nothing is saved to <code className="font-mono">C:\Users\...\AppData</code>).
+        </p>
       </div>
 
       {/* Keyboard Shortcuts Reference */}

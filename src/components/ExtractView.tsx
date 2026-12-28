@@ -54,7 +54,11 @@ import { findMatchingMasterRow } from "../utils/extractor";
 import { recognizeCanvasOfflineOcr } from "../utils/ocrEngine";
 import { renderPdfPageToCanvas } from "../utils/pdfEngine";
 import { validateExtractedFields } from "../utils/validation";
-import { classifyFieldSection, FIELD_SECTION_ORDER } from "../utils/workbookAnalyzer";
+import {
+  classifyFieldSection,
+  FIELD_SECTION_ORDER,
+  getAccountSectionPolicy,
+} from "../utils/workbookAnalyzer";
 import { AiOptionsDrawer } from "./AiOptionsDrawer";
 import { CompareUpdatePanel } from "./CompareUpdatePanel";
 
@@ -215,6 +219,7 @@ interface ExtractedFieldRowProps {
   onSplitAction?: () => void;
   isExcelLocked?: boolean;
   onToggleExcelLock?: (cellRef: string) => void;
+  isSharedFieldKey?: boolean;
   remapOptions?: { key: string; label: string }[];
   onRemapExcelColumn?: (cellRef: string, newFieldKey: string) => void;
 }
@@ -245,6 +250,7 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
     onSplitAction,
     isExcelLocked = false,
     onToggleExcelLock,
+    isSharedFieldKey = false,
     remapOptions,
     onRemapExcelColumn,
   }) => {
@@ -298,8 +304,8 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
           }`}
         >
           {/* 1. EXCEL -> Labels (with Excel-side keep/update checkbox + inline AI/Remap) */}
-          <td className="px-2.5 py-2 align-middle border-b border-r border-[#E8EDF3] w-[23%]">
-            <div className="flex items-start gap-2 min-w-0">
+          <td className="px-3 py-2.5 align-middle border-b border-r border-[#DCE4EE] w-[23%]">
+            <div className="flex items-start gap-2.5 min-w-0">
               {onToggleExcelLock && (
                 <button
                   type="button"
@@ -311,34 +317,44 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
                   }
                   aria-label={`Allow updating Excel cell ${excelSnapshot.header}`}
                   aria-pressed={!isExcelLocked}
-                  className={`mt-0.5 w-[16px] h-[16px] rounded shrink-0 flex items-center justify-center border transition-colors cursor-pointer ${
+                  className={`mt-0.5 w-[18px] h-[18px] rounded-[5px] shrink-0 flex items-center justify-center border-2 transition-colors cursor-pointer ${
                     !isExcelLocked
                       ? "bg-[#0C6B41] border-[#0C6B41] text-white"
                       : "bg-white border-[#94A3B8] text-transparent hover:border-[#0C6B41]"
                   }`}
                 >
-                  <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
+                  <Check className="w-3 h-3 stroke-[3]" aria-hidden="true" />
                 </button>
               )}
               <div className="min-w-0 flex-1">
                 <div
                   title={`${excelSnapshot.header}${
-                    excelSnapshot.tracedFormLabels?.length
+                    excelSnapshot.expectedEntityRole
+                      ? ` [Role: ${excelSnapshot.expectedEntityRole}]`
+                      : ""
+                  }${
+                    excelSnapshot.tracedFormContexts?.length
+                      ? ` — Form line (${excelSnapshot.tracedFormContexts[0].sheetName}): "${excelSnapshot.tracedFormContexts[0].sentence}"`
+                      : excelSnapshot.tracedFormLabels?.length
                       ? ` — Form sheets say: ${excelSnapshot.tracedFormLabels.slice(0, 3).join(", ")}`
                       : ""
                   }`}
-                  className="text-[12px] font-semibold text-[#0F172A] leading-snug break-words"
+                  className="text-[13px] font-bold text-[#0F172A] leading-snug break-words"
                 >
                   {excelSnapshot.header}
                 </div>
-                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
-                  <span className="text-[10px] font-mono text-[#0C6B41] tabular-nums">
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-1">
+                  <span className="text-[10.5px] font-mono font-semibold text-[#0C6B41] bg-[#EFF7F3] border border-[#CBE7D8] px-1.5 py-0.25 rounded tabular-nums">
                     {excelSnapshot.cellRef}
                   </span>
                   {excelSnapshot.aiFormCorrected && (
                     <span
                       title={
-                        excelSnapshot.tracedFormLabels?.length
+                        excelSnapshot.tracedFormContexts?.length
+                          ? `Read from ${excelSnapshot.tracedFormContexts[0].sheetName}: "${excelSnapshot.tracedFormContexts[0].sentence}"${
+                              excelSnapshot.expectedEntityRole ? ` (Role: ${excelSnapshot.expectedEntityRole})` : ""
+                            }`
+                          : excelSnapshot.tracedFormLabels?.length
                           ? `Matched using Form sheet labels: ${excelSnapshot.tracedFormLabels.join(", ")}`
                           : "Corrected by offline Form-sheet analyzer"
                       }
@@ -347,6 +363,19 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
                       Form-AI
                     </span>
                   )}
+                  {excelSnapshot.expectedEntityRole &&
+                    excelSnapshot.expectedEntityRole !== "customer" && (
+                      <span
+                        title={
+                          excelSnapshot.tracedFormContexts?.[0]?.sentence
+                            ? `Form sheet expects ${excelSnapshot.expectedEntityRole} here: "${excelSnapshot.tracedFormContexts[0].sentence}"`
+                            : `Form sheet expects ${excelSnapshot.expectedEntityRole} value here`
+                        }
+                        className="text-[9.5px] font-semibold text-[#7C2D12] bg-[#FFEDD5] px-1 rounded capitalize"
+                      >
+                        {excelSnapshot.expectedEntityRole.replace("-", " ")}
+                      </span>
+                    )}
                   {onRemapExcelColumn && remapOptions && remapOptions.length > 0 && (
                     <select
                       value={excelSnapshot.fieldKey}
@@ -374,35 +403,35 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
           </td>
 
           {/* 2. EXCEL -> Values */}
-          <td className="px-2.5 py-2 align-middle border-b border-r-2 border-r-[#CBD5E1] border-b-[#E8EDF3] w-[20%]">
+          <td className="px-3 py-2.5 align-middle border-b border-r-2 border-r-[#94A3B8] border-b-[#DCE4EE] w-[20%]">
             <div
               dir="auto"
               title={`Current value in Excel sheet (${excelSnapshot.cellRef}): ${excelTrim || "(blank)"}${
                 isExcelLocked ? " — locked (kept as-is)" : ""
               }`}
-              className={`text-[11.5px] font-mono leading-snug break-words ${
+              className={`text-[12.5px] font-mono leading-snug break-words ${
                 isExcelLocked
-                  ? "text-[#0C6B41] font-medium"
+                  ? "text-[#0C6B41] font-semibold"
                   : !isSelected
-                  ? "text-[#475569]"
+                  ? "text-[#334155]"
                   : willUpdate && excelTrim && !sameNorm
                   ? "text-[#94A3B8] line-through"
                   : excelTrim
-                  ? "text-[#334155]"
+                  ? "text-[#1E293B] font-medium"
                   : "text-[#94A3B8] font-sans"
               }`}
             >
               {excelTrim || "(blank)"}
             </div>
             {(isExcelLocked || !isSelected) && (
-              <span className="text-[10px] font-medium text-[#0C6B41] block mt-0.5">
+              <span className="text-[10.5px] font-semibold text-[#0C6B41] block mt-0.5">
                 {isExcelLocked ? "Locked · kept" : "Kept as-is"}
               </span>
             )}
           </td>
 
           {/* 3. PDF -> Labels */}
-          <td className="px-2.5 py-2 align-middle border-b border-r border-[#E8EDF3] w-[19%]">
+          <td className="px-3 py-2.5 align-middle border-b border-r border-[#DCE4EE] w-[19%]">
             <div className="min-w-0">
               <div
                 title={
@@ -410,9 +439,9 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
                     ? `Matched PDF label: ${pdfMatchedLabel}`
                     : "No matching label found in PDF"
                 }
-                className={`text-[12px] leading-snug break-words ${
+                className={`text-[12.5px] leading-snug break-words ${
                   pdfMatchedLabel
-                    ? "font-medium text-[#0F172A]"
+                    ? "font-semibold text-[#0F172A]"
                     : "text-[#94A3B8] italic"
                 }`}
               >
@@ -420,7 +449,7 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
               </div>
               <div
                 title={field.aiReason || undefined}
-                className="text-[10px] tabular-nums mt-0.5 flex flex-wrap items-center gap-x-1 text-[#64748B]"
+                className="text-[10.5px] tabular-nums mt-0.5 flex flex-wrap items-center gap-x-1 text-[#64748B]"
               >
                 {isExcelLocked ? (
                   <span className="font-semibold text-[#64748B]">Excel locked</span>
@@ -438,25 +467,33 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
           </td>
 
           {/* 4. PDF -> Values */}
-          <td className="px-2.5 py-2 align-middle border-b border-[#E8EDF3] w-[38%]">
-            <div className="flex items-center gap-1.5 min-w-0">
+          <td className="px-3 py-2.5 align-middle border-b border-[#DCE4EE] w-[38%]">
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
-                onClick={() => onToggleSelect(field.key)}
+                onClick={() => {
+                  // If multiple Excel cells share this field key (e.g. custom duplicate headers),
+                  // toggle ONLY this specific Excel cell via lockedExcelCellRefs so siblings stay independent!
+                  if (isSharedFieldKey && onToggleExcelLock) {
+                    onToggleExcelLock(cellRefUpper);
+                  } else {
+                    onToggleSelect(field.key);
+                  }
+                }}
                 title={
-                  isSelected
-                    ? `Checked — PDF value will replace Excel cell ${excelSnapshot.cellRef} when you click Fill Sheet.`
-                    : `Unchecked — click to overwrite ${excelSnapshot.cellRef} with PDF value. Leaving unchecked keeps Excel's current value.`
+                  (isSharedFieldKey ? !isExcelLocked : isSelected)
+                    ? `Checked — PDF value will replace Excel cell ${excelSnapshot.cellRef} independently when you click Fill Sheet.`
+                    : `Unchecked — click to overwrite ONLY ${excelSnapshot.cellRef} with PDF value. Leaving unchecked keeps Excel's current value.`
                 }
                 aria-label={`Include ${excelSnapshot.header}`}
-                aria-pressed={isSelected}
-                className={`w-[17px] h-[17px] rounded shrink-0 flex items-center justify-center border transition-colors cursor-pointer ${
-                  isSelected
+                aria-pressed={isSharedFieldKey ? !isExcelLocked && isSelected : isSelected}
+                className={`w-[18px] h-[18px] rounded-[5px] shrink-0 flex items-center justify-center border-2 transition-colors cursor-pointer ${
+                  (isSharedFieldKey ? !isExcelLocked && isSelected : isSelected)
                     ? "bg-[#0C6B41] border-[#0C6B41] text-white"
-                    : "bg-white border-[#CBD5E1] text-transparent hover:border-[#0C6B41]"
+                    : "bg-white border-[#94A3B8] text-transparent hover:border-[#0C6B41]"
                 }`}
               >
-                <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
+                <Check className="w-3 h-3 stroke-[3]" aria-hidden="true" />
               </button>
 
               <input
@@ -466,12 +503,12 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
                 onFocus={() => onFocusField(field)}
                 onChange={(e) => onChangeValue(field.key, e.target.value)}
                 placeholder="(blank in PDF)"
-                className={`flex-1 min-w-[110px] px-2 py-1 text-[12px] font-mono border rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/20 focus:border-[#0C6B41] ${
+                className={`flex-1 min-w-[115px] px-2.5 py-1.5 text-[13px] font-mono font-medium border rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/25 focus:border-[#0C6B41] ${
                   hasError
-                    ? "border-[#FCA5A5] bg-white text-[#7F1D1D]"
-                    : isSelected && pdfTrim
-                    ? "border-[#BDE2CF] bg-[#F6FBF8] text-[#0F172A]"
-                    : "border-[#E2E8F0] bg-white text-[#0F172A] hover:border-[#CBD5E1]"
+                    ? "border-[#FCA5A5] bg-[#FEF2F2] text-[#7F1D1D]"
+                    : !isExcelLocked && isSelected && pdfTrim
+                    ? "border-[#86C8A8] bg-[#EFFAF4] text-[#0F172A]"
+                    : "border-[#CBD5E1] bg-white text-[#0F172A] hover:border-[#94A3B8]"
                 } ${
                   field.type === "currency" || field.type === "number"
                     ? "tabular-nums text-right"
@@ -1795,6 +1832,86 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     return ordered;
   }, [excelComparisonRows]);
 
+  const fieldKeyRowCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of excelComparisonRows) {
+      counts.set(row.field.key, (counts.get(row.field.key) ?? 0) + 1);
+    }
+    return counts;
+  }, [excelComparisonRows]);
+
+  const hasRemittanceDataInPdf = useMemo(() => {
+    if (!currentExtraction) return false;
+    return currentExtraction.fields.some(
+      (f) => /^(remitter_|remittance_)/.test(f.key) && f.value.trim() !== ""
+    );
+  }, [currentExtraction]);
+
+  const hasFundsProviderDataInPdf = useMemo(() => {
+    if (!currentExtraction) return false;
+    return currentExtraction.fields.some(
+      (f) => /^(funds_provider_|funds_from$)/.test(f.key) && f.value.trim() !== ""
+    );
+  }, [currentExtraction]);
+
+  const sectionPolicy = useMemo(
+    () => getAccountSectionPolicy(packetType, hasRemittanceDataInPdf, hasFundsProviderDataInPdf),
+    [packetType, hasRemittanceDataInPdf, hasFundsProviderDataInPdf]
+  );
+
+  const handleAutoSelectSectionsByAccountType = useCallback(() => {
+    const nextCollapsed = new Set<string>();
+    const nextSelected = new Set(selectedFieldKeys);
+    const nextLocks = new Set(lockedExcelCellRefs ?? []);
+    for (const { section, rows } of groupedExcelSections) {
+      const isOptional = sectionPolicy.optional.has(section);
+      if (isOptional) {
+        nextCollapsed.add(section);
+        for (const r of rows) {
+          nextSelected.delete(r.field.key);
+          nextLocks.add(r.snap.cellRef.toUpperCase());
+        }
+      } else {
+        for (const r of rows) {
+          nextLocks.delete(r.snap.cellRef.toUpperCase());
+          if (r.field.value.trim() !== "") nextSelected.add(r.field.key);
+        }
+      }
+    }
+    setCollapsedSections(nextCollapsed);
+    onChangeSelectedFieldKeys(nextSelected);
+    onChangeLockedExcelCellRefs?.(nextLocks);
+  }, [
+    groupedExcelSections,
+    sectionPolicy,
+    selectedFieldKeys,
+    lockedExcelCellRefs,
+    onChangeSelectedFieldKeys,
+    onChangeLockedExcelCellRefs,
+  ]);
+
+  // Auto-collapse optional sections (Remittance Info, Funds Provider Info, Other Info) when packetType or PDF changes
+  useEffect(() => {
+    if (groupedExcelSections.length === 0) return;
+    setCollapsedSections((prev) => {
+      const next = new Set(prev);
+      for (const { section } of groupedExcelSections) {
+        if (section === "Remittance Info") {
+          if (sectionPolicy.optional.has("Remittance Info")) next.add("Remittance Info");
+          else next.delete("Remittance Info");
+        }
+        if (section === "Funds Provider Info") {
+          if (sectionPolicy.optional.has("Funds Provider Info")) next.add("Funds Provider Info");
+          else next.delete("Funds Provider Info");
+        }
+        if (section === "Other Info" && sectionPolicy.optional.has("Other Info")) {
+          next.add("Other Info");
+        }
+      }
+      return next;
+    });
+  }, [packetType, hasRemittanceDataInPdf, hasFundsProviderDataInPdf, groupedExcelSections.length, sectionPolicy]);
+
   const remapFieldOptions = useMemo(() => {
     const seen = new Set<string>();
     const opts: { key: string; label: string }[] = [];
@@ -1804,12 +1921,23 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
       opts.push({ key: f.key, label: f.label });
     }
     const extras: [string, string][] = [
+      ["alternate_mobile_no", "Other / Alternate Phone"],
+      ["residence_phone", "Residence / Landline Phone"],
+      ["office_phone", "Office Phone"],
       ["mandate_of_account", "Mandate of Account"],
       ["remitter_name", "Remitter Name"],
       ["remitter_cnic", "Remitter CNIC"],
       ["remitter_address", "Remitter Address"],
       ["remitter_relationship", "Remitter Relationship"],
+      ["remitter_country", "Remitter Country"],
       ["remitter_contact", "Remitter Contact"],
+      ["funds_provider_name", "Funds Provider Name"],
+      ["funds_provider_cnic", "Funds Provider CNIC"],
+      ["funds_provider_father_name", "Funds Provider Father Name"],
+      ["funds_provider_address", "Funds Provider Address"],
+      ["funds_provider_mobile", "Funds Provider Mobile"],
+      ["funds_provider_capacity", "In Capacity Of"],
+      ["funds_from", "Funds From"],
       ["next_of_kin_relation", "Next of Kin Relation"],
       ["next_of_kin_address", "Next of Kin Address"],
       ["present_address_1", "Address Line 1"],
@@ -3310,6 +3438,11 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       <p className="text-[11px] text-[#475569] leading-snug">
                         {aiAuditResult.verdict}
                       </p>
+                      {aiAuditResult.humanNarrative && (
+                        <p className="mt-1 text-[11px] font-medium text-[#0C6B41] bg-[#EFF7F3] border border-[#CBE7D8] rounded px-2 py-1 leading-snug">
+                          {aiAuditResult.humanNarrative}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -3416,9 +3549,29 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               </div>
             )}
 
-            <div className="flex-1 overflow-auto max-h-[580px]">
+            <div className="flex-1 overflow-auto max-h-[600px]">
               {fieldFilter === "excel" && excelComparisonRows.length > 0 ? (
                 <>
+                  {/* Compact Account-Type Section Control Bar */}
+                  <div className="px-3 py-2 bg-[#F8FAFC] border-b border-[#CBD5E1] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 text-[#334155]">
+                      <span className="font-semibold text-[#0F172A]">Account Type:</span>
+                      <span className="font-semibold text-[#0C6B41]">
+                        {ACCOUNT_PACKET_LABELS[packetType]}
+                      </span>
+                      <span className="text-[#64748B]">
+                        · Required sections ready; optional sections kept separate
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAutoSelectSectionsByAccountType}
+                      title="Auto-select & expand required sections for this account type, and lock/collapse optional sections (like Remittance Info when not needed)"
+                      className="px-2.5 py-1 rounded-md border border-[#CBE7D8] bg-[#EFF7F3] hover:bg-[#E1F3EA] text-[#0C6B41] font-semibold cursor-pointer transition-colors"
+                    >
+                      Auto-select for {ACCOUNT_PACKET_LABELS[packetType]}
+                    </button>
+                  </div>
                   {/* 4-Column Side-by-Side Comparison Table: EXCEL (Labels | Values) | PDF (Labels | Values) */}
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[720px] border-collapse table-fixed">
@@ -3526,6 +3679,15 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                                       <span className="text-[10px] font-medium normal-case text-[#64748B]">
                                         ({secRows.length})
                                       </span>
+                                      <span
+                                        className={`text-[9.5px] font-semibold normal-case px-1.5 py-0.5 rounded border ${
+                                          sectionPolicy.optional.has(section)
+                                            ? "text-[#64748B] bg-white border-[#CBD5E1]"
+                                            : "text-[#0C6B41] bg-[#EFF7F3] border-[#CBE7D8]"
+                                        }`}
+                                      >
+                                        {sectionPolicy.optional.has(section) ? "Optional" : "Required"}
+                                      </span>
                                     </button>
                                     {onChangeLockedExcelCellRefs && (
                                       <button
@@ -3582,6 +3744,9 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                                       isExcelLocked={Boolean(
                                         lockedExcelCellRefs?.has(snap.cellRef.toUpperCase())
                                       )}
+                                      isSharedFieldKey={
+                                        (fieldKeyRowCounts.get(field.key) ?? 0) > 1
+                                      }
                                       onToggleExcelLock={
                                         onChangeLockedExcelCellRefs ? handleToggleExcelLock : undefined
                                       }

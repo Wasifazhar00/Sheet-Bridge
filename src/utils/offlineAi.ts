@@ -13,6 +13,8 @@ import type {
 } from "../types";
 import type { AccountPacketType } from "./accountPacketRules";
 import { auditContextMisplacements } from "./contextExpert";
+import { classifyApplicantStatus } from "./formContextReader";
+import { reasonLikeHumanBankOfficer } from "./humanReasoningMind";
 import {
   classifyValueEntity,
   DEFAULT_AI_TOOLS_CONFIG,
@@ -1092,20 +1094,56 @@ export function offlineAuditRecord(
     });
   }
 
-  if (dob) {
-    const today = new Date();
-    const age =
-      today.getFullYear() -
-      dob.getFullYear() -
-      (today < new Date(today.getFullYear(), dob.getMonth(), dob.getDate()) ? 1 : 0);
-    if (age < 18 && age >= 0) {
+  const statusProfile = classifyApplicantStatus(values);
+  if (dob && statusProfile.isMinor && statusProfile.ageYears !== null) {
+    findings.push({
+      fieldKey: "date_of_birth",
+      severity: "warning",
+      title: "Minor applicant detected",
+      detail: `Applicant is ${statusProfile.ageYears} years old — confirm guardian/Funds Provider details and Joint Minor / Dependent (E/S) packet.`,
+      suggestedValue: "",
+    });
+  }
+
+  // Unemployed / Student / Housewife / Minor -> verify separate major Funds Provider info
+  if (statusProfile.needsFundsProvider) {
+    const fpName = val("funds_provider_name");
+    const fpCnic = val("funds_provider_cnic");
+    const fpCnicDigits = fpCnic.replace(/\D/g, "");
+    const custNameNorm = normalizeText(val("name_as_per_cnic") || title);
+
+    if (!fpName || !fpCnic) {
+      const missing: string[] = [];
+      if (!fpName) missing.push("Name");
+      if (!fpCnic) missing.push("CNIC");
       findings.push({
-        fieldKey: "date_of_birth",
+        fieldKey: !fpName ? "funds_provider_name" : "funds_provider_cnic",
         severity: "warning",
-        title: "Minor applicant detected",
-        detail: `Applicant is ${age} years old — confirm guardian/minor documentation.`,
+        title: "Dependent needs Funds Provider info",
+        detail: `Applicant reads as ${statusProfile.labels.join(" · ")}. Missing Funds Provider ${missing.join(" & ")} (major earning parent, spouse, or guardian).`,
         suggestedValue: "",
       });
+    } else {
+      if (custNameNorm && normalizeText(fpName) === custNameNorm) {
+        findings.push({
+          fieldKey: "funds_provider_name",
+          severity: "error",
+          title: "Funds Provider matches Customer Name",
+          detail: `"${fpName}" is identical to the dependent applicant's name — enter the person actually providing funds.`,
+          suggestedValue: "",
+          action: "clear",
+        });
+      }
+      if (cnicDigits.length === 13 && fpCnicDigits === cnicDigits) {
+        findings.push({
+          fieldKey: "funds_provider_cnic",
+          severity: "error",
+          title: "Funds Provider CNIC matches Customer CNIC",
+          detail: `CNIC "${fpCnic}" belongs to the applicant, not the Funds Provider.`,
+          suggestedValue: "",
+          action: "clear",
+        });
+      }
     }
   }
 
@@ -1130,6 +1168,21 @@ export function offlineAuditRecord(
     });
   }
 
+  const humanReport = reasonLikeHumanBankOfficer(values, {
+    packetType: opts?.packetType,
+  });
+  for (const t of humanReport.thoughts) {
+    if (findings.some((f) => f.title === t.title)) continue;
+    findings.push({
+      fieldKey: t.fieldKey || "",
+      severity: t.severity,
+      title: t.title,
+      detail: t.detail,
+      suggestedValue: t.suggestion || "",
+      action: t.suggestion ? "replace" : undefined,
+    });
+  }
+
   // Keep top 12 highest-priority findings (errors -> warnings -> info)
   const rank = { error: 0, warning: 1, info: 2 };
   const sorted = findings.sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, 12);
@@ -1146,7 +1199,12 @@ export function offlineAuditRecord(
     verdict = `Found ${warnCount} item${warnCount === 1 ? "" : "s"} worth a quick human review before filling Excel.`;
   }
 
-  return { verdict, findings: sorted };
+  return {
+    verdict,
+    humanNarrative: humanReport.narrative,
+    suggestedPacketType: humanReport.suggestedPacketType,
+    findings: sorted,
+  };
 }
 
 // ---------- 3. Offline AI Smart Workbook Column Mapper ----------

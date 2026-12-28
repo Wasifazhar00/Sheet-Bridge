@@ -3,6 +3,9 @@ import * as XLSX from "xlsx";
 import type {
   AnalyzedSheetInfo,
   CustomSynonymEntry,
+  FormEntityRole,
+  FormSentenceContext,
+  FormSheetContextProfile,
   FormSheetSlot,
   ProgressCallback,
   SheetRole,
@@ -11,11 +14,12 @@ import type {
   WorkbookProfile,
 } from "../types";
 import { columnIndexToLetter } from "./excelEngine";
+import { analyzeFormSheetContext, extractCellSentenceContext } from "./formContextReader";
 import { explainFieldToLabel } from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
 import { isAccountTitleLabel, isOpeningDateLabel } from "./validation";
 
-export const CURRENT_WORKBOOK_ANALYZER_VERSION = 5;
+export const CURRENT_WORKBOOK_ANALYZER_VERSION = 8;
 
 export const FIELD_SECTION_ORDER: readonly string[] = [
   "Account Details",
@@ -24,10 +28,54 @@ export const FIELD_SECTION_ORDER: readonly string[] = [
   "Contact & Address",
   "Employment & Income",
   "Next of Kin / Nominee",
-  "Remittance / Remitter",
+  "Funds Provider Info",
+  "Remittance Info",
   "Branch & Officer",
-  "Other Fields",
+  "Other Info",
 ];
+
+/**
+ * Returns which sections should be auto-selected & expanded by default
+ * for a given Account Packet Type, keeping secondary entity sections
+ * (Funds Provider Info & Remittance Info) strictly optional/locked on single accounts.
+ */
+export function getAccountSectionPolicy(
+  packetType: string,
+  hasRemittanceDataInPdf: boolean,
+  hasFundsProviderDataInPdf = false
+): { required: Set<string>; optional: Set<string> } {
+  const isRemittance = packetType === "remittance";
+  const isJointMinor = packetType === "joint-minor-eos";
+  const required = new Set<string>([
+    "Account Details",
+    "Personal Information",
+    "Identity & CNIC",
+    "Contact & Address",
+    "Next of Kin / Nominee",
+    "Branch & Officer",
+  ]);
+  const optional = new Set<string>(["Other Info"]);
+
+  if (
+    packetType === "business" ||
+    packetType === "salaried" ||
+    packetType === "joint-minor-eos" ||
+    packetType === "asaan"
+  ) {
+    required.add("Employment & Income");
+  }
+  if (isJointMinor || hasFundsProviderDataInPdf) {
+    required.add("Funds Provider Info");
+  } else {
+    optional.add("Funds Provider Info");
+  }
+  if (isRemittance || hasRemittanceDataInPdf) {
+    required.add("Remittance Info");
+  } else {
+    optional.add("Remittance Info");
+  }
+  return { required, optional };
+}
 
 /**
  * Classifies a field key / Excel label into a clean operator-facing section
@@ -43,11 +91,22 @@ export function classifyFieldSection(
   const h = (header || "").toLowerCase();
 
   if (
+    secLow.includes("funds provider") ||
+    secLow.includes("provider") ||
+    /(^funds_provider_|^funds_from$)/.test(fk) ||
+    /\b(funds?\s*provider|in\s+capacity\s+of|funds?\s+from)\b/.test(h)
+  ) {
+    if (/\bsource\s+of\s+funds?\b/.test(h) && !/\bprovider\b/.test(h)) {
+      return "Employment & Income";
+    }
+    return "Funds Provider Info";
+  }
+  if (
     secLow.includes("remit") ||
     /(remit|remitter|sender|e[\s-]*remit)/.test(fk) ||
-    /\b(remitter|remittance|e[\s-]*remit|sender\s+name|funds?\s+provider)\b/.test(h)
+    /\b(remitter|remittance|e[\s-]*remit|sender\s+name)\b/.test(h)
   ) {
-    return "Remittance / Remitter";
+    return "Remittance Info";
   }
   if (
     secLow.includes("nok") ||
@@ -94,7 +153,7 @@ export function classifyFieldSection(
   ) {
     return "Personal Information";
   }
-  return "Other Fields";
+  return "Other Info";
 }
 
 function cleanExcelEscapes(text: string): string {
@@ -375,8 +434,8 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   }
   // Funds provider / third party / beneficial owner vs primary applicant
   const isFundsProvider =
-    /\b(funds?\s*provider|provider|beneficial\s*owner|third\s*party|mandate\s*holder|authorized\s*person|guarantor|introducer)\b/.test(low);
-  const fkIsProvider = /(provider|beneficial|funds_provider|guardian)/.test(fk);
+    /\b(funds?\s*provider|provider|beneficial\s*owner|third\s*party|mandate\s*holder|authorized\s*person|guarantor|introducer|in\s+capacity\s+of|funds?\s+from)\b/.test(low);
+  const fkIsProvider = /(provider|beneficial|funds_provider|funds_from|guardian)/.test(fk);
   if (isFundsProvider && !fkIsProvider) {
     score -= 85;
   }
@@ -793,7 +852,76 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
     score -= 95;
   }
 
-  return score;
+  // Phone number disambiguation: keep Other/Alternate, Residence/Landline, and Office phones separate from primary mobile_no
+  const isPhoneWord = /\b(phone|mobile|mob|cell|tel|telephone|contact|number|no)\b/.test(low);
+  if (isPhoneWord && /\b(other|alternate|alt|secondary|additional|2nd|second|extra|backup)\b/.test(low)) {
+    if (fk === "alternate_mobile_no") score += 28;
+    if (fk === "mobile_no" || fk === "residence_phone" || fk === "office_phone") score -= 95;
+  }
+  if (/\b(residence|residential|res|home|landline|ptcl)\b/.test(low) && /\b(phone|tel|telephone|no|number|contact|landline|ptcl)\b/.test(low)) {
+    if (fk === "residence_phone") score += 28;
+    if (fk === "mobile_no" || fk === "alternate_mobile_no" || fk === "office_phone") score -= 95;
+  }
+  if (/\b(office|work|business|off|company|employer)\b/.test(low) && /\b(phone|tel|telephone|mob|mobile|no|number|contact)\b/.test(low)) {
+    if (fk === "office_phone") score += 28;
+    if (fk === "mobile_no" || fk === "alternate_mobile_no" || fk === "residence_phone") score -= 95;
+  }
+  if (/\b(remitter|sender)\b/.test(low)) {
+    if (/\b(phone|mobile|mob|cell|tel|contact)\b/.test(low)) {
+      if (fk === "remitter_contact") score += 35;
+      if (fk === "remitter_name" || fk === "mobile_no") score -= 95;
+    } else if (/\b(cnic|nic|snic|id)\b/.test(low)) {
+      if (fk === "remitter_cnic") score += 35;
+      if (fk === "remitter_name" || fk === "identity_no") score -= 95;
+    } else if (/\b(address|adress|addr)\b/.test(low)) {
+      if (fk === "remitter_address") score += 35;
+      if (fk === "remitter_name" || fk === "present_address") score -= 95;
+    } else if (/\b(relation|relationship|rishta)\b/.test(low)) {
+      if (fk === "remitter_relationship") score += 35;
+      if (fk === "remitter_name" || fk === "next_of_kin_relation") score -= 95;
+    } else if (/\b(country)\b/.test(low)) {
+      if (fk === "remitter_country") score += 35;
+      if (fk === "remitter_name" || fk === "nationality") score -= 95;
+    }
+  }
+  if (/\b(funds?\s*provider|provider)\b/.test(low)) {
+    if (/\b(cnic|nic|snic|id)\b/.test(low)) {
+      if (fk === "funds_provider_cnic") score += 35;
+      if (fk === "identity_no" || fk === "remitter_cnic" || fk === "funds_provider_name") score -= 95;
+    } else if (/\b(father|husband|walid)\b/.test(low)) {
+      if (fk === "funds_provider_father_name") score += 35;
+      if (fk === "father_husband_name" || fk === "funds_provider_name") score -= 95;
+    } else if (/\b(address|adress|addr)\b/.test(low)) {
+      if (fk === "funds_provider_address") score += 35;
+      if (fk === "present_address" || fk === "permanent_address" || fk === "undertakings" || fk === "funds_provider_name") score -= 95;
+    } else if (/\b(phone|mobile|mob|cell|tel|contact)\b/.test(low)) {
+      if (fk === "funds_provider_mobile") score += 35;
+      if (fk === "mobile_no" || fk === "funds_provider_name") score -= 95;
+    } else if (/\b(capacity)\b/.test(low)) {
+      if (fk === "funds_provider_capacity") score += 35;
+      if (fk === "funds_provider_name") score -= 95;
+    } else if (/\bname\b/.test(low)) {
+      if (fk === "funds_provider_name") score += 35;
+      if (fk === "name_as_per_cnic" || fk === "title_of_account" || fk === "remitter_name") score -= 95;
+    }
+  }
+  if (/\bfunds?\s+from\b/.test(low)) {
+    if (fk === "funds_from") score += 35;
+    if (fk === "source_of_income") score -= 95;
+  }
+  if (/\bsource\s+of\s+(funds?|income)\b/.test(low) && !/\bprovider\b/.test(low)) {
+    if (fk === "source_of_income") score += 35;
+    if (fk === "funds_from") score -= 95;
+  }
+  if (/\bin\s+capacity\s+of\b/.test(low)) {
+    if (fk === "funds_provider_capacity") score += 35;
+    if (fk === "designation" || fk === "occupation") score -= 95;
+  }
+  if (/\b(address|adress|addr)\b/.test(low) && fk === "undertakings") {
+    score -= 95;
+  }
+
+  return Math.min(100, score);
 }
 
 const EMPTY_CUSTOM_SYNONYMS: CustomSynonymEntry[] = [];
@@ -1188,7 +1316,7 @@ function detectVerticalKeyValueSheet(
 
   let activeCol = -1;
   let prevRow = -1;
-  let ctxBlock: "" | "remitter" | "nok" = "";
+  let ctxBlock: "" | "remitter" | "funds_provider" | "nok" = "";
   for (const col of columns) {
     const r = col.rowNumber ?? 0;
     if (col.index !== activeCol || (prevRow > 0 && r - prevRow >= 2)) {
@@ -1198,13 +1326,55 @@ function detectVerticalKeyValueSheet(
     prevRow = r;
     const hLow = col.header.replace(/[:：=\s]+$/g, "").trim().toLowerCase();
 
-    if (/\b(remitter|remittance|e[\s-]*remit|sender\s+name|funds?\s+provider)\b/.test(hLow)) {
-      ctxBlock = "remitter";
-      if (/\bname\b/.test(hLow) || /^remitter$/.test(hLow)) {
-        col.mappedFieldKey = "remitter_name";
-        col.confidence = Math.max(col.confidence, 92);
+    if (/\b(funds?\s*provider|in\s+capacity\s+of|funds?\s+from)\b/.test(hLow)) {
+      ctxBlock = "funds_provider";
+      if (/\b(cnic|nic|snic|id)\b/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_cnic";
+        col.confidence = Math.max(col.confidence, 94);
+      } else if (/\b(father|husband|walid)\b/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_father_name";
+        col.confidence = Math.max(col.confidence, 94);
+      } else if (/\b(address|adress|addr)\b/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_address";
+        col.confidence = Math.max(col.confidence, 94);
+      } else if (/\b(mob|phone|cell|contact|tel)\b/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_mobile";
+        col.confidence = Math.max(col.confidence, 94);
+      } else if (/\bcapacity\b/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_capacity";
+        col.confidence = Math.max(col.confidence, 94);
+      } else if (/\bfunds?\s+from\b/.test(hLow)) {
+        col.mappedFieldKey = "funds_from";
+        col.confidence = Math.max(col.confidence, 94);
+      } else if (/\bname\b/.test(hLow) || /funds?\s*provider$/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_name";
+        col.confidence = Math.max(col.confidence, 94);
       }
-      col.section = "Remittance / Remitter";
+      col.section = "Funds Provider Info";
+      continue;
+    }
+    if (/\b(remitter|remittance|e[\s-]*remit|sender\s+name)\b/.test(hLow)) {
+      ctxBlock = "remitter";
+      if (/\b(cnic|nic|snic|id)\b/.test(hLow)) {
+        col.mappedFieldKey = "remitter_cnic";
+        col.confidence = Math.max(col.confidence, 94);
+      } else if (/\b(address|adress|addr)\b/.test(hLow)) {
+        col.mappedFieldKey = "remitter_address";
+        col.confidence = Math.max(col.confidence, 94);
+      } else if (/\b(relat|rishta)\b/.test(hLow)) {
+        col.mappedFieldKey = "remitter_relationship";
+        col.confidence = Math.max(col.confidence, 94);
+      } else if (/\bcountry\b/.test(hLow)) {
+        col.mappedFieldKey = "remitter_country";
+        col.confidence = Math.max(col.confidence, 94);
+      } else if (/\b(mob|phone|cell|contact|tel)\b/.test(hLow)) {
+        col.mappedFieldKey = "remitter_contact";
+        col.confidence = Math.max(col.confidence, 94);
+      } else if (/\bname\b/.test(hLow) || /^remitter$/.test(hLow)) {
+        col.mappedFieldKey = "remitter_name";
+        col.confidence = Math.max(col.confidence, 94);
+      }
+      col.section = "Remittance Info";
       continue;
     }
     if (/\b(next\s*of\s*kin|nominee|nok|waris)\b/.test(hLow)) {
@@ -1227,27 +1397,57 @@ function detectVerticalKeyValueSheet(
     }
     // Reset secondary block context on clear primary/account/branch headers
     if (
-      /\b(account\s*type|product|mandate|title\s*of|customer\s*name|applicant\s*name|father|mother|branch|cnic\s*issue|cnic\s*expiry|opening\s*date|email|date\s*of\s*birth|occupation|employer)\b/.test(hLow)
+      /\b(account\s*type|assan|asaan|current\s*account|saving\s*account|product|mandate|title\s*of|customer\s*name|applicant\s*name|branch|cnic\s*issue|cnic\s*expiry|opening\s*date|email|date\s*of\s*birth|occupation|employer)\b/.test(hLow)
     ) {
       ctxBlock = "";
     }
 
-    // Apply contextual disambiguation for bare labels inside Remitter or Next-of-Kin blocks
+    // Apply contextual disambiguation for bare labels inside Remitter, Funds Provider, or Next-of-Kin blocks
     if (ctxBlock === "remitter") {
-      if (/^(cnic|snic|nic|id(\s*no|\s*number|\s*card)?)$/.test(hLow)) {
+      if (/^(name|full\s*name)$/.test(hLow)) {
+        col.mappedFieldKey = "remitter_name";
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/^(cnic|snic|nic|id(\s*no|\s*number|\s*card)?)$/.test(hLow)) {
         col.mappedFieldKey = "remitter_cnic";
-        col.confidence = Math.max(col.confidence, 90);
+        col.confidence = Math.max(col.confidence, 92);
       } else if (/^(address|adress|present\s*address|current\s*address)$/.test(hLow)) {
         col.mappedFieldKey = "remitter_address";
-        col.confidence = Math.max(col.confidence, 90);
+        col.confidence = Math.max(col.confidence, 92);
       } else if (/^(relationship|relation|rishta)$/.test(hLow)) {
         col.mappedFieldKey = "remitter_relationship";
-        col.confidence = Math.max(col.confidence, 90);
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/^(country|sending\s*country)$/.test(hLow)) {
+        col.mappedFieldKey = "remitter_country";
+        col.confidence = Math.max(col.confidence, 92);
       } else if (/^(mobile|phone|cell|contact|tel)(\s*no|\s*number)?$/.test(hLow)) {
         col.mappedFieldKey = "remitter_contact";
-        col.confidence = Math.max(col.confidence, 90);
+        col.confidence = Math.max(col.confidence, 92);
       }
-      col.section = "Remittance / Remitter";
+      col.section = "Remittance Info";
+    } else if (ctxBlock === "funds_provider") {
+      if (/^(name|full\s*name)$/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_name";
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/^(cnic|snic|nic|id(\s*no|\s*number|\s*card)?)$/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_cnic";
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/^(father(\s*name)?|husband(\s*name)?)$/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_father_name";
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/^(address|adress|present\s*address|current\s*address)$/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_address";
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/^(mobile|phone|cell|contact|tel)(\s*no|\s*number)?$/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_mobile";
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/^(in\s+capacity\s+of|capacity)$/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_capacity";
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/^funds?\s+from$/.test(hLow)) {
+        col.mappedFieldKey = "funds_from";
+        col.confidence = Math.max(col.confidence, 92);
+      }
+      col.section = "Funds Provider Info";
     } else if (ctxBlock === "nok") {
       if (/^(cnic|snic|nic|id(\s*no|\s*number|\s*card)?)$/.test(hLow)) {
         col.mappedFieldKey = "next_of_kin_cnic";
@@ -1264,6 +1464,17 @@ function detectVerticalKeyValueSheet(
       }
       col.section = "Next of Kin / Nominee";
     } else {
+      // Disambiguate secondary / other / residence / office phone labels so they never couple with primary mobile_no
+      if (/\b(other|alternate|alt|secondary|additional|2nd|second|extra)\b/.test(hLow) && /\b(phone|mobile|mob|cell|tel|contact|no|number)\b/.test(hLow)) {
+        col.mappedFieldKey = "alternate_mobile_no";
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/\b(residence|residential|res|home|landline|ptcl)\b/.test(hLow) && /\b(phone|tel|telephone|landline|ptcl|no|number|contact)\b/.test(hLow)) {
+        col.mappedFieldKey = "residence_phone";
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/\b(office|work|business|off|company|employer)\b/.test(hLow) && /\b(phone|tel|telephone|mobile|mob|no|number|contact)\b/.test(hLow)) {
+        col.mappedFieldKey = "office_phone";
+        col.confidence = Math.max(col.confidence, 92);
+      }
       // Fix bare "relationship"/"relation" even when not immediately under a NOK heading
       if (/^(relationship|relation|rishta)$/.test(hLow) && col.mappedFieldKey !== "next_of_kin_relation") {
         col.mappedFieldKey = "next_of_kin_relation";
@@ -1788,6 +1999,7 @@ export async function analyzeExcelWorkbook(
           : getHorizColumns(sp.name, ws, headerRow)
         : [];
     const formSlots = role === "form" ? extractFormSlots(ws, template, bestMasterName, customSynonyms) : [];
+    const formContext = role === "form" ? analyzeFormSheetContext(sp.name, ws) : undefined;
 
     sheets.push({
       name: sp.name,
@@ -1801,9 +2013,16 @@ export async function analyzeExcelWorkbook(
       formulaLinkCount: formulaCount,
       linkedToMaster,
       formSlots,
+      formContext,
       hasMergedCells,
       hasDrawings,
     });
+  }
+
+  // Build quick lookup of read formContext per sheet name so formula tracing understands prose & roles
+  const formContextByName = new Map<string, FormSheetContextProfile>();
+  for (const s of sheets) {
+    if (s.formContext) formContextByName.set(s.name, s.formContext);
   }
 
   // Trace formula links on every Form sheet back to Master Data sheet cells (vertical KV) AND columns (horizontal tables)
@@ -1811,6 +2030,8 @@ export async function analyzeExcelWorkbook(
   const formsByMasterCol = new Map<number, Set<string>>();
   const tracedLabelsByMasterCell = new Map<string, Set<string>>();
   const formsByMasterCell = new Map<string, Set<string>>();
+  const tracedContextsByMasterCol = new Map<number, FormSentenceContext[]>();
+  const tracedContextsByMasterCell = new Map<string, FormSentenceContext[]>();
 
   const addToMapSet = <K,>(map: Map<K, Set<string>>, key: K, val: string) => {
     let set = map.get(key);
@@ -1820,11 +2041,22 @@ export async function analyzeExcelWorkbook(
     }
     set.add(val);
   };
+  const addContextToMap = <K,>(map: Map<K, FormSentenceContext[]>, key: K, ctx: FormSentenceContext) => {
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    if (list.length >= 6) return;
+    if (list.some((x) => x.sheetName === ctx.sheetName && x.sentence === ctx.sentence)) return;
+    list.push(ctx);
+  };
 
   for (const sp of sheetPaths) {
     if (sp.name === bestMasterName) continue;
     const ws = wb.Sheets[sp.name];
     if (!ws) continue;
+    const sheetCtx = formContextByName.get(sp.name);
     const fMap = formulasBySheet.get(sp.name);
     const processFormulaCell = (addr: string, formula: string) => {
       const refCols = extractMasterColRefsFromFormula(formula, bestMasterName);
@@ -1835,16 +2067,29 @@ export async function analyzeExcelWorkbook(
       for (const cellRef of refCells) {
         addToMapSet(formsByMasterCell, cellRef, sp.name);
       }
-      // Only trace human form label when the formula unambiguously references ONE cell or ONE Master column
+      // Only trace human form label & sentence context when formula unambiguously points to ONE cell/column
       try {
         const decoded = XLSX.utils.decode_cell(addr);
         const nearbyLabel = findNearbyFormLabel(ws, decoded.r, decoded.c);
-        if (!nearbyLabel) return;
-        if (refCells.length === 1) {
-          addToMapSet(tracedLabelsByMasterCell, refCells[0], nearbyLabel);
+        if (nearbyLabel) {
+          if (refCells.length === 1) {
+            addToMapSet(tracedLabelsByMasterCell, refCells[0], nearbyLabel);
+          }
+          if (refCols.length === 1) {
+            addToMapSet(tracedLabelsByMasterCol, refCols[0], nearbyLabel);
+          }
         }
-        if (refCols.length === 1) {
-          addToMapSet(tracedLabelsByMasterCol, refCols[0], nearbyLabel);
+        if (sheetCtx && (refCells.length === 1 || refCols.length === 1)) {
+          const sentCtx = extractCellSentenceContext(sp.name, ws, decoded.r, decoded.c, sheetCtx);
+          if (sentCtx) {
+            sheetCtx.sentenceLinkCount += 1;
+            if (refCells.length === 1) {
+              addContextToMap(tracedContextsByMasterCell, refCells[0], sentCtx);
+            }
+            if (refCols.length === 1) {
+              addContextToMap(tracedContextsByMasterCol, refCols[0], sentCtx);
+            }
+          }
         }
       } catch {
         // Ignore malformed cell address
@@ -1863,6 +2108,28 @@ export async function analyzeExcelWorkbook(
     }
   }
 
+  const pickConsensusRole = (contexts?: FormSentenceContext[]): FormEntityRole | undefined => {
+    if (!contexts || contexts.length === 0) return undefined;
+    const counts = new Map<FormEntityRole, number>();
+    for (const ctx of contexts) {
+      counts.set(ctx.expectedRole, (counts.get(ctx.expectedRole) ?? 0) + 1);
+    }
+    // If all contexts agree on a single non-customer entity role, return it strictly
+    const nonCustomer = Array.from(counts.keys()).filter((r) => r !== "customer");
+    if (nonCustomer.length === 1 && !counts.has("customer")) {
+      return nonCustomer[0];
+    }
+    let bestRole: FormEntityRole | undefined;
+    let bestCount = 0;
+    for (const [role, cnt] of counts.entries()) {
+      if (cnt > bestCount) {
+        bestRole = role;
+        bestCount = cnt;
+      }
+    }
+    return bestRole;
+  };
+
   const masterSheet = sheets.find((s) => s.name === bestMasterName) || sheets[0];
   if (masterSheet) {
     const isVert = masterSheet.layoutKind === "vertical-kv";
@@ -1870,18 +2137,76 @@ export async function analyzeExcelWorkbook(
       const cellKey = col.valueCellAddress ? col.valueCellAddress.toUpperCase() : "";
       const traced = isVert && cellKey ? tracedLabelsByMasterCell.get(cellKey) : tracedLabelsByMasterCol.get(col.index);
       const formsSet = isVert && cellKey ? formsByMasterCell.get(cellKey) : formsByMasterCol.get(col.index);
+      const contexts = isVert && cellKey ? tracedContextsByMasterCell.get(cellKey) : tracedContextsByMasterCol.get(col.index);
       const labels = traced && traced.size > 0 ? Array.from(traced).slice(0, 8) : col.tracedFormLabels;
       const referencedByForms = formsSet && formsSet.size > 0 ? Array.from(formsSet) : undefined;
+      const expectedEntityRole = pickConsensusRole(contexts);
 
-      // ALWAYS inspect linked Form-sheet labels to fix rough, cryptic, or mis-mapped Data sheet labels
+      // ALWAYS inspect linked Form-sheet labels, full prose sentences, AND sheet purposes
+      // to intelligently separate Customer vs Funds Provider vs Remitter vs Next of Kin!
       let mappedFieldKey = col.mappedFieldKey;
       let confidence = col.confidence;
       let aiFormCorrected = Boolean(col.aiFormCorrected);
-      const isSectionLockedSecondary =
-        col.section === "Remittance / Remitter" &&
-        /^(remitter_|remittance_)/.test(mappedFieldKey || "");
+      let inferredSection = col.section;
 
-      if (!col.isFormulaColumn && !isSectionLockedSecondary && labels && labels.length > 0) {
+      const isSectionLockedSecondary =
+        ((col.section === "Remittance Info" || col.section === "Remittance / Remitter") &&
+          /^(remitter_|remittance_)/.test(mappedFieldKey || "")) ||
+        (col.section === "Funds Provider Info" &&
+          /^(funds_provider_|funds_from$)/.test(mappedFieldKey || ""));
+
+      // Observe Form sheets consuming this cell using BOTH tab names AND line-by-line prose purpose/sentence roles
+      if (!col.isFormulaColumn && !isSectionLockedSecondary && referencedByForms && referencedByForms.length > 0) {
+        const allRemit =
+          expectedEntityRole === "remitter" ||
+          referencedByForms.every((nm) => {
+            const fc = formContextByName.get(nm);
+            return /(remit|remittance|e[\s-]*remit)/i.test(nm) || fc?.formPurpose === "remittance";
+          });
+        const allProvider =
+          expectedEntityRole === "funds-provider" ||
+          referencedByForms.every((nm) => {
+            const fc = formContextByName.get(nm);
+            return (
+              /(funds?\s*provider|provider\s*app|family\s*funds?|unemploy|student|minor|dependent)/i.test(nm) ||
+              fc?.formPurpose === "funds-provider"
+            );
+          });
+        const allNok = expectedEntityRole === "nok";
+        const hLowRef = col.header.replace(/[:：=\s]+$/g, "").trim().toLowerCase();
+        const slotHint = contexts?.[0]?.expectedSlot;
+
+        if (allRemit && !allProvider) {
+          inferredSection = "Remittance Info";
+          if (/^(name|full\s*name)$/.test(hLowRef) || (slotHint === "name" && !mappedFieldKey)) { mappedFieldKey = "remitter_name"; aiFormCorrected = true; }
+          else if (/^(cnic|snic|nic|id(\s*no|\s*number|\s*card)?)$/.test(hLowRef) || (slotHint === "cnic" && !mappedFieldKey)) { mappedFieldKey = "remitter_cnic"; aiFormCorrected = true; }
+          else if (/^(address|adress|addr)$/.test(hLowRef) || (slotHint === "address" && !mappedFieldKey)) { mappedFieldKey = "remitter_address"; aiFormCorrected = true; }
+          else if (/^(relationship|relation|rishta)$/.test(hLowRef) || (slotHint === "relationship" && !mappedFieldKey)) { mappedFieldKey = "remitter_relationship"; aiFormCorrected = true; }
+          else if (/^(country|sending\s*country)$/.test(hLowRef) || (slotHint === "country" && !mappedFieldKey)) { mappedFieldKey = "remitter_country"; aiFormCorrected = true; }
+          else if (/^(mobile|phone|cell|contact|tel)(\s*no|\s*number)?$/.test(hLowRef) || (slotHint === "mobile" && !mappedFieldKey)) { mappedFieldKey = "remitter_contact"; aiFormCorrected = true; }
+        } else if (allProvider && !allRemit) {
+          inferredSection = "Funds Provider Info";
+          if (/^(name|full\s*name)$/.test(hLowRef) || (slotHint === "name" && !mappedFieldKey)) { mappedFieldKey = "funds_provider_name"; aiFormCorrected = true; }
+          else if (/^(cnic|snic|nic|id(\s*no|\s*number|\s*card)?)$/.test(hLowRef) || (slotHint === "cnic" && !mappedFieldKey)) { mappedFieldKey = "funds_provider_cnic"; aiFormCorrected = true; }
+          else if (/^(father(\s*name)?|husband(\s*name)?)$/.test(hLowRef) || (slotHint === "father_name" && !mappedFieldKey)) { mappedFieldKey = "funds_provider_father_name"; aiFormCorrected = true; }
+          else if (/^(address|adress|addr)$/.test(hLowRef) || (slotHint === "address" && !mappedFieldKey)) { mappedFieldKey = "funds_provider_address"; aiFormCorrected = true; }
+          else if (/^(mobile|phone|cell|contact|tel)(\s*no|\s*number)?$/.test(hLowRef) || (slotHint === "mobile" && !mappedFieldKey)) { mappedFieldKey = "funds_provider_mobile"; aiFormCorrected = true; }
+          else if (/^(in\s+capacity\s+of|capacity)$/.test(hLowRef) || (slotHint === "capacity" && !mappedFieldKey)) { mappedFieldKey = "funds_provider_capacity"; aiFormCorrected = true; }
+          else if (/^funds?\s+from$/.test(hLowRef) || (slotHint === "funds_from" && !mappedFieldKey)) { mappedFieldKey = "funds_from"; aiFormCorrected = true; }
+        } else if (allNok && !mappedFieldKey) {
+          if (/^(name|full\s*name)$/.test(hLowRef) || slotHint === "name") { mappedFieldKey = "next_of_kin_name"; aiFormCorrected = true; }
+          else if (/^(cnic|snic|nic|id(\s*no|\s*number|\s*card)?)$/.test(hLowRef) || slotHint === "cnic") { mappedFieldKey = "next_of_kin_cnic"; aiFormCorrected = true; }
+          else if (/^(relationship|relation|rishta)$/.test(hLowRef) || slotHint === "relationship") { mappedFieldKey = "next_of_kin_relationship"; aiFormCorrected = true; }
+          else if (/^(mobile|phone|cell|contact|tel)(\s*no|\s*number)?$/.test(hLowRef) || slotHint === "mobile") { mappedFieldKey = "next_of_kin_contact"; aiFormCorrected = true; }
+        }
+      }
+
+      const stillLocked =
+        isSectionLockedSecondary ||
+        inferredSection === "Remittance Info" ||
+        inferredSection === "Funds Provider Info";
+
+      if (!col.isFormulaColumn && !stillLocked && labels && labels.length > 0) {
         let bestFormKey = "";
         let bestFormScore = 0;
         for (const lbl of labels) {
@@ -1914,7 +2239,9 @@ export async function analyzeExcelWorkbook(
         }
       }
       const finalSection =
-        !aiFormCorrected && col.section && col.section !== "Other Fields"
+        inferredSection === "Remittance Info" || inferredSection === "Funds Provider Info"
+          ? inferredSection
+          : !aiFormCorrected && col.section && col.section !== "Other Info" && col.section !== "Other Fields"
           ? col.section
           : classifyFieldSection(mappedFieldKey, col.header);
       return {
@@ -1924,6 +2251,8 @@ export async function analyzeExcelWorkbook(
         section: finalSection,
         aiFormCorrected,
         tracedFormLabels: labels,
+        tracedFormContexts: contexts && contexts.length > 0 ? contexts : undefined,
+        expectedEntityRole,
         referencedByForms,
       };
     });

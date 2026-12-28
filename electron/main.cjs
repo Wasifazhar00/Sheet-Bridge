@@ -9,6 +9,62 @@ const APP_PROTOCOL = "app";
 const APP_HOST = "sheetbridge";
 const DIST_DIR = path.join(__dirname, "..", "dist");
 
+// Compute portable folder synchronously BEFORE Electron initializes Chromium profile/storage
+// so IndexedDB, localStorage, cache, and temp files NEVER leak into C:\Users\...\AppData.
+function ensureDirSyncEarly(dirPath) {
+  if (!fs.existsSync(dirPath)) {
+    fs.mkdirSync(dirPath, { recursive: true });
+  }
+  return dirPath;
+}
+
+function isWritableDirEarly(dirPath) {
+  try {
+    ensureDirSyncEarly(dirPath);
+    const probe = path.join(dirPath, `.write-test-${process.pid}`);
+    fs.writeFileSync(probe, "ok");
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolvePortableBaseDir() {
+  if (process.env.PORTABLE_EXECUTABLE_DIR && fs.existsSync(process.env.PORTABLE_EXECUTABLE_DIR)) {
+    return process.env.PORTABLE_EXECUTABLE_DIR;
+  }
+  if (app.isPackaged) {
+    return path.dirname(app.getPath("exe"));
+  }
+  return process.cwd();
+}
+
+const PORTABLE_ROOT_CANDIDATE = path.join(resolvePortableBaseDir(), "SheetBridge-Data");
+let INITIAL_PORTABLE_DIR = PORTABLE_ROOT_CANDIDATE;
+let INITIAL_IS_NEXT_TO_EXE = true;
+
+if (isWritableDirEarly(PORTABLE_ROOT_CANDIDATE)) {
+  const browserDataDir = ensureDirSyncEarly(path.join(PORTABLE_ROOT_CANDIDATE, "browser-data"));
+  const portableCacheDir = ensureDirSyncEarly(path.join(PORTABLE_ROOT_CANDIDATE, "cache"));
+  const portableTempDir = ensureDirSyncEarly(path.join(PORTABLE_ROOT_CANDIDATE, "temp"));
+  app.setPath("userData", browserDataDir);
+  app.setPath("sessionData", browserDataDir);
+  app.setPath("temp", portableTempDir);
+  app.commandLine.appendSwitch("disk-cache-dir", portableCacheDir);
+  // Clean any leftover temp print/export files from previous crashed sessions
+  try {
+    for (const entry of fs.readdirSync(portableTempDir)) {
+      fs.unlinkSync(path.join(portableTempDir, entry));
+    }
+  } catch {
+    // Ignore stale temp cleanup errors
+  }
+} else {
+  INITIAL_IS_NEXT_TO_EXE = false;
+  INITIAL_PORTABLE_DIR = path.join(app.getPath("userData"), "SheetBridge-Data");
+}
+
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -77,26 +133,13 @@ function isWritableDir(dirPath) {
 function getPortableDirs() {
   if (cachedPortableDirs) return cachedPortableDirs;
 
-  const exeDir =
-    process.env.PORTABLE_EXECUTABLE_DIR && fs.existsSync(process.env.PORTABLE_EXECUTABLE_DIR)
-      ? process.env.PORTABLE_EXECUTABLE_DIR
-      : app.isPackaged
-      ? path.dirname(app.getPath("exe"))
-      : process.cwd();
-
-  const preferredRoot = path.join(exeDir, "SheetBridge-Data");
-  let dataDir = preferredRoot;
-  let isNextToExe = true;
-
-  if (!isWritableDir(preferredRoot)) {
-    // Fallback only if launched from a protected read-only location (e.g. Program Files)
-    dataDir = path.join(app.getPath("userData"), "SheetBridge-Data");
-    ensureDir(dataDir);
-    isNextToExe = false;
-  }
+  const dataDir = ensureDir(INITIAL_PORTABLE_DIR);
+  const isNextToExe = INITIAL_IS_NEXT_TO_EXE;
 
   cachedPortableDirs = {
     dataDir,
+    browserDataDir: ensureDir(path.join(dataDir, "browser-data")),
+    tempDir: ensureDir(path.join(dataDir, "temp")),
     masterDir: ensureDir(path.join(dataDir, "master")),
     learningDir: ensureDir(path.join(dataDir, "learning")),
     backupsDir: ensureDir(path.join(dataDir, "backups")),
@@ -105,6 +148,14 @@ function getPortableDirs() {
   };
 
   return cachedPortableDirs;
+}
+
+function getPortableTempFile(prefix, ext) {
+  try {
+    return path.join(getPortableDirs().tempDir, `${prefix}${ext}`);
+  } catch {
+    return path.join(os.tmpdir(), `${prefix}${ext}`);
+  }
 }
 
 function registerLocalDistProtocol() {
@@ -426,9 +477,9 @@ async function renderHtmlJobsToPdfFiles(jobs = []) {
   let printWin = null;
   let tempHtml = null;
   try {
-    tempHtml = path.join(
-      os.tmpdir(),
-      `sheetbridge_print_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.html`
+    tempHtml = getPortableTempFile(
+      `sheetbridge_print_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      ".html"
     );
     printWin = new BrowserWindow({
       show: false,
@@ -482,7 +533,7 @@ ipcMain.handle("sheetbridge:print-html", async (_event, payload) => {
   let printWin = null;
   let tempHtml = null;
   try {
-    tempHtml = path.join(os.tmpdir(), `sheetbridge_printview_${process.pid}_${Date.now()}.html`);
+    tempHtml = getPortableTempFile(`sheetbridge_printview_${process.pid}_${Date.now()}`, ".html");
     await fs.promises.writeFile(tempHtml, String(payload?.html || ""), "utf8");
     printWin = new BrowserWindow({
       show: false,
@@ -556,9 +607,9 @@ ipcMain.handle("sheetbridge:export-pdf", async (_event, payload) => {
 async function runPowerShell(script, extraEnv = {}, timeoutMs = 60000) {
   let tempPs1 = null;
   try {
-    tempPs1 = path.join(
-      os.tmpdir(),
-      `sheetbridge_ps_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.ps1`
+    tempPs1 = getPortableTempFile(
+      `sheetbridge_ps_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      ".ps1"
     );
     await fs.promises.writeFile(tempPs1, "\uFEFF" + String(script || ""), "utf8");
     return await new Promise((resolve) => {
@@ -729,8 +780,8 @@ ipcMain.handle("sheetbridge:preview-pdf-native-excel", async (_event, payload) =
   }
 
   const stamp = `${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const tempXlsx = path.join(os.tmpdir(), `sheetbridge_preview_${stamp}.xlsx`);
-  const tempPdf = path.join(os.tmpdir(), `sheetbridge_preview_${stamp}.pdf`);
+  const tempXlsx = getPortableTempFile(`sheetbridge_preview_${stamp}`, ".xlsx");
+  const tempPdf = getPortableTempFile(`sheetbridge_preview_${stamp}`, ".pdf");
   try {
     const sheetNames = Array.isArray(payload?.sheetNames)
       ? payload.sheetNames.map((s) => String(s)).filter(Boolean)
@@ -803,7 +854,7 @@ ipcMain.handle("sheetbridge:export-pdf-native-excel", async (_event, payload) =>
       ? payload.sheetNames.map((s) => String(s)).filter(Boolean)
       : [];
 
-    tempXlsx = path.join(os.tmpdir(), `sheetbridge_native_${process.pid}_${Date.now()}.xlsx`);
+    tempXlsx = getPortableTempFile(`sheetbridge_native_${process.pid}_${Date.now()}`, ".xlsx");
     await fs.promises.writeFile(tempXlsx, Buffer.from(payload?.data || []));
 
     const res = await runExcelPdfExportJobs(
@@ -873,7 +924,7 @@ ipcMain.handle("sheetbridge:export-batch-pdfs-native-excel", async (_event, payl
       const pdfPath = resolveInsideDir(outDir, safePdfName);
       const xlsxPath = saveCopies
         ? resolveInsideDir(outDir, safeXlsxName)
-        : path.join(os.tmpdir(), `sheetbridge_batch_${process.pid}_${Date.now()}_${i}.xlsx`);
+        : getPortableTempFile(`sheetbridge_batch_${process.pid}_${Date.now()}_${i}`, ".xlsx");
 
       await fs.promises.writeFile(xlsxPath, Buffer.from(item.data || []));
       if (!saveCopies) tempFiles.push(xlsxPath);

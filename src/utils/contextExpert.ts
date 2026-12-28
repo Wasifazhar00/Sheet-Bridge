@@ -12,6 +12,8 @@ import {
   detectProviderIsBusiness,
   type AccountPacketType,
 } from "./accountPacketRules";
+import { classifyApplicantStatus } from "./formContextReader";
+import { reasonLikeHumanBankOfficer } from "./humanReasoningMind";
 import { classifyValueEntity } from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
 import {
@@ -1195,7 +1197,142 @@ export function auditWorkbookFillWithMiniBrain(params: {
     }
   }
 
-  // 2. Form-Study & Account Packet Consistency Check
+  // 2. Form-Study, Sentence-Context Role Checks & Minor/Major/Dependent Funding Intelligence
+  const applicantStatus = classifyApplicantStatus(extractedValues);
+  const primaryNameNorm = normText(
+    (extractedValues.name_as_per_cnic || extractedValues.title_of_account || "").trim()
+  );
+  const primaryCnicDigits = (extractedValues.identity_no || "").replace(/\D/g, "");
+
+  for (const col of colsToAudit) {
+    if (col.isFormulaColumn) continue;
+    const fieldKey = (col.mappedFieldKey || "").trim();
+    const cellRef =
+      masterSheet?.layoutKind === "vertical-kv" && col.valueCellAddress
+        ? col.valueCellAddress
+        : col.letter;
+    const value = (extractedValues[fieldKey] || "").trim();
+    const role = col.expectedEntityRole;
+    const sampleCtx = col.tracedFormContexts?.[0];
+    if (!role || !sampleCtx) continue;
+
+    const isPrimaryCustomerKey =
+      /^(name_as_per_cnic|title_of_account|identity_no|father_husband_name|present_address|permanent_address|mobile_no)$/.test(
+        fieldKey
+      );
+    const isFpKey = /^(funds_provider_|funds_from$)/.test(fieldKey);
+    const isRemitKey = /^(remitter_|remittance_)/.test(fieldKey);
+    const snippet = `"${sampleCtx.sentence.slice(0, 96)}" (${sampleCtx.sheetName})`;
+
+    if (role === "funds-provider") {
+      if (isPrimaryCustomerKey) {
+        add({
+          id: `ctx-role-fp-map-${cellRef}`,
+          severity: "error",
+          category: "form-study",
+          title: `Customer field lands in Funds Provider line`,
+          detail: `Excel "${col.header}" (${cellRef}) is mapped to "${fieldKey}", but Form line reads: ${snippet}. Remap it to a Funds Provider field.`,
+          cellRef,
+          colHeader: col.header,
+          fieldKey,
+          writtenValue: value,
+          canSkipMapping: true,
+        });
+      } else if (value && isFpKey) {
+        const valDigits = value.replace(/\D/g, "");
+        if (
+          (fieldKey === "funds_provider_name" && primaryNameNorm && normText(value) === primaryNameNorm) ||
+          (fieldKey === "funds_provider_cnic" && primaryCnicDigits.length === 13 && valDigits === primaryCnicDigits)
+        ) {
+          add({
+            id: `ctx-role-fp-dup-${cellRef}`,
+            severity: "error",
+            category: "value-role",
+            title: `Customer's own value in Funds Provider slot`,
+            detail: `"${value}" matches the applicant's own info, but Form line reads: ${snippet}. Verify who is actually providing the funds.`,
+            cellRef,
+            colHeader: col.header,
+            fieldKey,
+            writtenValue: value,
+            canClearField: true,
+          });
+        }
+      }
+    } else if (role === "remitter") {
+      if (isPrimaryCustomerKey) {
+        add({
+          id: `ctx-role-rm-map-${cellRef}`,
+          severity: "error",
+          category: "form-study",
+          title: `Customer field lands in Remitter line`,
+          detail: `Excel "${col.header}" (${cellRef}) is mapped to "${fieldKey}", but Form line reads: ${snippet}. Remap it to a Remitter field.`,
+          cellRef,
+          colHeader: col.header,
+          fieldKey,
+          writtenValue: value,
+          canSkipMapping: true,
+        });
+      } else if (value && isRemitKey) {
+        const valDigits = value.replace(/\D/g, "");
+        if (
+          (fieldKey === "remitter_name" && primaryNameNorm && normText(value) === primaryNameNorm) ||
+          (fieldKey === "remitter_cnic" && primaryCnicDigits.length === 13 && valDigits === primaryCnicDigits)
+        ) {
+          add({
+            id: `ctx-role-rm-dup-${cellRef}`,
+            severity: "error",
+            category: "value-role",
+            title: `Customer's own value in Remitter slot`,
+            detail: `"${value}" matches the applicant's own info, but Form line reads: ${snippet}. Confirm the overseas Remitter details.`,
+            cellRef,
+            colHeader: col.header,
+            fieldKey,
+            writtenValue: value,
+            canClearField: true,
+          });
+        }
+      }
+    } else if (role === "customer" && (isFpKey || isRemitKey)) {
+      add({
+        id: `ctx-role-cust-map-${cellRef}`,
+        severity: "error",
+        category: "form-study",
+        title: `Secondary person mapped into Customer form line`,
+        detail: `Excel "${col.header}" (${cellRef}) is mapped to "${fieldKey}", but Form line reads: ${snippet}. Customer lines should receive the customer's own info.`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canSkipMapping: true,
+      });
+    }
+  }
+
+  // Minor vs Major & Unemployed / Student / Housewife funding context check
+  if (applicantStatus.needsFundsProvider) {
+    const missingFp: string[] = [];
+    if (!(extractedValues.funds_provider_name || "").trim()) missingFp.push("Funds Provider Name");
+    if (!(extractedValues.funds_provider_cnic || "").trim()) missingFp.push("Funds Provider CNIC");
+    if (missingFp.length > 0) {
+      add({
+        id: "ctx-dependent-needs-fp",
+        severity: "warning",
+        category: "form-study",
+        title: `Dependent applicant needs Funds Provider info`,
+        detail: `Profile reads as ${applicantStatus.labels.join(" · ")}. Missing ${missingFp.join(" & ")} — add the major earning parent/spouse/guardian providing funds.`,
+      });
+    }
+    if (applicantStatus.isMinor && packetType && packetType !== "joint-minor-eos") {
+      add({
+        id: "ctx-minor-packet-mismatch",
+        severity: "warning",
+        category: "form-study",
+        title: `Minor applicant (${applicantStatus.ageYears} yrs) on non-Minor packet`,
+        detail: `Applicant is under 18. Switch Account Type to "Joint Minor / Dependent (E/S)" so Guardian/Funds Provider forms stay included.`,
+      });
+    }
+  }
+
   if (packetType && detectedPacket !== packetType && Object.values(extractedValues).some((v) => v.trim())) {
     const hasExplicitType = Boolean(
       (extractedValues.account_type || "").trim() || (extractedValues.occupation || "").trim()
@@ -1212,28 +1349,52 @@ export function auditWorkbookFillWithMiniBrain(params: {
   }
 
   if (activeFormSheetNames && activeFormSheetNames.size > 0 && packetType) {
+    const sheetByName = new Map(profile.sheets.map((s) => [s.name, s]));
     const names = Array.from(activeFormSheetNames);
     if (packetType !== "remittance") {
-      const remit = names.filter((n) => /(remit|remittance|e[\s-]*remit)/i.test(n));
+      const remit = names.filter(
+        (n) =>
+          /(remit|remittance|e[\s-]*remit)/i.test(n) ||
+          sheetByName.get(n)?.formContext?.formPurpose === "remittance"
+      );
       if (remit.length > 0) {
         add({
           id: `form-remit-extra`,
           severity: "warning",
           category: "form-study",
           title: `Remittance form selected on ${ACCOUNT_PACKET_LABELS[packetType]}`,
-          detail: `"${remit.join(", ")}" is normally used only for Home Remittance accounts.`,
+          detail: `"${remit.join(", ")}" reads as a Home Remittance form — normally used only for Remittance accounts.`,
         });
       }
     }
     if (packetType === "salaried" || packetType === "asaan") {
-      const visit = names.filter((n) => /(visit\s*report|business\s*visit)/i.test(n));
+      const visit = names.filter(
+        (n) =>
+          /(visit\s*report|business\s*visit)/i.test(n) ||
+          sheetByName.get(n)?.formContext?.formPurpose === "business-visit"
+      );
       if (visit.length > 0) {
         add({
           id: `form-visit-extra`,
           severity: "warning",
           category: "form-study",
           title: `Business Visit Report selected on ${ACCOUNT_PACKET_LABELS[packetType]}`,
-          detail: `"${visit.join(", ")}" is normally required only for Business / Self-Employed accounts.`,
+          detail: `"${visit.join(", ")}" reads as a Business Visit Report — normally required only for Business / Self-Employed accounts.`,
+        });
+      }
+    }
+    if (applicantStatus.isMajor && applicantStatus.isIndependentEarner) {
+      const depForms = names.filter((n) => {
+        const p = sheetByName.get(n)?.formContext?.formPurpose;
+        return p === "funds-provider" || p === "dependent-declaration";
+      });
+      if (depForms.length > 0 && packetType !== "joint-minor-eos") {
+        add({
+          id: `form-fp-on-earner`,
+          severity: "info",
+          category: "form-study",
+          title: `Funds Provider / Dependent form on earning adult`,
+          detail: `Applicant reads as ${applicantStatus.labels.join(" · ")}, while "${depForms.join(", ")}" is normally for minor, student, housewife, or unemployed applicants.`,
         });
       }
     }
@@ -1254,8 +1415,24 @@ export function auditWorkbookFillWithMiniBrain(params: {
     });
   }
 
+  const humanReport = reasonLikeHumanBankOfficer(extractedValues, {
+    packetType,
+    activeFormSheetNames,
+  });
+  for (const t of humanReport.thoughts) {
+    if (findings.some((f) => f.title === t.title)) continue;
+    add({
+      id: t.id,
+      severity: t.severity,
+      category: t.topic === "account-type" ? "form-study" : "value-role",
+      title: t.title,
+      detail: t.detail,
+      fieldKey: t.fieldKey,
+    });
+  }
+
   const rank = { error: 0, warning: 1, info: 2 };
-  const sorted = findings.sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, 12);
+  const sorted = findings.sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, 14);
   const errCount = sorted.filter((f) => f.severity === "error").length;
   const warnCount = sorted.filter((f) => f.severity === "warning").length;
 
@@ -1270,9 +1447,11 @@ export function auditWorkbookFillWithMiniBrain(params: {
 
   return {
     verdict,
+    humanNarrative: humanReport.narrative,
+    suggestedPacketType: humanReport.suggestedPacketType,
     checkedCells,
     linkedFormSheets,
-    detectedPacketLabel: ACCOUNT_PACKET_LABELS[detectedPacket],
+    detectedPacketLabel: ACCOUNT_PACKET_LABELS[humanReport.suggestedPacketType],
     findings: sorted,
     auditedAt: new Date().toISOString(),
   };

@@ -1333,6 +1333,39 @@ export function extractFieldsFromDocument(
     );
   }
 
+  // Guard address fields against bare occupation words (e.g. "LABOUR", "SALARIED", "SERVICES")
+  // or boilerplate declaration phrases (e.g. "I/We hereby undertake that...")
+  const BARE_OCCUPATION_RE =
+    /^(labour|labor|salaried|salary|services?|business|self[\s-]*employed|farmer|agriculture|student|house\s*wife|housewife|unemployed|pensioner|retired|private|govt|government|employee|shopkeeper|driver|mason|tailor|mechanic|electrician|plumber|carpenter|guard|peon|clerk|teacher|doctor|engineer|none|nil|n\/?a)$/i;
+  const UNDERTAKING_BOILERPLATE_RE =
+    /\b(i\s*\/?\s*we\s+hereby\s+(undertake|declare|confirm|agree|solemnly)|hereby\s+undertake\s+that|terms\s+and\s+conditions)\b/i;
+  const addrKeys = [
+    "present_address",
+    "permanent_address",
+    "business_address",
+    "employer_address",
+    "funds_provider_address",
+    "remitter_address",
+  ];
+  for (const ak of addrKeys) {
+    const val = (rowValues[ak] ?? "").trim();
+    if (!val) continue;
+    if (BARE_OCCUPATION_RE.test(val) || UNDERTAKING_BOILERPLATE_RE.test(val)) {
+      rowValues[ak] = "";
+      finalFields = finalFields.map((f) =>
+        f.key === ak
+          ? {
+              ...f,
+              value: "",
+              aiReason: BARE_OCCUPATION_RE.test(val)
+                ? `Rejected occupation word "${val}" from address field`
+                : "Rejected declaration/undertaking text from address field",
+            }
+          : f
+      );
+    }
+  }
+
   return {
     templateId: template.id,
     templateName: template.name,
