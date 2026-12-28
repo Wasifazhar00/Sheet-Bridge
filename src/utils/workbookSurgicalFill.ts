@@ -13,9 +13,16 @@ import { classifyBankingValue, isMappingBlockedByMemory } from "./contextExpert"
 import { explainFieldToLabel } from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
 import {
+  cleanAddressText,
+  formatDateDMY,
   hasCombinedBranchCodeAndName,
+  isAccountTitleLabel,
+  isOpeningDateLabel,
+  isPresentAddressLine1Label,
+  isPresentAddressLine2Label,
   isPureBranchCode,
   parseFlexibleDate,
+  splitAddressIntoTwoLines,
   splitBranchCodeAndName,
 } from "./validation";
 import {
@@ -356,6 +363,33 @@ function enableFullCalcOnLoad(workbookXml: string): string {
   return workbookXml.replace(/<\/workbook>/i, '<calcPr fullCalcOnLoad="1"/></workbook>');
 }
 
+/**
+ * Strips stale cached `<v>` results (and cached `t="str"` / `t="b"` / `t="e"`) from Form-sheet
+ * formula cells that reference the updated Master Data Sheet. Keeps the `<f>` formula, styles,
+ * borders, widths, heights, drawings, and print areas completely untouched while ensuring viewers
+ * (Excel, WPS, LibreOffice, SheetJS) recompute fresh values instead of showing old customer caches.
+ */
+function clearStaleMasterFormulaCaches(sheetXml: string, masterSheetName: string): { xml: string; cleared: number } {
+  if (!masterSheetName || !sheetXml.includes("<f")) return { xml: sheetXml, cleared: 0 };
+  const escaped = masterSheetName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const refRe = new RegExp(`(?:'${escaped}'|${escaped})!`, "i");
+  let cleared = 0;
+
+  const xml = sheetXml.replace(/<c\b([^>]*)>([\s\S]*?)<\/c>/gi, (full, attrs: string, inner: string) => {
+    const fMatch = /<f\b[^>]*>([\s\S]*?)<\/f>/i.exec(inner);
+    if (!fMatch) return full;
+    const decodedExpr = decodeXmlEntities(fMatch[1]);
+    if (!refRe.test(decodedExpr)) return full;
+    if (!/<v\b/i.test(inner)) return full;
+    const nextInner = inner.replace(/<v\b[^>]*>[\s\S]*?<\/v>|<v\b[^>]*\/>/gi, "");
+    const nextAttrs = attrs.replace(/\s+t="(?:str|inlineStr|s|b|e)"/gi, "");
+    cleared += 1;
+    return `<c${nextAttrs}>${nextInner}</c>`;
+  });
+
+  return { xml, cleared };
+}
+
 const XML_ENTITY_MAP: Record<string, string> = {
   "&amp;": "&",
   "&lt;": "<",
@@ -366,6 +400,8 @@ const XML_ENTITY_MAP: Record<string, string> = {
 
 function decodeXmlEntities(text: string): string {
   return text
+    .replace(/_x000[da]_/gi, "\n")
+    .replace(/_x0009_/gi, " ")
     .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
       const code = parseInt(hex, 16);
       return Number.isFinite(code) ? String.fromCodePoint(code) : _m;
@@ -435,14 +471,14 @@ function getPlainCellValue(cellXml: string, sharedStrings: string[]): string {
   const isShared = /\bt="s"/i.test(cellXml);
   if (isShared) {
     const vMatch = cellXml.match(/<v>(\d+)<\/v>/i);
-    if (vMatch) return (sharedStrings[parseInt(vMatch[1], 10)] ?? "").trim();
+    if (vMatch) return (sharedStrings[parseInt(vMatch[1], 10)] ?? "").replace(/_x000[da]_/gi, " ").trim();
   }
   const tMatch = cellXml.match(/<t[^>]*>([\s\S]*?)<\/t>/i);
   if (tMatch) {
-    return decodeXmlEntities(tMatch[1]).trim();
+    return decodeXmlEntities(tMatch[1]).replace(/\s+/g, " ").trim();
   }
   const vMatch = cellXml.match(/<v>([\s\S]*?)<\/v>/i);
-  return vMatch ? vMatch[1].trim() : "";
+  return vMatch ? decodeXmlEntities(vMatch[1]).trim() : "";
 }
 
 /**
@@ -705,7 +741,7 @@ export async function detectPrimaryFormulaSourceRow(
         const formulaRe = /<f\b[^>]*>([\s\S]*?)<\/f>/gi;
         let fm: RegExpExecArray | null;
         while ((fm = formulaRe.exec(xml)) !== null) {
-          const expr = fm[1];
+          const expr = decodeXmlEntities(fm[1]);
           if (!expr.includes("!")) continue;
           let m: RegExpExecArray | null;
           directRe.lastIndex = 0;
@@ -756,48 +792,7 @@ const PRESERVE_WHEN_EMPTY_ON_UPDATE = new Set<string>([
   "opening_date",
 ]);
 
-export function cleanAddressText(value: string): string {
-  return value
-    .replace(/\r?\n+/g, " ")
-    .replace(/\s{2,}/g, " ")
-    .replace(/\s*,\s*,+/g, ",")
-    .trim();
-}
-
-export function splitAddressIntoTwoLines(raw: string, maxLine1Len = 48): [string, string] {
-  const clean = cleanAddressText(raw);
-  if (!clean) return ["", ""];
-  if (clean.length <= maxLine1Len) return [clean, ""];
-
-  // Prefer splitting on a comma near characters 22..55
-  let splitIdx = -1;
-  const searchUpper = Math.min(clean.length - 1, Math.max(maxLine1Len + 7, 55));
-  for (let i = Math.min(clean.length - 1, maxLine1Len); i >= 22; i--) {
-    if (clean[i] === ",") {
-      splitIdx = i + 1;
-      break;
-    }
-  }
-  if (splitIdx === -1) {
-    const commaIdx = clean.indexOf(",", 22);
-    if (commaIdx !== -1 && commaIdx <= searchUpper) {
-      splitIdx = commaIdx + 1;
-    }
-  }
-  if (splitIdx === -1) {
-    const lastSpace = clean.lastIndexOf(" ", maxLine1Len);
-    if (lastSpace >= 16) {
-      splitIdx = lastSpace;
-    }
-  }
-  if (splitIdx === -1) {
-    splitIdx = maxLine1Len;
-  }
-
-  const line1 = clean.slice(0, splitIdx).replace(/,+\s*$/, "").trim();
-  const line2 = clean.slice(splitIdx).replace(/^,+\s*/, "").trim();
-  return [line1, line2];
-}
+export { cleanAddressText, splitAddressIntoTwoLines } from "./validation";
 
 function isBranchCodeHeader(norm: string): boolean {
   if (/\bname\b/i.test(norm) && !/\bcode\b|\bcd\b/i.test(norm)) return false;
@@ -824,30 +819,20 @@ function isBareBranchHeader(norm: string): boolean {
 }
 
 function isOpeningDateHeader(norm: string): boolean {
-  if (/\b(dob|birth|issue|issuance|expiry|expir|valid|cnic|nic|id\s*card|opening\s+branch|branch|title)\b/i.test(norm)) {
-    return false;
-  }
-  return /\b(account\s+opening\s+date|a\/?c\s+opening\s+date|acct\.?\s+opening\s+date|date\s+of\s+(account\s+)?opening|opening\s+date|open\s+date|opened\s+(on|date)|account\s+open(ed)?\s+date)\b/i.test(
-    norm
-  );
+  return isOpeningDateLabel(norm);
 }
 
 function isAccountTitleHeader(norm: string): boolean {
-  if (/\b(job\s+title|opening|opened|date|dated|number|num|no\.?|branch|iban|swift)\b/i.test(norm)) {
-    return false;
-  }
-  return /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title|acct\.?\s+title)\b|^title$/i.test(
-    norm
-  );
+  return isAccountTitleLabel(norm);
 }
 
 function getFieldWriteSlotToken(header: string, fieldKey: string): string {
   const norm = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
-  if (/\b(address|adress)\s*line\s*1\b/.test(norm) || fieldKey === "present_address_1") {
+  if (isPresentAddressLine1Label(header) || fieldKey === "present_address_1") {
     return `${fieldKey}::line1`;
   }
   if (
-    /\b(address|adress)\s*line\s*2\b/.test(norm) ||
+    isPresentAddressLine2Label(header) ||
     fieldKey === "present_address_2" ||
     fieldKey === "excel_address_line_2"
   ) {
@@ -1048,9 +1033,16 @@ function isValueCompatibleWithField(fieldKey: string, header: string, rawValue: 
   }
 
   // Address slots: reject bare CNICs, emails, phones, dates, and single-word city-only strings
-  if (fk === "present_address" || fk === "permanent_address" || fk === "business_address" || fk === "employer_address") {
+  if (
+    fk === "present_address" ||
+    fk === "present_address_1" ||
+    fk === "present_address_2" ||
+    fk === "permanent_address" ||
+    fk === "business_address" ||
+    fk === "employer_address"
+  ) {
     if (cls.role === "cnic" || cls.role === "email" || cls.role === "mobile" || cls.role === "date") return false;
-    if (cls.role === "city" && !/\s/.test(val)) return false;
+    if (fk !== "present_address_2" && cls.role === "city" && !/\s/.test(val)) return false;
     return true;
   }
 
@@ -1098,8 +1090,14 @@ function isValueCompatibleWithField(fieldKey: string, header: string, rawValue: 
 
 function resolveEffectiveColumnKey(col: AnalyzedSheetInfo["columns"][number]): string {
   const norm = col.header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
-  // Auto-heal persistent stale saved mappings (e.g. old profiles collapsing branch_code/name into "branch"
-  // or swapping title_of_account <-> opening_date)
+  // Auto-heal persistent stale saved mappings (e.g. old profiles collapsing branch_code/name into "branch",
+  // collapsing Address Line 1/2 into a single present_address, or swapping title_of_account <-> opening_date)
+  if (isPresentAddressLine1Label(col.header)) {
+    return "present_address_1";
+  }
+  if (isPresentAddressLine2Label(col.header)) {
+    return "present_address_2";
+  }
   if (isBranchCodeHeader(norm)) {
     return "branch_code";
   }
@@ -1113,9 +1111,6 @@ function resolveEffectiveColumnKey(col: AnalyzedSheetInfo["columns"][number]): s
     return "title_of_account";
   }
   if (col.mappedFieldKey) return col.mappedFieldKey;
-  if (/\b(address|adress)\s*line\s*(1|2)\b/.test(norm) && !isNonPresentAddressHeader(norm)) {
-    return "present_address";
-  }
   return "";
 }
 
@@ -1149,7 +1144,24 @@ export async function fillWorkbookSurgically(
     Boolean(fk && /(remit|remittance|remitter)/i.test(fk));
 
   const isColumnAllowedForActivePacket = (col: AnalyzedSheetInfo["columns"][number]): boolean => {
-    if (packetType && packetType !== "remittance" && isRemittanceLabel(col.header, col.mappedFieldKey)) {
+    const effKey = resolveEffectiveColumnKey(col);
+    const tok = effKey ? getFieldWriteSlotToken(col.header, effKey) : "";
+    const explicitlyChecked = Boolean(
+      selectedFieldKeys &&
+        ((effKey && selectedFieldKeys.has(effKey)) ||
+          (tok && selectedFieldKeys.has(tok)) ||
+          (col.mappedFieldKey && selectedFieldKeys.has(col.mappedFieldKey)) ||
+          ((tok === "branch_code" || tok === "branch_name") && selectedFieldKeys.has("branch")) ||
+          (tok.endsWith("::line1") && selectedFieldKeys.has("present_address")) ||
+          (tok.endsWith("::line2") &&
+            (selectedFieldKeys.has("present_address_2") ||
+              selectedFieldKeys.has("excel_address_line_2") ||
+              selectedFieldKeys.has("present_address"))))
+    );
+    // Any Data sheet label explicitly checked by the operator in Step 2 is always allowed to update Excel
+    if (explicitlyChecked) return true;
+
+    if (packetType && packetType !== "remittance" && isRemittanceLabel(col.header, effKey || col.mappedFieldKey)) {
       return false;
     }
     if (
@@ -1211,40 +1223,54 @@ export async function fillWorkbookSurgically(
   ): string {
     const norm = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
 
-    // Fix C: Clean newlines & split Address Line 1 / Line 2 ONLY for present/residential/unqualified address cells
-    // (never hijack Business Address, Permanent Address, Office Address, or Branch Address!)
-    const isForeignAddress = isNonPresentAddressHeader(norm);
+    // Clean newlines & split Current/Present Address Line 1 / Line 2 (never hijack Business/Permanent/Branch Address!)
     const isAddrLine1 =
-      (!isForeignAddress && /\b(address|adress)\s*line\s*1\b/i.test(norm)) ||
+      isPresentAddressLine1Label(header) ||
       fieldKey === "present_address_1";
     const isAddrLine2 =
-      (!isForeignAddress && /\b(address|adress)\s*line\s*2\b/i.test(norm)) ||
+      isPresentAddressLine2Label(header) ||
       fieldKey === "present_address_2" ||
       fieldKey === "excel_address_line_2" ||
       fieldKey === "excel_present_address_line_2";
     if (isAddrLine1 || isAddrLine2) {
-      const explicitLine2 =
-        isAddrLine2 && fieldKey !== "present_address"
-          ? cleanAddressText(values[fieldKey] ?? "")
-          : "";
-      const rawPresent =
-        values.present_address?.trim() ||
-        values.present_address_1?.trim() ||
-        values[fieldKey]?.trim() ||
-        "";
-      if (!rawPresent && !explicitLine2) return "";
-      const [line1, line2] = splitAddressIntoTwoLines(rawPresent);
-      if (isAddrLine1) return line1;
-      if (explicitLine2 && explicitLine2 !== cleanAddressText(rawPresent)) {
+      const explicitLine1 = cleanAddressText(
+        values.present_address_1 ||
+          values.excel_address_line_1 ||
+          values.excel_present_address_line_1 ||
+          (isAddrLine1 ? values[fieldKey] ?? "" : "")
+      );
+      const explicitLine2 = cleanAddressText(
+        values.present_address_2 ||
+          values.excel_address_line_2 ||
+          values.excel_present_address_line_2 ||
+          (isAddrLine2 && fieldKey !== "present_address" ? values[fieldKey] ?? "" : "")
+      );
+      const rawPresent = cleanAddressText(
+        values.present_address ||
+          values.present_address_1 ||
+          values.permanent_address ||
+          values[fieldKey] ||
+          ""
+      );
+      if (!rawPresent && !explicitLine1 && !explicitLine2) return "";
+      const [split1, split2] = splitAddressIntoTwoLines(rawPresent, 52, true);
+      if (isAddrLine1) {
+        if (explicitLine1) return explicitLine1;
+        if (explicitLine2 && rawPresent && !rawPresent.toLowerCase().includes(explicitLine2.toLowerCase())) {
+          return rawPresent;
+        }
+        return split1;
+      }
+      if (explicitLine2 && explicitLine2 !== rawPresent) {
         return explicitLine2;
       }
-      return line2;
+      return split2;
     }
 
     // Strict Branch Code / Branch Name / Bare Branch separation (handles combined strings & stale "branch" mappings)
     if (isBranchCodeHeader(norm) || fieldKey === "branch_code") {
       if (isMappingBlockedByMemory(header, "branch_code", opts.blockedMappings)) return "";
-      const directCode = (values.branch_code ?? "").trim();
+      const directCode = (values[fieldKey] ?? values.branch_code ?? "").trim();
       const splitDirect = directCode ? splitBranchCodeAndName(directCode).code : "";
       const fromBranch = (values.branch ?? "").trim()
         ? splitBranchCodeAndName(values.branch).code
@@ -1257,7 +1283,7 @@ export async function fillWorkbookSurgically(
     }
     if (isBranchNameHeader(norm) || fieldKey === "branch_name") {
       if (isMappingBlockedByMemory(header, "branch_name", opts.blockedMappings)) return "";
-      const directName = (values.branch_name ?? "").trim();
+      const directName = (values[fieldKey] ?? values.branch_name ?? "").trim();
       const splitDirect = directName ? splitBranchCodeAndName(directName).name : "";
       const fromBranch = (values.branch ?? "").trim()
         ? splitBranchCodeAndName(values.branch).name
@@ -1282,7 +1308,10 @@ export async function fillWorkbookSurgically(
     if (isOpeningDateHeader(norm)) {
       if (isMappingBlockedByMemory(header, "opening_date", opts.blockedMappings)) return "";
       const dt = (values.opening_date ?? "").trim();
-      return dt && parseFlexibleDate(dt) !== null ? dt : "";
+      if (dt && parseFlexibleDate(dt) !== null) return dt;
+      const altDt = (values.title_of_account ?? "").trim();
+      if (altDt && parseFlexibleDate(altDt) !== null) return altDt;
+      return "";
     }
 
     // Learned Mini Brain block rule: operator taught SheetBridge never to map this header -> fieldKey
@@ -1329,11 +1358,18 @@ export async function fillWorkbookSurgically(
       return "";
     }
 
-    // Fix B: Strict separation — Account Title vs Customer Name (NEVER cross-fill)
+    // Strict Account Title resolution: checks title_of_account, falls back to applicant personal name
     // Note: "Job Title" maps to designation, NOT title_of_account!
     if (isAccountTitleHeader(norm)) {
-      const titleVal = (values.title_of_account ?? "").trim();
-      return isValueCompatibleWithField("title_of_account", header, titleVal) ? titleVal : "";
+      const direct = (values.title_of_account ?? "").trim();
+      if (direct && isValueCompatibleWithField("title_of_account", header, direct)) {
+        return direct;
+      }
+      const fallback = (values.name_as_per_cnic ?? "").trim() || (values.full_name ?? "").trim();
+      if (fallback && isValueCompatibleWithField("title_of_account", header, fallback)) {
+        return fallback;
+      }
+      return "";
     }
     const isIndividualName =
       (/\b(customer\s+name|applicant\s+name|account\s+holder\s+name|holder\s+name|name\s+as\s+per\s+cnic|full\s+name)\b/i.test(
@@ -1455,7 +1491,11 @@ export async function fillWorkbookSurgically(
                 return false;
               }
               const hit = matchLabelToFieldSafe(prevTxt, template, customSynonyms);
-              return Boolean(hit && hit.confidence >= 84);
+              return Boolean(
+                hit &&
+                  (hit.reason.startsWith("Exact label match") ||
+                    hit.reason.startsWith("Learned synonym exact match"))
+              );
             })());
         if (prevLooksLikeLabel) {
           skippedCells.push({
@@ -1476,29 +1516,7 @@ export async function fillWorkbookSurgically(
 
       const effectiveKey = resolveEffectiveColumnKey(col);
       if (!effectiveKey) {
-        // Fix A: Clear stale unmapped customer cells in Vertical-KV on update (keep bank constants intact)
-        if (!prev || prev.value.trim() === "" || isBankConstantHeader(col.header)) {
-          continue;
-        }
-        const parsedRef = parseCellRef(cellRef);
-        step1Writes.push({
-          cellRef,
-          col: parsedRef.col,
-          row: parsedRef.row,
-          value: "",
-          preferredStyle: null,
-        });
-        pendingStep1Audits.push({
-          sheetName: masterSheet.name,
-          cellRef,
-          layoutKind: "row-label-value-pair",
-          matchedLabel: col.header,
-          fieldKey: "",
-          previousValue: prev.value,
-          newValue: "",
-          matchConfidence: 100,
-          matchReason: `Cleared stale value in "${col.header}" → ${cellRef}`,
-        });
+        // Keep unmapped / custom Data sheet cells untouched as-is
         continue;
       }
 
@@ -1514,20 +1532,48 @@ export async function fillWorkbookSurgically(
       const rawIncoming = isAllowed
         ? resolveIncomingValueForHeader(col.header, effectiveKey, extractedValues)
         : "";
+      const isExplicitAddrLine =
+        effectiveKey === "present_address_1" ||
+        effectiveKey === "present_address_2" ||
+        effectiveKey === "excel_address_line_1" ||
+        effectiveKey === "excel_address_line_2";
       const isCheckedByUser =
         !selectedFieldKeys ||
         selectedFieldKeys.has(effectiveKey) ||
         selectedFieldKeys.has(slotToken) ||
         ((slotToken === "branch_code" || slotToken === "branch_name") &&
           selectedFieldKeys.has("branch")) ||
-        (effectiveKey === "present_address" && selectedFieldKeys.has("present_address_1"));
+        (!isExplicitAddrLine &&
+          slotToken.endsWith("::line1") &&
+          (selectedFieldKeys.has("present_address_1") ||
+            selectedFieldKeys.has("excel_address_line_1") ||
+            selectedFieldKeys.has("present_address"))) ||
+        (!isExplicitAddrLine &&
+          slotToken.endsWith("::line2") &&
+          (selectedFieldKeys.has("present_address_2") ||
+            selectedFieldKeys.has("excel_address_line_2") ||
+            selectedFieldKeys.has("present_address")));
 
-      // If user explicitly unchecked a NON-EMPTY field, keep existing cell untouched
-      if (isAllowed && !isCheckedByUser && rawIncoming !== "") {
+      // If user left a label unchecked/unselected, keep existing Excel sheet value untouched!
+      if (!isCheckedByUser) {
+        if (prev && prev.value.trim() !== "") {
+          skippedCells.push({
+            sheetName: masterSheet.name,
+            cellRef,
+            layoutKind: "row-label-value-pair",
+            matchedLabel: col.header,
+            fieldKey: effectiveKey,
+            previousValue: prev.value,
+            newValue: prev.value,
+            matchConfidence: col.confidence || 100,
+            matchReason: `Preserved existing value (unchecked by user)`,
+            skippedReason: "Unchecked label preserved",
+          });
+        }
         continue;
       }
 
-      const incomingVal = isAllowed && isCheckedByUser ? rawIncoming : "";
+      const incomingVal = isAllowed ? rawIncoming : "";
 
       if (incomingVal !== "") {
         if (writtenFieldKeys.has(slotToken)) {
@@ -1634,8 +1680,18 @@ export async function fillWorkbookSurgically(
     if (targetRow === 0) {
       const allMappedColIndices = new Set(masterSheet.columns.map((c) => c.index));
       const lastData = findLastDataRow(masterXml, profile.headerRow, allMappedColIndices);
-      targetRow = lastData + 1;
-      resolvedMode = "append";
+      if (mode === "update") {
+        targetRow = profile.headerRow + 1;
+        resolvedMode = "update";
+      } else if (mode === "auto" && lastData <= profile.headerRow + 1) {
+        // Single-customer horizontal Data sheet (Row header+1): replace existing customer row on auto fill
+        // instead of appending below it and leaving old customer data in linked Form formulas!
+        targetRow = profile.headerRow + 1;
+        resolvedMode = lastData === profile.headerRow + 1 ? "update" : "append";
+      } else {
+        targetRow = lastData + 1;
+        resolvedMode = "append";
+      }
     }
 
     const styleSourceRow = Math.max(profile.headerRow + 1, targetRow - 1);
@@ -1677,31 +1733,7 @@ export async function fillWorkbookSurgically(
 
       const effectiveKey = resolveEffectiveColumnKey(col);
       if (!effectiveKey) {
-        if (
-          resolvedMode === "update" &&
-          prev &&
-          prev.value.trim() !== "" &&
-          !isBankConstantHeader(col.header)
-        ) {
-          step1Writes.push({
-            cellRef,
-            col: col.index,
-            row: targetRow,
-            value: "",
-            preferredStyle: null,
-          });
-          pendingStep1Audits.push({
-            sheetName: masterSheet.name,
-            cellRef,
-            layoutKind: "table-column",
-            matchedLabel: col.header,
-            fieldKey: "",
-            previousValue: prev.value,
-            newValue: "",
-            matchConfidence: 100,
-            matchReason: `Cleared stale column "${col.header}"`,
-          });
-        }
+        // Keep unmapped custom columns untouched
         continue;
       }
 
@@ -1712,19 +1744,47 @@ export async function fillWorkbookSurgically(
       const rawIncoming = isAllowed
         ? resolveIncomingValueForHeader(col.header, effectiveKey, extractedValues)
         : "";
+      const isExplicitAddrLine =
+        effectiveKey === "present_address_1" ||
+        effectiveKey === "present_address_2" ||
+        effectiveKey === "excel_address_line_1" ||
+        effectiveKey === "excel_address_line_2";
       const isCheckedByUser =
         !selectedFieldKeys ||
         selectedFieldKeys.has(effectiveKey) ||
         selectedFieldKeys.has(slotToken) ||
         ((slotToken === "branch_code" || slotToken === "branch_name") &&
           selectedFieldKeys.has("branch")) ||
-        (effectiveKey === "present_address" && selectedFieldKeys.has("present_address_1"));
+        (!isExplicitAddrLine &&
+          slotToken.endsWith("::line1") &&
+          (selectedFieldKeys.has("present_address_1") ||
+            selectedFieldKeys.has("excel_address_line_1") ||
+            selectedFieldKeys.has("present_address"))) ||
+        (!isExplicitAddrLine &&
+          slotToken.endsWith("::line2") &&
+          (selectedFieldKeys.has("present_address_2") ||
+            selectedFieldKeys.has("excel_address_line_2") ||
+            selectedFieldKeys.has("present_address")));
 
-      if (isAllowed && !isCheckedByUser && rawIncoming !== "") {
+      if (!isCheckedByUser) {
+        if (prev && prev.value.trim() !== "") {
+          skippedCells.push({
+            sheetName: masterSheet.name,
+            cellRef,
+            layoutKind: "table-column",
+            matchedLabel: col.header,
+            fieldKey: effectiveKey,
+            previousValue: prev.value,
+            newValue: prev.value,
+            matchConfidence: col.confidence || 100,
+            matchReason: `Preserved existing value (unchecked by user)`,
+            skippedReason: "Unchecked column preserved",
+          });
+        }
         continue;
       }
 
-      const incomingVal = isAllowed && isCheckedByUser ? rawIncoming : "";
+      const incomingVal = isAllowed ? rawIncoming : "";
 
       if (incomingVal !== "") {
         if (writtenFieldKeys.has(slotToken)) {
@@ -1973,19 +2033,26 @@ export async function fillWorkbookSurgically(
         if (writtenFieldKeys.has(hitSlotToken) || step1MappedFieldKeys.has(hitSlotToken)) continue;
         if (isMappingBlockedByMemory(inline.label, hit.fieldKey, opts.blockedMappings)) continue;
 
-        const isRemit = Boolean(packetType && packetType !== "remittance" && isRemittanceLabel(inline.label, hit.fieldKey));
-        const rawIncoming = isRemit
-          ? ""
-          : resolveIncomingValueForHeader(inline.label, hit.fieldKey, extractedValues);
-        const isCheckedByUser =
+        const hitIsCheckedByUser =
           !selectedFieldKeys ||
           selectedFieldKeys.has(hit.fieldKey) ||
           selectedFieldKeys.has(hitSlotToken) ||
           ((hitSlotToken === "branch_code" || hitSlotToken === "branch_name") &&
-            selectedFieldKeys.has("branch"));
-        if (!isRemit && !isCheckedByUser && rawIncoming !== "") continue;
+            selectedFieldKeys.has("branch")) ||
+          (hitSlotToken.endsWith("::line1") && selectedFieldKeys.has("present_address")) ||
+          (hitSlotToken.endsWith("::line2") &&
+            (selectedFieldKeys.has("present_address_2") ||
+              selectedFieldKeys.has("excel_address_line_2") ||
+              selectedFieldKeys.has("present_address")));
+        if (!hitIsCheckedByUser) continue;
 
-        const incomingVal = !isRemit && isCheckedByUser ? rawIncoming : "";
+        const isRemitBlocked =
+          !selectedFieldKeys &&
+          Boolean(packetType && packetType !== "remittance" && isRemittanceLabel(inline.label, hit.fieldKey));
+        const rawIncoming = isRemitBlocked
+          ? ""
+          : resolveIncomingValueForHeader(inline.label, hit.fieldKey, extractedValues);
+        const incomingVal = !isRemitBlocked ? rawIncoming : "";
         const sepTrimmed = inline.separator.trimEnd();
 
         if (!incomingVal) {
@@ -2073,16 +2140,31 @@ export async function fillWorkbookSurgically(
         const endsWithColon = /[:：=]\s*$/.test(trimmed);
         if (maybeInline && maybeInline.value !== "") continue;
 
+        // Avoid heuristic non-colon guesses on structured multi-column Data tables
+        if (!endsWithColon && (isHorizTable || (masterSheet.columns.length >= 4 && !isVerticalKv))) continue;
         // Avoid treating a horizontal table header cell as a row-pair label
-        if (!endsWithColon && !isVerticalKv && mappedCols.length > 0 && rNum === profile.headerRow) continue;
+        if (!isVerticalKv && mappedCols.length > 0 && rNum === profile.headerRow) continue;
 
         const labelText = endsWithColon ? trimmed.replace(/[:：=]\s*$/, "").trim() : trimmed;
         const hit = matchLabelToFieldSafe(labelText, template, customSynonyms);
         if (!hit || hit.confidence < (endsWithColon ? 76 : 86)) continue;
         const hitSlotToken = getFieldWriteSlotToken(labelText, hit.fieldKey);
         if (writtenFieldKeys.has(hitSlotToken) || step1MappedFieldKeys.has(hitSlotToken)) continue;
+        const isCheckedByUser =
+          !selectedFieldKeys ||
+          selectedFieldKeys.has(hit.fieldKey) ||
+          selectedFieldKeys.has(hitSlotToken) ||
+          ((hitSlotToken === "branch_code" || hitSlotToken === "branch_name") &&
+            selectedFieldKeys.has("branch")) ||
+          (hitSlotToken.endsWith("::line1") && selectedFieldKeys.has("present_address")) ||
+          (hitSlotToken.endsWith("::line2") &&
+            (selectedFieldKeys.has("present_address_2") ||
+              selectedFieldKeys.has("excel_address_line_2") ||
+              selectedFieldKeys.has("present_address")));
+        if (!isCheckedByUser) continue;
+
         if (isMappingBlockedByMemory(labelText, hit.fieldKey, opts.blockedMappings)) continue;
-        if (packetType && packetType !== "remittance" && isRemittanceLabel(labelText, hit.fieldKey)) continue;
+        if (!selectedFieldKeys && packetType && packetType !== "remittance" && isRemittanceLabel(labelText, hit.fieldKey)) continue;
 
         const target = resolveSameRowValueTarget(rNum, sc.col, hit.fieldKey, byCol);
         if (!target) continue;
@@ -2090,15 +2172,7 @@ export async function fillWorkbookSurgically(
         if (writtenCellRefs.has(targetRef) || verticalProtectedRefs.has(targetRef)) continue;
 
         const rawIncoming = resolveIncomingValueForHeader(labelText, hit.fieldKey, extractedValues);
-        const isCheckedByUser =
-          !selectedFieldKeys ||
-          selectedFieldKeys.has(hit.fieldKey) ||
-          selectedFieldKeys.has(hitSlotToken) ||
-          ((hitSlotToken === "branch_code" || hitSlotToken === "branch_name") &&
-            selectedFieldKeys.has("branch"));
-        if (!isCheckedByUser && rawIncoming !== "") continue;
-
-        const incomingVal = isCheckedByUser ? rawIncoming : "";
+        const incomingVal = rawIncoming;
         reserveValueCell(rNum, targetCol);
 
         if (!incomingVal) {
@@ -2265,6 +2339,20 @@ export async function fillWorkbookSurgically(
     }
   }
 
+  // Strip stale cached formula <v> values on linked Form sheets referencing the updated Master Data Sheet
+  // so Excel/WPS/SheetJS never show old customer text before recalculating.
+  if (updatedCells > 0) {
+    for (const sheet of profile.sheets) {
+      if (sheet.name === masterSheet.name) continue;
+      const formXml = await zip.file(sheet.xmlPath)?.async("string");
+      if (!formXml || !formXml.includes("<f")) continue;
+      const cleaned = clearStaleMasterFormulaCaches(formXml, masterSheet.name);
+      if (cleaned.cleared > 0) {
+        zip.file(sheet.xmlPath, cleaned.xml);
+      }
+    }
+  }
+
   // Ensure Excel recalculates all formulas on untouched linked form sheets on open
   const wbXml = await zip.file("xl/workbook.xml")?.async("string");
   if (wbXml) {
@@ -2356,4 +2444,90 @@ export async function downloadExcelBuffer(buffer: ArrayBuffer, fileName: string)
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+export interface ExcelDataCellSnapshot {
+  fieldKey: string;
+  header: string;
+  cellRef: string;
+  value: string;
+  isFormula: boolean;
+}
+
+/**
+ * Reads current values from the active Excel Master Data sheet (ordered by Excel layout)
+ * so ExtractView can show Excel Data Sheet labels + current Excel cell values side-by-side.
+ */
+export async function readMasterSheetCurrentValues(
+  sourceBuffer: ArrayBuffer,
+  profile: WorkbookProfile
+): Promise<{
+  byKey: Record<string, ExcelDataCellSnapshot>;
+  ordered: ExcelDataCellSnapshot[];
+  targetRow: number;
+}> {
+  const masterSheet = profile.sheets.find((s) => s.name === profile.masterSheetName);
+  if (!masterSheet) return { byKey: {}, ordered: [], targetRow: profile.headerRow + 1 };
+
+  const zip = await JSZip.loadAsync(sourceBuffer.slice(0));
+  const masterXml = await zip.file(masterSheet.xmlPath)?.async("string");
+  if (!masterXml) return { byKey: {}, ordered: [], targetRow: profile.headerRow + 1 };
+
+  const sharedStrings = await readSharedStrings(zip);
+  const isVerticalKv = masterSheet.layoutKind === "vertical-kv";
+  const detectedRow = !isVerticalKv ? await detectPrimaryFormulaSourceRow(sourceBuffer, profile) : null;
+  const targetRow = detectedRow || Math.max(2, profile.headerRow + 1);
+
+  const rowsNeeded = new Set<number>();
+  if (isVerticalKv) {
+    for (const col of masterSheet.columns) {
+      if (col.valueCellAddress) rowsNeeded.add(parseCellRef(col.valueCellAddress.toUpperCase()).row);
+    }
+  } else {
+    rowsNeeded.add(targetRow);
+  }
+  const inspected = inspectRowsInSheetXml(masterXml, rowsNeeded, sharedStrings);
+  const byKey: Record<string, ExcelDataCellSnapshot> = {};
+  const ordered: ExcelDataCellSnapshot[] = [];
+
+  for (const col of masterSheet.columns) {
+    if (col.isFormulaColumn) continue;
+    const effectiveKey = resolveEffectiveColumnKey(col);
+    if (!effectiveKey) continue;
+    const cellRef = isVerticalKv
+      ? col.valueCellAddress?.toUpperCase() || ""
+      : `${col.letter}${targetRow}`;
+    if (!cellRef) continue;
+
+    const rawCell = inspected.get(cellRef);
+    let value = decodeXmlEntities(
+      (rawCell?.value ?? "")
+        .replace(/_x000[da]_/gi, " ")
+        .replace(/_x0009_/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+    );
+    if (
+      value &&
+      /^\d{5}(?:\.\d+)?$/.test(value) &&
+      /(date|dob|issue|expiry|opening)/i.test(`${col.header} ${effectiveKey}`)
+    ) {
+      const parsedDt = parseFlexibleDate(value);
+      if (parsedDt) value = formatDateDMY(parsedDt);
+    }
+
+    const snap: ExcelDataCellSnapshot = {
+      fieldKey: effectiveKey,
+      header: col.header,
+      cellRef,
+      value,
+      isFormula: Boolean(rawCell?.isFormula),
+    };
+    ordered.push(snap);
+    if (!byKey[effectiveKey] || (!byKey[effectiveKey].value && value)) {
+      byKey[effectiveKey] = snap;
+    }
+  }
+
+  return { byKey, ordered, targetRow };
 }

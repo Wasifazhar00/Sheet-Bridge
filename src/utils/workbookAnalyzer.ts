@@ -13,9 +13,22 @@ import type {
 import { columnIndexToLetter } from "./excelEngine";
 import { explainFieldToLabel } from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
+import { isAccountTitleLabel, isOpeningDateLabel } from "./validation";
+
+export const CURRENT_WORKBOOK_ANALYZER_VERSION = 4;
+
+function cleanExcelEscapes(text: string): string {
+  return text
+    .replace(/_x000[da]_/gi, " ")
+    .replace(/_x0009_/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function decodeXmlEntities(text: string): string {
   return text
+    .replace(/_x000[da]_/gi, "\n")
+    .replace(/_x0009_/gi, " ")
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
@@ -558,12 +571,8 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   }
 
   // Strict bidirectional Title of Account vs Account Opening Date / bare Date / Account Number separation
-  const isStrictAccountTitleLbl =
-    !/\bjob\s*title\b/.test(low) &&
-    (/\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|acct\s+title|act\s+title)\b|^title$/.test(low));
-  const isStrictOpeningDateLbl =
-    /\b(account\s+opening\s+date|opening\s+date|date\s+of\s+(account\s+)?opening|a\/?c\s+opening(\s+date)?|acct\s+opening(\s+date)?|date\s+op)\b/.test(low) ||
-    (/\b(account\s+)?opening\b/.test(low) && /\bdate\b/.test(low));
+  const isStrictAccountTitleLbl = isAccountTitleLabel(low);
+  const isStrictOpeningDateLbl = isOpeningDateLabel(low);
   if (isStrictAccountTitleLbl) {
     if (fk === "title_of_account") score += 24;
     if (
@@ -870,7 +879,7 @@ function detectVerticalKeyValueSheet(
     if (addr.startsWith("!")) continue;
     const cell = ws[addr] as XLSX.CellObject | undefined;
     if (!cell || cell.f || cell.v === undefined || cell.v === null) continue;
-    const rawText = String(cell.v).replace(/\s+/g, " ").trim();
+    const rawText = cleanExcelEscapes(String(cell.w ?? cell.v));
     if (!rawText || rawText.length < 2 || rawText.length > 64) continue;
     if (/^[\d.,/\-:+\s]+$/.test(rawText)) continue;
     if (isSectionDividerText(rawText)) continue;
@@ -878,28 +887,57 @@ function detectVerticalKeyValueSheet(
     const { r, c } = XLSX.utils.decode_cell(addr);
     if (r < range.s.r || r > maxR || c < range.s.c || c > maxC) continue;
     const endCol = mergeEndCol(r, c);
-    // Skip full-width merged title banner rows
-    if (endCol - c >= 2) continue;
+    // Skip full-width merged title banner rows (allow labels merged across 2-3 narrow columns)
+    if (endCol - c >= 4) continue;
 
     let valueCol = endCol + 1;
-    if (valueCol > maxC + 3) continue;
+    if (valueCol > maxC + 4) continue;
     let valueAddr = XLSX.utils.encode_cell({ r, c: valueCol });
     let valCell = ws[valueAddr] as XLSX.CellObject | undefined;
     let valText =
       valCell && !valCell.f && valCell.v !== undefined && valCell.v !== null
-        ? String(valCell.w ?? valCell.v).trim()
+        ? cleanExcelEscapes(String(valCell.w ?? valCell.v))
         : "";
 
-    // If the immediate right cell is a pure separator (":", "=", "-"), step right once to the actual value cell
-    if (valCell && !valCell.f && isSeparatorOnlyText(valText)) {
-      valueCol = endCol + 2;
-      if (valueCol > maxC + 3) continue;
-      valueAddr = XLSX.utils.encode_cell({ r, c: valueCol });
-      valCell = ws[valueAddr] as XLSX.CellObject | undefined;
-      valText =
-        valCell && !valCell.f && valCell.v !== undefined && valCell.v !== null
-          ? String(valCell.w ?? valCell.v).trim()
-          : "";
+    // Scan right across pure separator cells (":", "=", "-") or blank spacer columns (up to +5 cols)
+    // to find the actual value slot for wide/formatted vertical Data sheets (e.g. A1:C1 merged, D1 blank, E1 value)
+    if (!valCell?.f && (valText === "" || isSeparatorOnlyText(valText))) {
+      for (let step = 1; step <= 5; step++) {
+        const candCol = endCol + step;
+        if (candCol > maxC + 4) break;
+        const candAddr = XLSX.utils.encode_cell({ r, c: candCol });
+        const candCell = ws[candAddr] as XLSX.CellObject | undefined;
+        const candTxt =
+          candCell && !candCell.f && candCell.v !== undefined && candCell.v !== null
+            ? cleanExcelEscapes(String(candCell.w ?? candCell.v))
+            : "";
+        if (!candCell?.f && (candTxt === "" || isSeparatorOnlyText(candTxt))) {
+          continue;
+        }
+        // After a separator cell, accept any non-separator cell; after blank spacer columns, ensure it's not another form's label block
+        const afterSeparator = step > 1 && isSeparatorOnlyText(valText);
+        const rightNeighbor = ws[XLSX.utils.encode_cell({ r, c: candCol + 1 })] as XLSX.CellObject | undefined;
+        const rightNeighborHasVal = Boolean(
+          rightNeighbor &&
+            (rightNeighbor.f ||
+              (rightNeighbor.v !== undefined &&
+                rightNeighbor.v !== null &&
+                String(rightNeighbor.v).trim() !== ""))
+        );
+        const candLooksLikeSeparateLabel =
+          !afterSeparator &&
+          Boolean(candTxt) &&
+          (/[:：]\s*$/.test(candTxt) ||
+            (rightNeighborHasVal &&
+              suggestFieldKeyForLabel(candTxt, template, customSynonyms).confidence >= 84));
+        if (!candLooksLikeSeparateLabel) {
+          valueCol = candCol;
+          valueAddr = candAddr;
+          valCell = candCell;
+          valText = candTxt;
+        }
+        break;
+      }
     }
 
     const isFormulaVal = Boolean(valCell?.f);
@@ -919,7 +957,17 @@ function detectVerticalKeyValueSheet(
 
     if (!isFormulaVal && valText && valText.length >= 2 && valText.length <= 42) {
       const valAsLabel = suggestFieldKeyForLabel(valText, template, customSynonyms);
-      if (valAsLabel.fieldKey && valAsLabel.confidence >= 80 && valAsLabel.fieldKey !== suggestion.fieldKey) {
+      const nextRightCell = ws[XLSX.utils.encode_cell({ r, c: valueCol + 1 })] as XLSX.CellObject | undefined;
+      const nextRightHasVal = Boolean(
+        nextRightCell &&
+          (nextRightCell.f || (nextRightCell.v !== undefined && nextRightCell.v !== null && String(nextRightCell.v).trim() !== ""))
+      );
+      if (
+        valAsLabel.fieldKey &&
+        valAsLabel.fieldKey !== suggestion.fieldKey &&
+        valAsLabel.confidence >= 84 &&
+        nextRightHasVal
+      ) {
         continue;
       }
     }
@@ -959,6 +1007,37 @@ function detectVerticalKeyValueSheet(
     });
   }
 
+  // Align blank rows within each vertical label column to its dominant value column
+  // (e.g. if populated rows in Col A write to Col E, blank rows in Col A also target Col E instead of blank spacer Col B)
+  for (const cand of colStats.values()) {
+    const valColCounts = new Map<number, number>();
+    for (const it of cand.items) {
+      if ((it.sampleValues && it.sampleValues.length > 0) || it.isFormulaColumn) {
+        if (typeof it.valueColIndex === "number") {
+          valColCounts.set(it.valueColIndex, (valColCounts.get(it.valueColIndex) ?? 0) + 1);
+        }
+      }
+    }
+    let domValCol = -1;
+    let domCount = 0;
+    for (const [vc, cnt] of valColCounts.entries()) {
+      if (cnt > domCount) {
+        domCount = cnt;
+        domValCol = vc;
+      }
+    }
+    if (domValCol >= 0 && domCount >= 2) {
+      const domLetter = columnIndexToLetter(domValCol);
+      for (const it of cand.items) {
+        if ((!it.sampleValues || it.sampleValues.length === 0) && !it.isFormulaColumn && typeof it.rowNumber === "number") {
+          it.valueColIndex = domValCol;
+          it.letter = domLetter;
+          it.valueCellAddress = `${domLetter}${it.rowNumber}`;
+        }
+      }
+    }
+  }
+
   const validCols: CandidateColStats[] = [];
   for (const cand of colStats.values()) {
     if (cand.distinctLabels.size >= 3 && cand.distinctMapped.size >= 2) {
@@ -967,6 +1046,13 @@ function detectVerticalKeyValueSheet(
   }
   if (validCols.length === 0) {
     return { isVertical: false, columns: [], labelColCount: 0 };
+  }
+  // Include smaller secondary label columns (e.g., 2-row Branch or Nominee block) once primary vertical sheet is confirmed
+  for (const cand of colStats.values()) {
+    if (validCols.includes(cand)) continue;
+    if (cand.distinctLabels.size >= 2 && cand.distinctMapped.size >= 1) {
+      validCols.push(cand);
+    }
   }
 
   // Pick dominant label column(s) — e.g. Col D, or a 2-column vertical KV layout (Col A + Col D)
@@ -1137,7 +1223,10 @@ function extractMasterColumns(
   for (let c = range.s.c; c <= colLimit; c++) {
     const hAddr = XLSX.utils.encode_cell({ r: hIdx, c });
     const hCell = ws[hAddr];
-    const header = hCell?.v !== undefined && hCell?.v !== null ? String(hCell.v).trim() : "";
+    const header =
+      hCell?.v !== undefined && hCell?.v !== null
+        ? cleanExcelEscapes(String(hCell.w ?? hCell.v))
+        : "";
     if (!header) continue;
 
     const sampleValues: string[] = [];
@@ -1149,7 +1238,12 @@ function extractMasterColumns(
       if (!cell) continue;
       checkedDataRows += 1;
       if (cell.f) formulaHits += 1;
-      const val = cell.w !== undefined ? String(cell.w).trim() : cell.v !== undefined ? String(cell.v).trim() : "";
+      const val =
+        cell.w !== undefined
+          ? cleanExcelEscapes(String(cell.w))
+          : cell.v !== undefined
+          ? cleanExcelEscapes(String(cell.v))
+          : "";
       if (val && sampleValues.length < 2) {
         sampleValues.push(val);
       }
@@ -1611,6 +1705,7 @@ export async function analyzeExcelWorkbook(
     matchKeyColumn: chooseDefaultMatchColumn(masterSheet?.columns || []),
     preserveOtherSheets: true,
     updateFormDirectSlots: false,
+    analyzerVersion: CURRENT_WORKBOOK_ANALYZER_VERSION,
     sheets,
     fillHistory: [],
   };
@@ -1641,6 +1736,7 @@ export async function reanalyzeWorkbookWithOptions(
     uploadedAt: profile.uploadedAt,
     preserveOtherSheets: profile.preserveOtherSheets,
     updateFormDirectSlots: profile.updateFormDirectSlots,
+    analyzerVersion: CURRENT_WORKBOOK_ANALYZER_VERSION,
     fillHistory: profile.fillHistory,
   };
 }

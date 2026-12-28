@@ -450,6 +450,7 @@ export interface WorkbookProfile {
   preserveOtherSheets: boolean;
   updateFormDirectSlots: boolean;
   formSheetsReadOnly?: boolean;
+  analyzerVersion?: number;
   originalSha256?: string;
   workingCopyPath?: string;
   workingCopyStorage?: "desktop-vault" | "browser-vault";

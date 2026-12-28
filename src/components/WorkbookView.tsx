@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -7,7 +7,9 @@ import {
   Download,
   FileSpreadsheet,
   Lock,
+  Pencil,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -41,6 +43,8 @@ interface WorkbookViewProps {
     mode: "auto" | "append";
     keepUpdatingWorkbook: boolean;
     autoExportExcelPdf?: boolean;
+    downloadWorkbook?: boolean;
+    navigateToPreview?: boolean;
   }) => void;
   onGoToExtract: () => void;
   onGoToForms?: () => void;
@@ -55,6 +59,114 @@ interface WorkbookViewProps {
   blockedMappingsCount?: number;
   onClearAllData?: () => void;
 }
+
+interface WorkbookColumnRowProps {
+  rowUid: string;
+  col: WorkbookProfile["sheets"][number]["columns"][number];
+  mappedLabel: string;
+  isEditing: boolean;
+  liveVal: string;
+  isChecked: boolean;
+  fields: SheetTemplate["fields"];
+  onStartEdit: (uid: string) => void;
+  onStopEdit: () => void;
+  onChangeMapping: (uid: string, nextKey: string) => void;
+}
+
+const WorkbookColumnRow: React.FC<WorkbookColumnRowProps> = React.memo(
+  ({
+    rowUid,
+    col,
+    mappedLabel,
+    isEditing,
+    liveVal,
+    isChecked,
+    fields,
+    onStartEdit,
+    onStopEdit,
+    onChangeMapping,
+  }) => (
+    <tr className="hover:bg-[#FAFBFD]">
+      <td className="py-2 px-3 font-mono text-[#64748B] whitespace-nowrap">
+        {col.valueCellAddress || col.letter}
+      </td>
+      <td className="py-2 px-3 font-medium text-[#0F172A]">
+        <div className="flex items-center gap-1.5">
+          <span dir="auto">{col.header}</span>
+          {col.isFormulaColumn && (
+            <span
+              className="inline-flex items-center gap-0.5 text-[10px] text-[#92400E]"
+              title="Formula column protected — will not be overwritten"
+            >
+              <Lock className="w-3 h-3" />
+              Formula
+            </span>
+          )}
+        </div>
+        {col.sampleValues[0] && (
+          <span className="block text-[11px] font-mono font-normal text-[#94A3B8] truncate max-w-[180px]">
+            e.g. {col.sampleValues[0]}
+          </span>
+        )}
+      </td>
+      <td className="py-2 px-3">
+        {col.isFormulaColumn ? (
+          <span className="text-[11px] text-[#94A3B8] italic">
+            Auto-calculated by Excel
+          </span>
+        ) : isEditing ? (
+          <select
+            autoFocus
+            value={col.mappedFieldKey}
+            onBlur={onStopEdit}
+            onChange={(e) => {
+              onChangeMapping(rowUid, e.target.value);
+              onStopEdit();
+            }}
+            aria-label={`Map column ${col.header}`}
+            className="w-full max-w-[240px] px-2 py-1 text-xs border border-[#0C6B41] bg-white rounded-md focus:outline-none"
+          >
+            <option value="">— Skip column —</option>
+            {fields.map((f) => (
+              <option key={f.key} value={f.key}>
+                {f.label}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onStartEdit(rowUid)}
+            title={`Click to change which PDF field fills Excel column "${col.header}"`}
+            className={`w-full max-w-[240px] px-2.5 py-1 text-left text-xs border rounded-md flex items-center justify-between gap-2 transition-colors ${
+              col.mappedFieldKey
+                ? "border-[#CBEAD9] bg-[#F7FEF9] text-[#0F172A] hover:border-[#0C6B41]"
+                : "border-[#E2E8F0] bg-white text-[#64748B] hover:border-[#CBD5E1]"
+            }`}
+          >
+            <span className="truncate">{mappedLabel || "— Skip column —"}</span>
+            <Pencil className="w-3 h-3 text-[#94A3B8] shrink-0" aria-hidden="true" />
+          </button>
+        )}
+      </td>
+      <td className="py-2 px-3 font-mono text-[11px] max-w-[200px] truncate">
+        {col.isFormulaColumn ? (
+          <span className="text-[#94A3B8]">Kept</span>
+        ) : !col.mappedFieldKey ? (
+          <span className="text-[#CBD5E1]">—</span>
+        ) : !isChecked ? (
+          <span className="text-[#94A3B8]">Unchecked</span>
+        ) : liveVal ? (
+          <span dir="auto" className="text-[#0C6B41]">
+            {liveVal}
+          </span>
+        ) : (
+          <span className="text-[#94A3B8]">(blank)</span>
+        )}
+      </td>
+    </tr>
+  )
+);
 
 export const WorkbookView: React.FC<WorkbookViewProps> = ({
   profiles,
@@ -94,6 +206,8 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
   const [expandedFormSheet, setExpandedFormSheet] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [activeTab, setActiveTab] = useState<"mapping" | "forms" | "history">("mapping");
+  const [editingColUid, setEditingColUid] = useState<string | null>(null);
+  const [colQuery, setColQuery] = useState("");
 
   const masterSheet = useMemo(
     () => activeProfile?.sheets.find((s) => s.name === activeProfile.masterSheetName) || null,
@@ -105,28 +219,67 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
     [activeProfile]
   );
 
+  const fieldLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const f of template.fields) map.set(f.key, f.label);
+    return map;
+  }, [template.fields]);
+
+  const filteredMasterColumns = useMemo(() => {
+    if (!masterSheet) return [];
+    const q = colQuery.trim().toLowerCase();
+    if (!q) return masterSheet.columns;
+    return masterSheet.columns.filter(
+      (c) =>
+        c.header.toLowerCase().includes(q) ||
+        c.letter.toLowerCase().includes(q) ||
+        (c.valueCellAddress || "").toLowerCase().includes(q) ||
+        (fieldLabelMap.get(c.mappedFieldKey) || "").toLowerCase().includes(q)
+    );
+  }, [masterSheet, colQuery, fieldLabelMap]);
+
   const mappedColumnsCount = masterSheet
     ? masterSheet.columns.filter((c) => Boolean(c.mappedFieldKey) && !c.isFormulaColumn).length
     : 0;
 
   const readyToFillCount = useMemo(() => {
     if (!masterSheet || !currentExtraction) return 0;
+    const rv = currentExtraction.rowValues;
     return masterSheet.columns.filter((c) => {
-      if (!c.mappedFieldKey || c.isFormulaColumn) return false;
-      if (!selectedFieldKeys.has(c.mappedFieldKey)) return false;
-      return Boolean((currentExtraction.rowValues[c.mappedFieldKey] ?? "").trim());
+      if (c.isFormulaColumn) return false;
+      const key = c.mappedFieldKey;
+      if (!key) return false;
+      const isChecked =
+        selectedFieldKeys.has(key) ||
+        ((key === "branch_code" || key === "branch_name") && selectedFieldKeys.has("branch")) ||
+        ((key === "present_address_1" || key === "present_address_2") &&
+          selectedFieldKeys.has("present_address"));
+      if (!isChecked) return false;
+      if ((rv[key] ?? "").trim()) return true;
+      if ((key === "branch_code" || key === "branch_name") && (rv.branch ?? "").trim()) return true;
+      if (
+        (key === "present_address_1" || key === "present_address_2") &&
+        ((rv.present_address ?? "").trim() || (rv.permanent_address ?? "").trim())
+      ) {
+        return true;
+      }
+      return false;
     }).length;
   }, [masterSheet, currentExtraction, selectedFieldKeys]);
 
   const getColumnRowUid = (col: { valueCellAddress?: string; letter: string; index: number; header: string }) =>
     col.valueCellAddress || `${col.letter}-${col.index}-${col.header}`;
 
-  const handleUpdateColumnMapping = (colUid: string, nextFieldKey: string) => {
-    if (!activeProfile || !masterSheet) return;
-    onUpdateProfile({
-      ...activeProfile,
-      sheets: activeProfile.sheets.map((s) =>
-        s.name !== masterSheet.name
+  const mappingDepsRef = useRef({ activeProfile, masterSheet, onUpdateProfile });
+  mappingDepsRef.current = { activeProfile, masterSheet, onUpdateProfile };
+
+  const handleUpdateColumnMapping = useCallback((colUid: string, nextFieldKey: string) => {
+    const { activeProfile: prof, masterSheet: ms, onUpdateProfile: onUpd } = mappingDepsRef.current;
+    if (!prof || !ms) return;
+    onUpd({
+      ...prof,
+      sheets: prof.sheets.map((s) =>
+        s.name !== ms.name
           ? s
           : {
               ...s,
@@ -138,7 +291,9 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
             }
       ),
     });
-  };
+  }, []);
+
+  const handleStopEditCol = useCallback(() => setEditingColUid(null), []);
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -438,22 +593,44 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                     <span>Open Extract PDF</span>
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onFillAndDownload({
-                        mode: fillMode,
-                        keepUpdatingWorkbook,
-                        autoExportExcelPdf,
-                      })
-                    }
-                    disabled={isFilling || readyToFillCount === 0}
-                    title="Write only checked PDF fields into the Master Data sheet inside a separate _Output .xlsx copy. Original master file and form layouts are never altered."
-                    className="sb-btn-primary"
-                  >
-                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{isFilling ? "Filling..." : "Fill & Download .xlsx"}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onFillAndDownload({
+                          mode: fillMode,
+                          keepUpdatingWorkbook,
+                          autoExportExcelPdf,
+                          downloadWorkbook: true,
+                          navigateToPreview: false,
+                        })
+                      }
+                      disabled={isFilling || readyToFillCount === 0}
+                      title="Fill checked fields and immediately download a separate _Output.xlsx copy."
+                      className="sb-btn-secondary sb-btn-compact"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
+                      <span>Export Filled .xlsx</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onFillAndDownload({
+                          mode: fillMode,
+                          keepUpdatingWorkbook,
+                          autoExportExcelPdf,
+                          downloadWorkbook: false,
+                          navigateToPreview: true,
+                        })
+                      }
+                      disabled={isFilling || readyToFillCount === 0}
+                      title="Fill checked PDF fields into your saved Data sheet (keeps unchecked Excel cells intact, no .xlsx download) and open Forms Preview."
+                      className="sb-btn-primary"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{isFilling ? "Filling..." : "Fill Sheet → Preview"}</span>
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
@@ -600,6 +777,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                   <select
                     value={activeProfile.masterSheetName}
                     onChange={(e) => onChangeMasterSheet(e.target.value)}
+                    title="Select which Excel tab holds your customer Master Data labels and rows"
                     className="sb-select !font-semibold"
                   >
                     {activeProfile.sheets.map((s) => (
@@ -611,6 +789,16 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                   <span className="text-[11px] text-[#64748B] tabular-nums">
                     Header row {masterSheet.headerRow}
                   </span>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                    <input
+                      type="text"
+                      value={colQuery}
+                      onChange={(e) => setColQuery(e.target.value)}
+                      placeholder="Filter columns..."
+                      className="w-40 h-7.5 pl-8 pr-2.5 text-xs bg-white border border-[#DCE4EC] rounded-lg focus:outline-none focus:border-[#0C6B41]"
+                    />
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -621,6 +809,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                       onChange={(e) =>
                         onUpdateProfile({ ...activeProfile, matchKeyColumn: e.target.value })
                       }
+                      title="Choose which column uniquely identifies an existing customer row when updating instead of appending"
                       className="sb-select !h-[1.85rem] !text-[11px]"
                     >
                       <option value="">None (append)</option>
@@ -684,7 +873,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F1F5F9]">
-                    {masterSheet.columns.map((col) => {
+                    {filteredMasterColumns.map((col) => {
                       const rowUid = getColumnRowUid(col);
                       const liveVal =
                         col.mappedFieldKey && currentExtraction
@@ -695,71 +884,19 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                         : false;
 
                       return (
-                        <tr key={rowUid} className="hover:bg-[#FAFBFD]">
-                          <td className="py-2 px-3 font-mono text-[#64748B] whitespace-nowrap">
-                            {col.valueCellAddress || col.letter}
-                          </td>
-                          <td className="py-2 px-3 font-medium text-[#0F172A]">
-                            <div className="flex items-center gap-1.5">
-                              <span dir="auto">{col.header}</span>
-                              {col.isFormulaColumn && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 text-[10px] text-[#92400E]"
-                                  title="Formula column protected — will not be overwritten"
-                                >
-                                  <Lock className="w-3 h-3" />
-                                  Formula
-                                </span>
-                              )}
-                            </div>
-                            {col.sampleValues[0] && (
-                              <span className="block text-[11px] font-mono font-normal text-[#94A3B8] truncate max-w-[180px]">
-                                e.g. {col.sampleValues[0]}
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-2 px-3">
-                            {col.isFormulaColumn ? (
-                              <span className="text-[11px] text-[#94A3B8] italic">
-                                Auto-calculated by Excel
-                              </span>
-                            ) : (
-                              <select
-                                value={col.mappedFieldKey}
-                                onChange={(e) =>
-                                  handleUpdateColumnMapping(rowUid, e.target.value)
-                                }
-                                className={`w-full max-w-[230px] px-2 py-1 text-xs border rounded-md ${
-                                  col.mappedFieldKey
-                                    ? "border-[#CBEAD9] bg-[#F7FEF9] text-[#0F172A]"
-                                    : "border-[#E2E8F0] bg-white text-[#64748B]"
-                                }`}
-                              >
-                                <option value="">— Skip column —</option>
-                                {template.fields.map((f) => (
-                                  <option key={f.key} value={f.key}>
-                                    {f.label}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 font-mono text-[11px] max-w-[200px] truncate">
-                            {col.isFormulaColumn ? (
-                              <span className="text-[#94A3B8]">Kept</span>
-                            ) : !col.mappedFieldKey ? (
-                              <span className="text-[#CBD5E1]">—</span>
-                            ) : !isChecked ? (
-                              <span className="text-[#94A3B8]">Unchecked</span>
-                            ) : liveVal ? (
-                              <span dir="auto" className="text-[#0C6B41]">
-                                {liveVal}
-                              </span>
-                            ) : (
-                              <span className="text-[#94A3B8]">(blank)</span>
-                            )}
-                          </td>
-                        </tr>
+                        <WorkbookColumnRow
+                          key={rowUid}
+                          rowUid={rowUid}
+                          col={col}
+                          mappedLabel={fieldLabelMap.get(col.mappedFieldKey) || ""}
+                          isEditing={editingColUid === rowUid}
+                          liveVal={liveVal}
+                          isChecked={isChecked}
+                          fields={template.fields}
+                          onStartEdit={setEditingColUid}
+                          onStopEdit={handleStopEditCol}
+                          onChangeMapping={handleUpdateColumnMapping}
+                        />
                       );
                     })}
                   </tbody>

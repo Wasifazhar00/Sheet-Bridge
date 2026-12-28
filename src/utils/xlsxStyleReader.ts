@@ -221,16 +221,49 @@ function parseStylesXml(stylesXml: string, themeColors: string[]): WorkbookCellS
     });
   }
 
+  // Parse <cellStyleXfs> so <cellXfs xfId="..."> inherits base alignment/wrapText/fonts cleanly
+  const styleXfsBlock = stylesXml.match(/<cellStyleXfs\b[^>]*>([\s\S]*?)<\/cellStyleXfs>/i)?.[1] ?? "";
+  const styleXfs: { fontId?: number; fillId?: number; borderId?: number; align?: WorkbookCellStyle["align"]; verticalAlign?: WorkbookCellStyle["verticalAlign"]; wrapText?: boolean }[] = [];
+  const xfRe = /<xf\b([^>]*?)(?:\/>|>([\s\S]*?)<\/xf>)/gi;
+  let sxm: RegExpExecArray | null;
+  while ((sxm = xfRe.exec(styleXfsBlock)) !== null) {
+    const attrs = sxm[1];
+    const inner = sxm[2] || "";
+    const alignTag = inner.match(/<alignment\b[^>]*\/?>/i)?.[0] ?? "";
+    const horiz = parseAttr(alignTag, "horizontal").toLowerCase();
+    const vert = parseAttr(alignTag, "vertical").toLowerCase();
+    const wrapAttr = parseAttr(alignTag, "wrapText").toLowerCase();
+    styleXfs.push({
+      fontId: parseAttr(attrs, "fontId") ? parseInt(parseAttr(attrs, "fontId"), 10) : undefined,
+      fillId: parseAttr(attrs, "fillId") ? parseInt(parseAttr(attrs, "fillId"), 10) : undefined,
+      borderId: parseAttr(attrs, "borderId") ? parseInt(parseAttr(attrs, "borderId"), 10) : undefined,
+      align:
+        horiz === "center" || horiz === "centercontinuous"
+          ? "center"
+          : horiz === "right"
+          ? "right"
+          : horiz === "left"
+          ? "left"
+          : undefined,
+      verticalAlign:
+        vert === "top" ? "top" : vert === "bottom" ? "bottom" : vert === "center" ? "middle" : undefined,
+      wrapText: wrapAttr !== "" ? wrapAttr === "1" || wrapAttr === "true" : undefined,
+    });
+  }
+
   const cellXfsBlock = stylesXml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/i)?.[1] ?? "";
   const xfs: WorkbookCellStyle[] = [];
-  const xfRe = /<xf\b([^>]*?)(?:\/>|>([\s\S]*?)<\/xf>)/gi;
+  xfRe.lastIndex = 0;
   let xm: RegExpExecArray | null;
   while ((xm = xfRe.exec(cellXfsBlock)) !== null) {
     const attrs = xm[1];
     const inner = xm[2] || "";
-    const fontId = parseInt(parseAttr(attrs, "fontId") || "0", 10);
-    const fillId = parseInt(parseAttr(attrs, "fillId") || "0", 10);
-    const borderId = parseInt(parseAttr(attrs, "borderId") || "0", 10);
+    const xfIdAttr = parseAttr(attrs, "xfId");
+    const baseXf = xfIdAttr !== "" ? styleXfs[parseInt(xfIdAttr, 10)] : undefined;
+
+    const fontId = parseInt(parseAttr(attrs, "fontId") || String(baseXf?.fontId ?? 0), 10);
+    const fillId = parseInt(parseAttr(attrs, "fillId") || String(baseXf?.fillId ?? 0), 10);
+    const borderId = parseInt(parseAttr(attrs, "borderId") || String(baseXf?.borderId ?? 0), 10);
 
     const font = fonts[fontId] ?? {};
     const fill = fills[fillId];
@@ -239,19 +272,29 @@ function parseStylesXml(stylesXml: string, themeColors: string[]): WorkbookCellS
     const alignTag = inner.match(/<alignment\b[^>]*\/?>/i)?.[0] ?? "";
     const horiz = parseAttr(alignTag, "horizontal").toLowerCase();
     const vert = parseAttr(alignTag, "vertical").toLowerCase();
-    const wrap = parseAttr(alignTag, "wrapText") === "1";
+    const wrapAttr = parseAttr(alignTag, "wrapText").toLowerCase();
+    const wrap =
+      wrapAttr !== ""
+        ? wrapAttr === "1" || wrapAttr === "true"
+        : Boolean(baseXf?.wrapText);
 
     const align: WorkbookCellStyle["align"] =
-      horiz === "center" || horiz === "centerContinuous"
+      horiz === "center" || horiz === "centercontinuous"
         ? "center"
         : horiz === "right"
         ? "right"
         : horiz === "left"
         ? "left"
-        : undefined;
+        : baseXf?.align;
 
     const verticalAlign: WorkbookCellStyle["verticalAlign"] =
-      vert === "top" ? "top" : vert === "bottom" ? "bottom" : vert === "center" ? "middle" : undefined;
+      vert === "top"
+        ? "top"
+        : vert === "bottom"
+        ? "bottom"
+        : vert === "center"
+        ? "middle"
+        : baseXf?.verticalAlign;
 
     xfs.push({
       fontName: font.fontName,
@@ -392,6 +435,7 @@ function hasAnyVisualStyling(style: WorkbookCellStyle): boolean {
     style.fillColor ||
       style.bold ||
       style.italic ||
+      style.wrapText ||
       style.borderTop ||
       style.borderRight ||
       style.borderBottom ||
@@ -640,6 +684,12 @@ async function extractWorkbookVisualsUncached(
     const formatPr = sheetXml.match(/<sheetFormatPr\b[^>]*\/?>/i)?.[0] ?? "";
     const defRowH = parseFloat(parseAttr(formatPr, "defaultRowHeight"));
     let defColW = parseFloat(parseAttr(formatPr, "defaultColWidth"));
+    if (!Number.isFinite(defColW) || defColW <= 0) {
+      const baseColW = parseFloat(parseAttr(formatPr, "baseColWidth"));
+      if (Number.isFinite(baseColW) && baseColW > 0) {
+        defColW = Math.round((baseColW + 0.71) * 10) / 10;
+      }
+    }
 
     const colRe = /<col\b[^>]*\/?>/gi;
     let cm: RegExpExecArray | null;

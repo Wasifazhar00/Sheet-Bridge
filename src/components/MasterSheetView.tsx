@@ -1,8 +1,10 @@
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   FileSpreadsheet,
@@ -15,18 +17,50 @@ import type { MasterRow, RawTextLogEntry, SheetTemplate } from "../types";
 import { columnIndexToLetter, exportMasterCsv } from "../utils/excelEngine";
 import { getDuplicateSignatures } from "../utils/validation";
 
+const PAGE_SIZE = 25;
+
+function cleanCellDisplay(raw: string | undefined): string {
+  if (raw === undefined || raw === null) return "";
+  const s = String(raw).trim();
+  if (s === "undefined" || s === "null" || s === "[object Object]") return "";
+  return s
+    .replace(/_x000[da]_/gi, " ")
+    .replace(/_x0009_/gi, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 interface MasterSheetRowItemProps {
   row: MasterRow;
   rowNum: number;
   isDup: boolean;
   fields: SheetTemplate["fields"];
+  editingFieldKey: string | null;
+  onStartEdit: (rowId: string, fieldKey: string) => void;
+  onStopEdit: () => void;
   onCellChange: (rowId: string, fieldKey: string, value: string) => void;
   onDuplicate: (rowId: string) => void;
   onDelete: (rowId: string) => void;
 }
 
 const MasterSheetRowItem: React.FC<MasterSheetRowItemProps> = React.memo(
-  ({ row, rowNum, isDup, fields, onCellChange, onDuplicate, onDelete }) => (
+  ({
+    row,
+    rowNum,
+    isDup,
+    fields,
+    editingFieldKey,
+    onStartEdit,
+    onStopEdit,
+    onCellChange,
+    onDuplicate,
+    onDelete,
+  }) => (
     <tr
       className={`transition-colors h-[38px] ${
         isDup ? "bg-[#FFFBEB]/60 hover:bg-[#FEF3C7]/40" : "hover:bg-[#F8FAFC]"
@@ -42,17 +76,42 @@ const MasterSheetRowItem: React.FC<MasterSheetRowItemProps> = React.memo(
       </td>
       {fields.map((field) => {
         const isNum = field.type === "currency" || field.type === "number";
+        const isEditing = editingFieldKey === field.key;
+        const val = row.values[field.key] ?? "";
+        const displayVal = cleanCellDisplay(val);
         return (
           <td key={`${row.id}-${field.key}`} className="p-0 border-r border-[#F1F5F9]">
-            <input
-              type="text"
-              dir="auto"
-              value={row.values[field.key] ?? ""}
-              onChange={(e) => onCellChange(row.id, field.key, e.target.value)}
-              className={`w-full h-[38px] px-3 bg-transparent text-xs text-[#0F172A] focus:bg-[#EDF7F2]/60 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#0C6B41] ${
-                isNum ? "text-right font-mono tabular-nums" : "text-start"
-              }`}
-            />
+            {isEditing ? (
+              <input
+                autoFocus
+                type="text"
+                dir="auto"
+                value={val}
+                onChange={(e) => onCellChange(row.id, field.key, e.target.value)}
+                onBlur={onStopEdit}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === "Escape") {
+                    onStopEdit();
+                  }
+                }}
+                className={`w-full h-[38px] px-3 bg-[#EDF7F2]/60 text-xs text-[#0F172A] focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#0C6B41] ${
+                  isNum ? "text-right font-mono tabular-nums" : "text-start"
+                }`}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => onStartEdit(row.id, field.key)}
+                title={`Click to edit ${field.label}`}
+                className={`w-full h-[38px] px-3 text-xs truncate hover:bg-[#F1F5F9]/70 transition-colors cursor-text ${
+                  isNum ? "text-right font-mono tabular-nums" : "text-left"
+                } ${displayVal ? "text-[#0F172A]" : "text-[#CBD5E1]"}`}
+              >
+                <span dir="auto" className="block truncate max-w-[220px]">
+                  {displayVal || "—"}
+                </span>
+              </button>
+            )}
           </td>
         );
       })}
@@ -99,6 +158,8 @@ interface MasterSheetViewProps {
   onExportExcel: () => void;
   onImportExcel: (file: File) => void;
   onGoToExtract: () => void;
+  excelMappedKeys?: Set<string>;
+  hasActiveWorkbook?: boolean;
 }
 
 export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
@@ -115,6 +176,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
   onExportExcel,
   onImportExcel,
   onGoToExtract,
+  excelMappedKeys,
+  hasActiveWorkbook = false,
 }) => {
   const importRef = useRef<HTMLInputElement>(null);
   const [subTab, setSubTab] = useState<"data" | "log">("data");
@@ -124,6 +187,9 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [copiedTsv, setCopiedTsv] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [showAllCols, setShowAllCols] = useState(false);
+  const [pageIdx, setPageIdx] = useState(0);
+  const [editingCell, setEditingCell] = useState<{ rowId: string; fieldKey: string } | null>(null);
 
   const rowCallbacksRef = useRef({ onUpdateCell, onDuplicateRow, onDeleteRow });
   rowCallbacksRef.current = { onUpdateCell, onDuplicateRow, onDeleteRow };
@@ -136,11 +202,26 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
   const handleRowDelete = useCallback((rowId: string) => {
     rowCallbacksRef.current.onDeleteRow(rowId);
   }, []);
+  const handleStartEditCell = useCallback((rowId: string, fieldKey: string) => {
+    setEditingCell({ rowId, fieldKey });
+  }, []);
+  const handleStopEditCell = useCallback(() => {
+    setEditingCell(null);
+  }, []);
 
   const templateRows = useMemo(
     () => rows.filter((r) => r.templateId === activeTemplate.id),
     [rows, activeTemplate.id]
   );
+
+  // When a real Excel workbook is linked, show only Excel Data Sheet columns by default (prevents unrelated 45+ template clutter)
+  const displayFields = useMemo(() => {
+    if (showAllCols || !hasActiveWorkbook || !excelMappedKeys || excelMappedKeys.size === 0) {
+      return activeTemplate.fields;
+    }
+    const filtered = activeTemplate.fields.filter((f) => excelMappedKeys.has(f.key));
+    return filtered.length > 0 ? filtered : activeTemplate.fields;
+  }, [activeTemplate.fields, showAllCols, hasActiveWorkbook, excelMappedKeys]);
 
   const availableRoles = useMemo(() => {
     const set = new Set<string>();
@@ -190,6 +271,16 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
     });
   }, [templateRows, query, roleFilter, sortCol, sortDir]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+  useEffect(() => {
+    setPageIdx((p) => (p >= totalPages ? Math.max(0, totalPages - 1) : p));
+  }, [totalPages]);
+
+  const pagedRows = useMemo(() => {
+    const start = pageIdx * PAGE_SIZE;
+    return filteredRows.slice(start, start + PAGE_SIZE);
+  }, [filteredRows, pageIdx]);
+
   const toggleSort = (colKey: string) => {
     if (sortCol === colKey) {
       if (sortDir === "asc") setSortDir("desc");
@@ -205,12 +296,12 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
 
   const handleCopyTsv = async () => {
     if (filteredRows.length === 0) return;
-    const headers = [...activeTemplate.fields.map((f) => f.label), "Source PDF"];
-    const cleanCell = (v: string) => String(v ?? "").replace(/[\t\r\n]+/g, " ").trim();
+    const headers = [...displayFields.map((f) => f.label), "Source PDF"];
+    const cleanCell = (v: string) => cleanCellDisplay(v).replace(/\t/g, " ");
     const tsv = [
       headers.map(cleanCell).join("\t"),
       ...filteredRows.map((r) => [
-        ...activeTemplate.fields.map((f) => cleanCell(r.values[f.key] ?? "")),
+        ...displayFields.map((f) => cleanCell(r.values[f.key] ?? "")),
         cleanCell(r.sourceFile),
       ].join("\t")),
     ].join("\n");
@@ -225,7 +316,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
 
   const numericTotals = useMemo(() => {
     const totals: Record<string, number> = {};
-    for (const field of activeTemplate.fields) {
+    for (const field of displayFields) {
       if (field.type === "currency" || field.type === "number") {
         let sum = 0;
         let hasAny = false;
@@ -242,7 +333,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
       }
     }
     return totals;
-  }, [activeTemplate.fields, filteredRows]);
+  }, [displayFields, filteredRows]);
 
   return (
     <div className="space-y-4">
@@ -310,11 +401,30 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
             <input
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPageIdx(0);
+              }}
               placeholder="Search rows..."
               className="w-44 sm:w-52 h-8.5 pl-8 pr-3 text-xs bg-[#F8FAFC] border border-[#DCE4EC] rounded-lg focus:outline-none focus:border-[#0C6B41] focus:bg-white focus:ring-2 focus:ring-[#0C6B41]/15 transition-all"
             />
           </div>
+
+          {hasActiveWorkbook && excelMappedKeys && excelMappedKeys.size > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowAllCols((v) => !v)}
+              aria-pressed={showAllCols}
+              title={
+                showAllCols
+                  ? "Showing all template columns — click to show only columns present in your active Excel Data sheet."
+                  : "Showing only your active Excel Data sheet columns — click to inspect all template columns."
+              }
+              className="sb-toggle"
+            >
+              <span>{showAllCols ? `All Cols (${activeTemplate.fields.length})` : `Excel Sheet Cols (${displayFields.length})`}</span>
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -436,7 +546,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                     <th className="w-10 px-2 py-1.5 text-center border-r border-[#E2E8F0] font-medium">
                       #
                     </th>
-                    {activeTemplate.fields.map((field, idx) => (
+                    {displayFields.map((field, idx) => (
                       <th
                         key={`col-${field.id}`}
                         className="px-3 py-1.5 text-left border-r border-[#E2E8F0] font-medium min-w-[140px]"
@@ -445,7 +555,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                       </th>
                     ))}
                     <th className="px-3 py-1.5 text-left border-r border-[#E2E8F0] font-medium min-w-[160px]">
-                      {columnIndexToLetter(activeTemplate.fields.length)}
+                      {columnIndexToLetter(displayFields.length)}
                     </th>
                     <th className="w-20 px-2 py-1.5 text-center font-medium" />
                   </tr>
@@ -454,7 +564,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                     <th className="w-10 px-2 py-2.5 text-center border-r border-[#E2E8F0] font-semibold">
                       1
                     </th>
-                    {activeTemplate.fields.map((field) => {
+                    {displayFields.map((field) => {
                       const isSorted = sortCol === field.key;
                       const isNum = field.type === "currency" || field.type === "number";
                       return (
@@ -505,13 +615,16 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1F5F9]">
-                  {filteredRows.map((row, rIdx) => (
+                  {pagedRows.map((row, rIdx) => (
                     <MasterSheetRowItem
                       key={row.id}
                       row={row}
-                      rowNum={rIdx + 2}
+                      rowNum={pageIdx * PAGE_SIZE + rIdx + 2}
                       isDup={duplicateRowIds.has(row.id)}
-                      fields={activeTemplate.fields}
+                      fields={displayFields}
+                      editingFieldKey={editingCell?.rowId === row.id ? editingCell.fieldKey : null}
+                      onStartEdit={handleStartEditCell}
+                      onStopEdit={handleStopEditCell}
                       onCellChange={handleRowCellChange}
                       onDuplicate={handleRowDuplicate}
                       onDelete={handleRowDelete}
@@ -524,7 +637,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                     <td className="px-2 text-center font-mono text-[#64748B] border-r border-[#E2E8F0]">
                       Σ
                     </td>
-                    {activeTemplate.fields.map((field, idx) => {
+                    {displayFields.map((field, idx) => {
                       const hasTotal = field.key in numericTotals;
                       return (
                         <td
@@ -563,41 +676,68 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                 )}
                 {duplicateRowIds.size === 0 && " Saved locally on this PC"}
               </span>
-              {!confirmClear ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(true)}
-                  title="Remove all customer rows from this Master Sheet register (asks for confirmation first)"
-                  className="text-[#DC2626] hover:underline font-medium"
-                >
-                  Clear sheet rows
-                </button>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <span className="text-[#991B1B] font-medium">
-                    Remove all {templateRows.length} rows?
-                  </span>
+              <div className="flex flex-wrap items-center gap-3">
+                {totalPages > 1 && (
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-mono text-[#334155]">
+                    <button
+                      type="button"
+                      onClick={() => setPageIdx((p) => Math.max(0, p - 1))}
+                      disabled={pageIdx === 0}
+                      title="Show previous 25 rows"
+                      className="p-1 bg-white border border-[#DCE4EC] rounded hover:bg-[#F1F5F9] disabled:opacity-40"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="tabular-nums">
+                      Page {pageIdx + 1} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPageIdx((p) => Math.min(totalPages - 1, p + 1))}
+                      disabled={pageIdx >= totalPages - 1}
+                      title="Show next 25 rows"
+                      className="p-1 bg-white border border-[#DCE4EC] rounded hover:bg-[#F1F5F9] disabled:opacity-40"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+                {!confirmClear ? (
                   <button
                     type="button"
-                    onClick={() => {
-                      onClearSheet();
-                      setConfirmClear(false);
-                    }}
-                    title="Permanently delete all rows currently stored in this Master Sheet register"
-                    className="px-2.5 py-0.5 text-white bg-[#DC2626] rounded-md font-medium"
+                    onClick={() => setConfirmClear(true)}
+                    title="Remove all customer rows from this Master Sheet register (asks for confirmation first)"
+                    className="text-[#DC2626] hover:underline font-medium"
                   >
-                    Confirm
+                    Clear sheet rows
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClear(false)}
-                    title="Cancel and keep all Master Sheet rows untouched"
-                    className="px-2.5 py-0.5 text-[#334155] border border-[#CBD5E1] bg-white rounded-md"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[#991B1B] font-medium">
+                      Remove all {templateRows.length} rows?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearSheet();
+                        setConfirmClear(false);
+                      }}
+                      title="Permanently delete all rows currently stored in this Master Sheet register"
+                      className="px-2.5 py-0.5 text-white bg-[#DC2626] rounded-md font-medium"
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClear(false)}
+                      title="Cancel and keep all Master Sheet rows untouched"
+                      className="px-2.5 py-0.5 text-[#334155] border border-[#CBD5E1] bg-white rounded-md"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )

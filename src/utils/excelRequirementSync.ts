@@ -7,6 +7,12 @@ import type {
   WorkbookProfile,
 } from "../types";
 import { classifyValueEntity, explainFieldToLabel, normalizeBasic } from "./semanticBrain";
+import {
+  isAccountTitleLabel,
+  isOpeningDateLabel,
+  isPresentAddressLine1Label,
+  isPresentAddressLine2Label,
+} from "./validation";
 import { applyAntiSwapPenalty } from "./workbookAnalyzer";
 
 export function slugifyExcelHeader(header: string): string {
@@ -154,6 +160,54 @@ export function buildExcelAwareTemplate(
   let dynamicFieldCount = 0;
   let wbChanged = false;
 
+  const healSpecialExcelColumnKey = (header: string, existingKey?: string): string | undefined => {
+    const low = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+    if (!low) return existingKey;
+    if (isPresentAddressLine1Label(header)) {
+      return "present_address_1";
+    }
+    if (isPresentAddressLine2Label(header)) {
+      return "present_address_2";
+    }
+    if (/\b(branch|br\.?)\s*(code|cd|no\.?|number|#)\b|\bbr\.?\s*cd\b/i.test(low) && !/\b(name|address|adress|iban|swift|bic|title|opening\s*date)\b/i.test(low)) {
+      return "branch_code";
+    }
+    if (/\b(branch|br\.?)\s*name\b|\bname\s+of\s+(the\s+)?branch\b|\bopening\s+branch\b/i.test(low) && !/\b(code|cd|address|adress|iban|swift|bic|opening\s*date|officer|manager)\b/i.test(low)) {
+      return "branch_name";
+    }
+    if (isOpeningDateLabel(header)) {
+      return "opening_date";
+    }
+    if (isAccountTitleLabel(header)) {
+      return "title_of_account";
+    }
+    return existingKey;
+  };
+
+  const ensureSpecialField = (specialKey: string, defaultLabel: string, anchors: string[]) => {
+    if (fieldByKey.has(specialKey)) return fieldByKey.get(specialKey)!;
+    const rule: FieldRule = {
+      id: `excel-special-${specialKey}`,
+      key: specialKey,
+      label: defaultLabel,
+      type: "text",
+      required: false,
+      anchors,
+      regex: "",
+      isExcelDynamic: true,
+      excelHeader: defaultLabel,
+    };
+    const presentIdx = nextFields.findIndex((f) => f.key === "present_address");
+    if (presentIdx >= 0) {
+      nextFields.splice(presentIdx + 1, 0, rule);
+    } else {
+      nextFields.push(rule);
+    }
+    fieldByKey.set(specialKey, rule);
+    usedDynamicKeys.add(specialKey);
+    return rule;
+  };
+
   const updatedColumns = masterSheet.columns.map((col) => {
     if (col.isFormulaColumn) return col;
     const tracedLabels = (col.tracedFormLabels ?? []).filter(Boolean);
@@ -170,13 +224,48 @@ export function buildExcelAwareTemplate(
       return out;
     };
 
-    // 1. Check if column already maps to an existing built-in field
-    if (col.mappedFieldKey && fieldByKey.has(col.mappedFieldKey)) {
-      const existingField = fieldByKey.get(col.mappedFieldKey)!;
+    const healedKey = healSpecialExcelColumnKey(col.header, col.mappedFieldKey);
+    if (healedKey === "present_address_1") {
+      const rule = ensureSpecialField("present_address_1", col.header || "Address Line 1", [
+        col.header || "Address Line 1",
+        "Address Line 1",
+        "Present Address Line 1",
+      ]);
+      rule.excelHeader = col.header;
+      rule.anchors = mergeAnchors(rule.anchors);
+      if (col.mappedFieldKey !== "present_address_1") {
+        wbChanged = true;
+        return { ...col, mappedFieldKey: "present_address_1", confidence: 99 };
+      }
+      return col;
+    }
+    if (healedKey === "present_address_2") {
+      const rule = ensureSpecialField("present_address_2", col.header || "Address Line 2", [
+        col.header || "Address Line 2",
+        "Address Line 2",
+        "Present Address Line 2",
+      ]);
+      rule.excelHeader = col.header;
+      rule.anchors = mergeAnchors(rule.anchors);
+      if (col.mappedFieldKey !== "present_address_2") {
+        wbChanged = true;
+        return { ...col, mappedFieldKey: "present_address_2", confidence: 99 };
+      }
+      return col;
+    }
+
+    // 1. Check if column maps (or healed) to an existing built-in field
+    const targetBuiltInKey = healedKey || col.mappedFieldKey;
+    if (targetBuiltInKey && fieldByKey.has(targetBuiltInKey)) {
+      const existingField = fieldByKey.get(targetBuiltInKey)!;
       if (!existingField.excelHeader) {
         existingField.excelHeader = col.header;
       }
       existingField.anchors = mergeAnchors(existingField.anchors);
+      if (targetBuiltInKey !== col.mappedFieldKey) {
+        wbChanged = true;
+        return { ...col, mappedFieldKey: targetBuiltInKey, confidence: Math.max(col.confidence || 0, 98) };
+      }
       return col;
     }
 

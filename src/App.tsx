@@ -1,6 +1,8 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowRight,
   BookOpen,
+  CheckCircle2,
   Download,
   FileSpreadsheet,
   FileText,
@@ -12,6 +14,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Printer,
+  Scissors,
   Search,
   ShieldCheck,
   SlidersHorizontal,
@@ -95,7 +98,16 @@ import {
   saveCustomSynonyms,
   upsertCustomSynonym,
 } from "./utils/semanticBrain";
-import { computeAverageConfidence, normalizeBankingFieldValue, validateExtractedFields } from "./utils/validation";
+import {
+  cleanAddressText,
+  computeAverageConfidence,
+  isPresentAddressLine1Label,
+  isPresentAddressLine2Label,
+  normalizeBankingFieldValue,
+  splitAddressIntoTwoLines,
+  splitBranchCodeAndName,
+  validateExtractedFields,
+} from "./utils/validation";
 import { exportMasterWorkbook, importExistingMasterSheet } from "./utils/excelEngine";
 import { detectBestTemplate, extractFieldsFromDocument } from "./utils/extractor";
 import { getSuggestedPdfFilename } from "./utils/formPdfRenderer";
@@ -110,7 +122,11 @@ import {
   upsertLearnedRule,
 } from "./utils/learningEngine";
 import { parseFlatPdf } from "./utils/pdfEngine";
-import { analyzeExcelWorkbook, reanalyzeWorkbookWithOptions } from "./utils/workbookAnalyzer";
+import {
+  analyzeExcelWorkbook,
+  CURRENT_WORKBOOK_ANALYZER_VERSION,
+  reanalyzeWorkbookWithOptions,
+} from "./utils/workbookAnalyzer";
 import {
   clearAllSavedWorkspaceData,
   deleteWorkbookBuffer,
@@ -126,6 +142,8 @@ import {
   downloadExcelBuffer,
   fillWorkbookSurgically,
   getOutputWorkbookFileName,
+  readMasterSheetCurrentValues,
+  type ExcelDataCellSnapshot,
 } from "./utils/workbookSurgicalFill";
 import {
   exportPortableBackup,
@@ -322,6 +340,8 @@ export default function App() {
   const [aiAuditResult, setAiAuditResult] = useState<AiAuditResult | null>(null);
   const [brainMemory, setBrainMemory] = useState<BrainAuditMemory>(() => loadBrainMemory());
   const [workbookAuditResult, setWorkbookAuditResult] = useState<WorkbookAuditResult | null>(null);
+  const [excelCurrentValues, setExcelCurrentValues] = useState<Record<string, ExcelDataCellSnapshot>>({});
+  const [excelOrderedFields, setExcelOrderedFields] = useState<ExcelDataCellSnapshot[]>([]);
 
   // Active task progress bar state
   const [taskProgress, setTaskProgress] = useState<ProgressState | null>(null);
@@ -559,7 +579,81 @@ export default function App() {
     [activePacketFormSheetNames]
   );
 
-  // Automatically re-compute selected fields when Account Type, Form Overrides, Workbook, or Auto-select mode changes
+  const activeExcelMappedKeys = useMemo(
+    () => getActiveExcelMappedKeys(effectiveWorkbook, activePacketFormSheetNames),
+    [effectiveWorkbook, activePacketSheetSig]
+  );
+
+  // Load ordered Excel Data Sheet labels + existing cell values for side-by-side comparison
+  useEffect(() => {
+    let alive = true;
+    if (!effectiveWorkbook?.id) {
+      setExcelCurrentValues({});
+      setExcelOrderedFields([]);
+      return;
+    }
+    loadWorkbookBuffer(effectiveWorkbook.id)
+      .then(async (buf) => {
+        if (!alive || !buf) return;
+        const snap = await readMasterSheetCurrentValues(buf, effectiveWorkbook);
+        if (!alive) return;
+        setExcelCurrentValues(snap.byKey);
+        setExcelOrderedFields(snap.ordered);
+      })
+      .catch(() => {
+        if (alive) {
+          setExcelCurrentValues({});
+          setExcelOrderedFields([]);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [
+    effectiveWorkbook?.id,
+    effectiveWorkbook?.lastUpdatedAt,
+    effectiveWorkbook?.masterSheetName,
+    excelSyncedColCount,
+  ]);
+
+  // One-time silent upgrade for previously saved WorkbookProfiles analyzed with older mapping/spacer logic
+  const upgradedWbIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const outdated = workbookProfiles.filter(
+      (p) => (p.analyzerVersion ?? 0) < CURRENT_WORKBOOK_ANALYZER_VERSION && !upgradedWbIdsRef.current.has(p.id)
+    );
+    if (outdated.length === 0) return;
+    let alive = true;
+    for (const prof of outdated) {
+      upgradedWbIdsRef.current.add(prof.id);
+      loadWorkbookBuffer(prof.id)
+        .then(async (buf) => {
+          if (!alive || !buf) return;
+          const refreshed = await reanalyzeWorkbookWithOptions(
+            prof,
+            buf,
+            activeTemplate,
+            prof.masterSheetName || undefined,
+            undefined,
+            customSynonyms
+          );
+          if (!alive) return;
+          setWorkbookProfiles((prev) =>
+            prev.map((item) =>
+              item.id === prof.id ? { ...refreshed, lastUpdatedAt: prof.lastUpdatedAt } : item
+            )
+          );
+        })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workbookProfiles.length]);
+
+  // Automatically re-compute selected fields when Account Type, Form Overrides, Workbook ID, or Auto-select mode changes.
+  // Deliberately exclude effectiveWorkbook?.lastUpdatedAt so clicking Fill Sheet never overwrites the operator's unchecked boxes.
   useEffect(() => {
     if (!currentExtraction) return;
     setSelectedFieldKeys(
@@ -572,7 +666,7 @@ export default function App() {
     );
     // Intentionally exclude currentExtraction edits so user's manual checkbox ticks on the current PDF stay intact during typing
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoSelectExcelOnly, effectiveWorkbook?.id, effectiveWorkbook?.lastUpdatedAt, activePacketSheetSig]);
+  }, [autoSelectExcelOnly, effectiveWorkbook?.id, activePacketSheetSig]);
 
   const activeTemplateRows = useMemo(
     () => rows.filter((r) => r.templateId === activeTemplate.id),
@@ -1179,13 +1273,76 @@ export default function App() {
         };
       });
 
-      const nextFields = enrichPreviewSuggestions(
+      const enrichedFields = enrichPreviewSuggestions(
         currentPdf,
         preEnrichedFields,
         effectiveTemplate,
         customSynonyms,
         aiConfig
       );
+
+      // Post-read offline Mini Brain normalization:
+      // 1) Separate Branch Code ("1894") and Branch Name ("CHOWK AZAM") cleanly
+      // 2) Prefer Current/Present Address and split at Tehsil/District into Line 1 + Line 2
+      const combinedBranchSource =
+        nextRowValues.branch ||
+        nextRowValues.branch_name ||
+        nextRowValues.branch_code ||
+        "";
+      const splitBranch = splitBranchCodeAndName(combinedBranchSource);
+      if (splitBranch.code) nextRowValues.branch_code = splitBranch.code;
+      if (splitBranch.name) nextRowValues.branch_name = splitBranch.name;
+
+      const preferredAddr = cleanAddressText(
+        nextRowValues.present_address || nextRowValues.permanent_address || ""
+      );
+      const [addrLine1, addrLine2] = preferredAddr ? splitAddressIntoTwoLines(preferredAddr) : ["", ""];
+      const hasLine2Field = enrichedFields.some((f) => {
+        const tag = `${f.key} ${f.label}`.toLowerCase();
+        const isForeign = /\b(business|bus\.?|company|firm|shop|office|employer|work|workplace|permanent|perm\.?|branch|bank)\b/.test(
+          tag
+        );
+        return (
+          !isForeign &&
+          (f.key === "present_address_2" ||
+            /\b(address|adress)\s*line\s*2\b/.test(tag) ||
+            /^address[_\s]*2$/i.test(f.label.trim()))
+        );
+      });
+
+      const nextFields = enrichedFields.map((f) => {
+        if (f.key === "branch_code" && splitBranch.code) {
+          return { ...f, value: splitBranch.code };
+        }
+        if (f.key === "branch_name" && splitBranch.name) {
+          return { ...f, value: splitBranch.name };
+        }
+        const tag = `${f.key} ${f.label}`.toLowerCase();
+        const isForeign = /\b(business|bus\.?|company|firm|shop|office|employer|work|workplace|permanent|perm\.?|branch|bank)\b/.test(
+          tag
+        );
+        if (isForeign || !addrLine1) return f;
+
+        const isLine1 =
+          f.key === "present_address_1" ||
+          /\b(address|adress)\s*line\s*1\b/.test(tag) ||
+          /^address[_\s]*1$/i.test(f.label.trim()) ||
+          (hasLine2Field && f.key === "present_address");
+        const isLine2 =
+          f.key === "present_address_2" ||
+          /\b(address|adress)\s*line\s*2\b/.test(tag) ||
+          /^address[_\s]*2$/i.test(f.label.trim());
+
+        if (isLine1 && addrLine1) {
+          nextRowValues[f.key] = addrLine1;
+          return { ...f, value: addrLine1 };
+        }
+        if (isLine2 && addrLine2 && !f.value.trim()) {
+          nextRowValues[f.key] = addrLine2;
+          return { ...f, value: addrLine2, source: "mini-ai" as const };
+        }
+        return f;
+      });
 
       const nextExtraction: ExtractionResult = {
         ...currentExtraction,
@@ -1195,7 +1352,12 @@ export default function App() {
       setCurrentExtraction(nextExtraction);
       setAiAuditResult(null);
       setSelectedFieldKeys(
-        new Set(nextFields.filter((f) => f.value.trim() !== "").map((f) => f.key))
+        computeAutoSelectedFieldKeys(
+          nextFields,
+          effectiveWorkbook,
+          autoSelectExcelOnly,
+          activePacketFormSheetNames
+        )
       );
 
       syncActiveBatchItem(nextExtraction);
@@ -1394,6 +1556,180 @@ export default function App() {
         : null
     );
     setBatchNotice(`Applied ${fixMap.size} offline AI ${fixMap.size === 1 ? "fix" : "fixes"}.`);
+  };
+
+  const handleSplitAddressFields = () => {
+    if (!currentExtraction) return;
+    const rawFullPresent = (currentExtraction.rowValues.present_address || "").trim();
+    const rawLine1 = (
+      currentExtraction.rowValues.present_address_1 ||
+      currentExtraction.rowValues.excel_address_line_1 ||
+      ""
+    ).trim();
+    const rawPerm = (currentExtraction.rowValues.permanent_address || "").trim();
+    const existingLine2 = currentExtraction.fields.find(
+      (f) => f.key === "present_address_2" || isPresentAddressLine2Label(f.label)
+    );
+    const line2Val = (
+      existingLine2?.value ||
+      currentExtraction.rowValues.present_address_2 ||
+      currentExtraction.rowValues.excel_address_line_2 ||
+      ""
+    ).trim();
+    const combinedFromParts =
+      rawLine1 && line2Val && !rawLine1.toLowerCase().includes(line2Val.toLowerCase())
+        ? `${rawLine1} ${line2Val}`
+        : rawLine1;
+    const sourceRaw = cleanAddressText(
+      rawFullPresent && (!rawLine1 || rawFullPresent.length >= combinedFromParts.length)
+        ? rawFullPresent
+        : combinedFromParts || rawPerm
+    );
+    if (!sourceRaw) {
+      setBatchNotice("No Current or Permanent address text found to split.");
+      return;
+    }
+
+    const [line1, line2] = splitAddressIntoTwoLines(sourceRaw, 52, true);
+    const nextRowValues = { ...currentExtraction.rowValues };
+    const touchedKeys: string[] = [];
+
+    if (line1) {
+      nextRowValues.present_address_1 = line1;
+      touchedKeys.push("present_address_1");
+    }
+    if (line2) {
+      nextRowValues.present_address_2 = line2;
+      touchedKeys.push("present_address_2");
+    }
+
+    const hasExplicitLine1 = currentExtraction.fields.some(
+      (f) => f.key === "present_address_1" || isPresentAddressLine1Label(f.label)
+    );
+    const hasExplicitLine2 =
+      Boolean(existingLine2) ||
+      excelOrderedFields.some(
+        (s) => s.fieldKey === "present_address_2" || isPresentAddressLine2Label(s.header)
+      );
+
+    const nextFields = currentExtraction.fields.map((f) => {
+      const tag = `${f.key} ${f.label}`.toLowerCase();
+      const isForeign = /\b(business|bus\.?|company|firm|shop|store|office|employer|work|workplace|permanent|perm\.?|branch|bank)\b/.test(
+        tag
+      );
+      if (isForeign) return f;
+
+      const isLine1 =
+        f.key === "present_address_1" ||
+        isPresentAddressLine1Label(f.label) ||
+        (!hasExplicitLine1 && hasExplicitLine2 && f.key === "present_address");
+      const isLine2 =
+        f.key === "present_address_2" ||
+        isPresentAddressLine2Label(f.label);
+
+      if (isLine1 && line1) {
+        nextRowValues[f.key] = line1;
+        touchedKeys.push(f.key);
+        return {
+          ...f,
+          value: line1,
+          source: "mini-ai" as const,
+          aiReason: line2 ? "Split Current Address → Line 1" : "Cleaned Current Address",
+        };
+      }
+      if (isLine2 && line2) {
+        nextRowValues[f.key] = line2;
+        touchedKeys.push(f.key);
+        return {
+          ...f,
+          value: line2,
+          source: "mini-ai" as const,
+          aiReason: "Split Tehsil/District → Line 2",
+        };
+      }
+      return f;
+    });
+
+    const nextExtraction: ExtractionResult = {
+      ...currentExtraction,
+      fields: nextFields,
+      rowValues: nextRowValues,
+    };
+    setCurrentExtraction(nextExtraction);
+    syncActiveBatchItem(nextExtraction);
+    if (touchedKeys.length > 0) {
+      setSelectedFieldKeys((prev) => new Set([...prev, ...touchedKeys]));
+    }
+    setBatchNotice(
+      line2
+        ? `Split Current Address → Line 1: "${line1}" | Line 2: "${line2}"`
+        : `Cleaned Current Address: "${line1}" (too short to break into two lines).`
+    );
+  };
+
+  const handleSplitBranchFields = () => {
+    if (!currentExtraction) return;
+    const rawBranch =
+      currentExtraction.rowValues.branch ||
+      currentExtraction.rowValues.branch_name ||
+      currentExtraction.rowValues.branch_code ||
+      currentExtraction.fields.find((f) => /\bbranch\b/i.test(f.label) && f.value.trim())?.value ||
+      "";
+    if (!rawBranch.trim()) {
+      setBatchNotice("No Branch value found to split into Code & Name.");
+      return;
+    }
+
+    const parsed = splitBranchCodeAndName(rawBranch);
+    const split = {
+      code: parsed.code || (currentExtraction.rowValues.branch_code ?? "").trim(),
+      name: parsed.name || (currentExtraction.rowValues.branch_name ?? "").trim(),
+    };
+    if (!parsed.code && !parsed.name) {
+      setBatchNotice(`Could not find a separate Branch Code & Name inside "${rawBranch}".`);
+      return;
+    }
+
+    const nextRowValues = { ...currentExtraction.rowValues };
+    const touchedKeys: string[] = [];
+    if (split.code) nextRowValues.branch_code = split.code;
+    if (split.name) nextRowValues.branch_name = split.name;
+
+    const nextFields = currentExtraction.fields.map((f) => {
+      const lblLow = `${f.key} ${f.label}`.toLowerCase();
+      const isCode =
+        f.key === "branch_code" ||
+        (/\b(branch|br\.?)\s*(code|cd)\b/i.test(lblLow) && !/\bname\b/i.test(lblLow));
+      const isName =
+        f.key === "branch_name" ||
+        (/\b(branch|br\.?)\s*name\b/i.test(lblLow) && !/\b(code|cd|address|adress)\b/i.test(lblLow));
+
+      if (isCode && split.code) {
+        nextRowValues[f.key] = split.code;
+        touchedKeys.push(f.key);
+        return { ...f, value: split.code, source: "mini-ai" as const, aiReason: "Separated Branch Code" };
+      }
+      if (isName && split.name) {
+        nextRowValues[f.key] = split.name;
+        touchedKeys.push(f.key);
+        return { ...f, value: split.name, source: "mini-ai" as const, aiReason: "Separated Branch Name" };
+      }
+      return f;
+    });
+
+    const nextExtraction: ExtractionResult = {
+      ...currentExtraction,
+      fields: nextFields,
+      rowValues: nextRowValues,
+    };
+    setCurrentExtraction(nextExtraction);
+    syncActiveBatchItem(nextExtraction);
+    if (touchedKeys.length > 0) {
+      setSelectedFieldKeys((prev) => new Set([...prev, ...touchedKeys]));
+    }
+    setBatchNotice(
+      `Split Branch → Code: "${split.code || "—"}" · Name: "${split.name || "—"}"`
+    );
   };
 
   const handleNormalizeCurrentFields = () => {
@@ -1743,15 +2079,19 @@ export default function App() {
     mode: "auto" | "append";
     keepUpdatingWorkbook: boolean;
     autoExportExcelPdf?: boolean;
+    downloadWorkbook?: boolean;
+    navigateToPreview?: boolean;
+    overrideSelectedFieldKeys?: Set<string>;
   }) => {
     if (!effectiveWorkbook || !currentExtraction) return;
+    const effectiveSelectedKeys = opts.overrideSelectedFieldKeys ?? selectedFieldKeys;
     setIsFillingWorkbook(true);
     setWorkbookError(null);
     setWorkbookNotice(null);
     setLastError(null);
     setTaskProgress({
       active: true,
-      label: "Filling Excel workbook",
+      label: "Filling Excel Data Sheet",
       detail: `Preparing ${effectiveWorkbook.fileName}...`,
       percent: 4,
     });
@@ -1767,7 +2107,7 @@ export default function App() {
           profile: effectiveWorkbook,
           sourceBuffer: buffer,
           extractedValues: currentExtraction.rowValues,
-          selectedFieldKeys,
+          selectedFieldKeys: effectiveSelectedKeys,
           mode: detectedRow ? "update" : opts.mode,
           targetRowOverride: detectedRow ?? undefined,
           template: effectiveTemplate,
@@ -1780,7 +2120,7 @@ export default function App() {
         (p) => {
           setTaskProgress({
             active: true,
-            label: "Filling Excel workbook",
+            label: "Filling Excel Data Sheet",
             detail: p.detail,
             percent: p.percent,
             current: p.current,
@@ -1794,7 +2134,7 @@ export default function App() {
         auditWorkbookFillWithMiniBrain({
           profile: effectiveWorkbook,
           extractedValues: currentExtraction.rowValues,
-          selectedFieldKeys,
+          selectedFieldKeys: effectiveSelectedKeys,
           writtenChanges: res.writtenChanges,
           packetType,
           activeFormSheetNames: activePacketFormSheetNames,
@@ -1802,7 +2142,7 @@ export default function App() {
         })
       );
 
-      if (opts.keepUpdatingWorkbook) {
+      if (opts.keepUpdatingWorkbook !== false) {
         await saveWorkbookBuffer(effectiveWorkbook.id, res.buffer, effectiveWorkbook.fileName);
       }
 
@@ -1825,9 +2165,14 @@ export default function App() {
       });
 
       const outFileName = getOutputWorkbookFileName(effectiveWorkbook.fileName);
-      await downloadExcelBuffer(res.buffer, outFileName);
+      if (opts.downloadWorkbook === true) {
+        await downloadExcelBuffer(res.buffer, outFileName);
+      }
 
-      let summary = `${res.mode === "update" ? "Updated" : "Added"} row ${res.rowNumber} in "${res.sheetName}" (${res.updatedCells} cells) → saved copy "${outFileName}". ${res.untouchedSheets.length} form/other ${res.untouchedSheets.length === 1 ? "sheet" : "sheets"} kept read-only.`;
+      let summary =
+        opts.downloadWorkbook === true
+          ? `${res.mode === "update" ? "Updated" : "Added"} row ${res.rowNumber} in "${res.sheetName}" (${res.updatedCells} cells) → downloaded "${outFileName}". Unchecked cells preserved; ${res.untouchedSheets.length} form ${res.untouchedSheets.length === 1 ? "sheet" : "sheets"} read-only.`
+          : `Filled row ${res.rowNumber} in "${res.sheetName}" (${res.updatedCells} checked cells updated; unchecked Excel values preserved). Open Forms Preview to inspect, print, PDF, or export .xlsx.`;
 
       const desktopApi =
         typeof window !== "undefined"
@@ -1885,6 +2230,11 @@ export default function App() {
 
       setWorkbookNotice(summary);
       setBatchNotice(summary);
+
+      if (opts.navigateToPreview !== false && opts.downloadWorkbook !== true) {
+        setFocusRecordRequest({ id: "current-pdf", nonce: Date.now() });
+        setView("forms");
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not fill Excel workbook.";
       setWorkbookError(msg);
@@ -1893,6 +2243,27 @@ export default function App() {
       window.setTimeout(() => setTaskProgress(null), 160);
       setIsFillingWorkbook(false);
     }
+  };
+
+  const handleExportWorkingWorkbook = async () => {
+    if (!effectiveWorkbook) return;
+    if (currentExtraction) {
+      await handleFillWorkbook({
+        mode: "auto",
+        keepUpdatingWorkbook: true,
+        downloadWorkbook: true,
+        navigateToPreview: false,
+      });
+      return;
+    }
+    const buf = await loadWorkbookBuffer(effectiveWorkbook.id);
+    if (!buf) {
+      setWorkbookError("Stored workbook file is missing. Please re-upload your .xlsx file.");
+      return;
+    }
+    const outFileName = getOutputWorkbookFileName(effectiveWorkbook.fileName);
+    await downloadExcelBuffer(buf, outFileName);
+    setWorkbookNotice(`Exported "${outFileName}".`);
   };
 
   const handleUpdateExistingRow = (rowId: string, selectedKeys: string[]) => {
@@ -2142,7 +2513,7 @@ export default function App() {
   };
 
   const handleUpdateFormRecordField = (recordId: string, fieldKey: string, value: string) => {
-    if (recordId === "current" && currentExtraction) {
+    if ((recordId === "current" || recordId === "current-pdf") && currentExtraction) {
       const nextRowValues = { ...currentExtraction.rowValues, [fieldKey]: value };
       const nextFields = currentExtraction.fields.map((f) =>
         f.key === fieldKey ? { ...f, value, source: value.trim() ? ("manual" as const) : ("missing" as const) } : f
@@ -2645,6 +3016,30 @@ export default function App() {
       },
     },
     {
+      id: "act-split-addr",
+      label: "Split Current Address into Line 1 & Line 2",
+      group: "Smart Tools",
+      description: "Break single-line PDF Current Address at Tehsil / District boundaries",
+      icon: Scissors,
+      disabled: !currentExtraction,
+      onSelect: () => {
+        setView("extract");
+        handleSplitAddressFields();
+      },
+    },
+    {
+      id: "act-split-branch",
+      label: "Split Branch Code & Branch Name",
+      group: "Smart Tools",
+      description: "Separate combined branch text (e.g. 1894 CHOWK AZAM) into Code and Name",
+      icon: Scissors,
+      disabled: !currentExtraction,
+      onSelect: () => {
+        setView("extract");
+        handleSplitBranchFields();
+      },
+    },
+    {
       id: "act-normalize",
       label: "Clean & normalize field formatting",
       group: "Smart Tools",
@@ -3036,7 +3431,110 @@ export default function App() {
         </header>
 
         <main className="flex-1 lg:overflow-y-auto p-4 lg:p-6">
-          <div key={view} className="max-w-[1440px] w-full mx-auto animate-view-in">
+          <div key={view} className="max-w-[1440px] w-full mx-auto animate-view-in space-y-4">
+          {(view === "extract" || view === "workbook" || view === "forms" || view === "sheet") && (
+            <div className="sb-surface px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                {(
+                  [
+                    {
+                      num: 1,
+                      label: "Choose Files",
+                      sub: effectiveWorkbook ? effectiveWorkbook.fileName : "Pick PDF & .xlsx",
+                      done: Boolean(effectiveWorkbook && currentPdf),
+                      active: view === "extract" && (!effectiveWorkbook || !currentPdf),
+                      target: "extract" as AppView,
+                      tip: "Step 1: Select your Excel workbook (.xlsx with Data sheet) once and choose a customer PDF.",
+                    },
+                    {
+                      num: 2,
+                      label: "Extract & Match",
+                      sub: currentExtraction ? `${selectedFieldKeys.size} labels ready` : "Side-by-side labels",
+                      done: Boolean(currentExtraction && selectedFieldKeys.size > 0),
+                      active: view === "extract" && Boolean(effectiveWorkbook && currentPdf) && !isCurrentApproved,
+                      target: "extract" as AppView,
+                      tip: "Step 2: Review PDF values side-by-side against your Excel Data sheet labels and use AI split tools.",
+                    },
+                    {
+                      num: 3,
+                      label: "Confirm & Fill",
+                      sub: effectiveWorkbook?.fillHistory?.[0]
+                        ? `Row ${effectiveWorkbook.fillHistory[0].rowNumber} filled`
+                        : "Save to Data sheet",
+                      done: Boolean(effectiveWorkbook?.fillHistory?.length),
+                      active: (view === "extract" && isCurrentApproved) || view === "workbook",
+                      target: "extract" as AppView,
+                      tip: "Step 3: Approve checked fields and click Fill Data Sheet (keeps unchecked Excel cells intact, no auto-export).",
+                    },
+                    {
+                      num: 4,
+                      label: "Preview & Print",
+                      sub: "Forms · PDF · .xlsx",
+                      done: false,
+                      active: view === "forms",
+                      target: "forms" as AppView,
+                      tip: "Step 4: Choose account forms, verify layout fidelity, print direct, export PDF, or export filled .xlsx.",
+                    },
+                  ] as const
+                ).map((step, idx) => (
+                  <div key={step.num} className="flex items-center gap-1.5 min-w-0">
+                    {idx > 0 && (
+                      <ArrowRight className="w-3.5 h-3.5 text-[#CBD5E1] shrink-0 hidden sm:inline" aria-hidden="true" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setView(step.target)}
+                      title={step.tip}
+                      className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors border ${
+                        step.active
+                          ? "bg-[#EDF7F2] border-[#9AD2B5] text-[#095634]"
+                          : step.done
+                          ? "bg-[#F8FAFC] border-[#DCE4EC] text-[#0F172A] hover:bg-[#F1F5F9]"
+                          : "bg-white border-transparent text-[#64748B] hover:bg-[#F8FAFC] hover:border-[#E2E8F0]"
+                      }`}
+                    >
+                      <span
+                        className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums ${
+                          step.done && !step.active
+                            ? "bg-[#0C6B41] text-white"
+                            : step.active
+                            ? "bg-[#0C6B41] text-white"
+                            : "bg-[#E2E8F0] text-[#475569]"
+                        }`}
+                      >
+                        {step.done && !step.active ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          step.num
+                        )}
+                      </span>
+                      <span className="min-w-0 leading-tight">
+                        <span className="block text-[11.5px] font-semibold whitespace-nowrap">
+                          {step.label}
+                        </span>
+                        <span className="block text-[10px] text-[#64748B] truncate max-w-[140px]">
+                          {step.sub}
+                        </span>
+                      </span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {effectiveWorkbook && (
+                <button
+                  type="button"
+                  onClick={handleExportWorkingWorkbook}
+                  disabled={isFillingWorkbook}
+                  title={`Download a filled .xlsx copy of "${effectiveWorkbook.fileName}" cleanly without modifying your original template on disk.`}
+                  className="sb-btn-secondary sb-btn-compact shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
+                  <span>Export Filled .xlsx</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <Suspense
             fallback={
               <div className="bg-white border border-[#E2E8F0] rounded-lg px-6 py-12 text-center text-xs text-[#64748B]">
@@ -3075,10 +3573,24 @@ export default function App() {
               selectedFieldKeys={selectedFieldKeys}
               onChangeSelectedFieldKeys={setSelectedFieldKeys}
               activeWorkbookName={effectiveWorkbook?.fileName || null}
-              onFillActiveWorkbook={() =>
-                handleFillWorkbook({ mode: "auto", keepUpdatingWorkbook: true })
+              workbookProfiles={workbookProfiles}
+              activeWorkbook={effectiveWorkbook}
+              onSelectWorkbook={(id) => setActiveWorkbookId(id)}
+              onUploadWorkbook={handleUploadWorkbook}
+              excelCurrentValues={excelCurrentValues}
+              excelOrderedFields={excelOrderedFields}
+              onFillActiveWorkbook={(overrideKeys) =>
+                handleFillWorkbook({
+                  mode: "auto",
+                  keepUpdatingWorkbook: true,
+                  downloadWorkbook: false,
+                  navigateToPreview: true,
+                  overrideSelectedFieldKeys: overrideKeys,
+                })
               }
               onOpenWorkbook={() => setView("workbook")}
+              onSplitAddressFields={handleSplitAddressFields}
+              onSplitBranchFields={handleSplitBranchFields}
               isFillingWorkbook={isFillingWorkbook}
               applicantRole={applicantRole}
               onChangeApplicantRole={(role) => {
@@ -3242,6 +3754,8 @@ export default function App() {
               onExportExcel={handleExportExcel}
               onImportExcel={handleImportExcel}
               onGoToExtract={() => setView("extract")}
+              excelMappedKeys={activeExcelMappedKeys}
+              hasActiveWorkbook={Boolean(effectiveWorkbook)}
             />
           )}
 

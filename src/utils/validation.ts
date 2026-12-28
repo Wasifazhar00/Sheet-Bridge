@@ -734,21 +734,38 @@ export function splitBranchCodeAndName(raw: string): { code: string; name: strin
     };
   }
 
-  // Pattern 6: Leading code + space + name ("0452 Layyah Main Branch")
-  const leadSpace = cleaned.match(/^(\d{2,6})\s+([A-Za-z\u0600-\u06FF].{2,})$/);
-  if (leadSpace && !/^(road|rd|street|st|phase|sector|block|blk|plot|shop|house|chowk|colony|plaza|floor)\b/i.test(leadSpace[2])) {
+  // Pattern 6: Leading code + space + name ("0452 Layyah Main Branch", "1894 CHOWK AZAM")
+  const leadSpace = cleaned.match(/^(\d{2,6}[A-Za-z]?)\s+([A-Za-z\u0600-\u06FF].{2,})$/);
+  if (leadSpace) {
+    const rest = leadSpace[2].trim();
+    const isPureStreetAddr =
+      /^(road|rd\.?|street|st\.?|phase|sector|block|blk|plot|shop|house|colony|plaza|floor|chak|ward)\b/i.test(rest) &&
+      leadSpace[1].length < 4;
+    if (!isPureStreetAddr) {
+      return {
+        code: leadSpace[1].toUpperCase(),
+        name: rest.replace(/^(?:branch|br\.?)\s*[:\-]?\s*/i, "").trim() || rest,
+      };
+    }
+  }
+
+  // Pattern 7: Name + branch/code keyword + trailing code ("CHOWK AZAM BR 1894", "CHOWK AZAM BRANCH CODE 1894")
+  const midKeywordTrail = cleaned.match(
+    /^([A-Za-z\u0600-\u06FF].{2,}?)\s+(?:opening\s+)?(?:branch|br\.?)\s*(?:code|cd|no\.?|#)?\s*[:\-]?\s*(\d{2,6}[A-Za-z]?)$/i
+  );
+  if (midKeywordTrail) {
     return {
-      code: leadSpace[1].toUpperCase(),
-      name: leadSpace[2].trim(),
+      code: midKeywordTrail[2].toUpperCase(),
+      name: midKeywordTrail[1].replace(/[-:/|,\s]+$/g, "").trim(),
     };
   }
 
-  // Pattern 7: Name + space + trailing 3-6 digit code ("Layyah Main Branch 0452")
-  const trailSpace = cleaned.match(/^([A-Za-z\u0600-\u06FF].{2,}?)\s+(\d{3,6})$/);
+  // Pattern 8: Name + space + trailing 3-6 digit code ("Layyah Main Branch 0452", "CHOWK AZAM 1894")
+  const trailSpace = cleaned.match(/^([A-Za-z\u0600-\u06FF].{2,}?)\s+(\d{3,6}[A-Za-z]?)$/);
   if (trailSpace) {
     return {
       code: trailSpace[2].toUpperCase(),
-      name: trailSpace[1].trim(),
+      name: trailSpace[1].replace(/[-:/|,\s]+$/g, "").trim(),
     };
   }
 
@@ -767,3 +784,203 @@ export function hasCombinedBranchCodeAndName(raw: string): boolean {
   return Boolean(code && name);
 }
 
+export function cleanAddressText(value: string): string {
+  return String(value ?? "")
+    .replace(/_x000[da]_/gi, " ")
+    .replace(/\r?\n+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s*,\s*,+/g, ",")
+    .trim();
+}
+
+const ADMIN_BOUNDARY_RE =
+  /(?:,\s*|\s*\/\s*|\s*\(\s*|\s+)(?=(?:tehsil|teh\.?|taluka|sub[\s-]*div(?:ision)?|distt\.?|district|dist\.?|zila|division|div\.?|تحصیل|ضلع)\b)/i;
+
+const SECONDARY_ADDR_BOUNDARY_RE =
+  /(?:,\s*|\s*\/\s*|\s+)(?=(?:p\.?\s*o\.?\b|post\s*office\b|via\b|city\b|province\b|punjab\b|sindh\b|kpk\b|balochistan\b|azad\s+kashmir\b|gilgit\b))/i;
+
+const PAKI_ADMIN_TAIL_TOKEN_RE =
+  /^(?:chowk\s+azam|karor\s+lal\s+esan|karor|fateh\s*pur|kot\s+sultan|chaubara|layyah|leiah|kot\s+addu|muzaffargarh|m\.?\s*garh|dera\s+ghazi\s+khan|d\.?\s*g\.?\s*khan|taunsa|jampur|rajanpur|multan|shujabad|jalalpur\s+pirwala|khanewal|kabirwala|jahanian|mian\s+channu|vehari|burewala|mailsi|bahawalpur|ahmadpur\s+east|hasilpur|yazman|bahawalnagar|chishtian|haroonabad|fort\s+abbas|minchinabad|rahim\s+yar\s+khan|ryk|sadiqabad|khanpur|liaquatpur|bhakkar|darya\s+khan|kalur\s+kot|mankera|mianwali|isa\s+khel|piplan|jhang|shorkot|ahmadpur\s+sial|chiniot|bhawana|lalian|sargodha|bhalwal|sahiwal|shahpur|sillanwali|kot\s+momin|khushab|quaidabad|noorpur\s+thal|faisalabad|jaranwala|samundri|tandlianwala|chak\s+jhumra|toba\s+tek\s+singh|tts|gojra|kamalia|pir\s+mahal|lahore|kasur|chunian|pattoki|okara|depalpur|renal[a]\s+khurd|pakpattan|arifwala|sheikhupura|firozewala|muridke|nankana\s+sahib|shahkot|sangla\s+hill|gujranwala|kamoke|wazirabad|nowshera\s+virkan|hafizabad|pindi\s+bhattian|gujrat|kharian|sarai\s+alamgir|mandi\s+bahauddin|malakwal|phalia|sialkot|daska|pasrur|sambrial|narowal|shakargarh|zafarwal|rawalpindi|gujar\s+khan|taxila|kahuta|murree|islamabad|chakwal|talagang|jhelum|pind\s+dadan\s+khan|sohawa|attock|fateh\s+jang|hassan\s+abdal|pindi\s+gheb|peshawar|charsadda|mardan|nowshera|swabi|kohat|karak|hangu|bannu|lakki\s+marwat|dera\s+ismail\s+khan|d\.?\s*i\.?\s*khan|tank|abbottabad|mansehra|haripur|swat|mingora|buner|dir|chitral|shangla|quetta|zhob|loralai|sibi|nasirabad|khuzdar|turbat|gwadar|chaman|karachi|hyderabad|sukkur|larkana|nawabshah|shaheed\s+benazirabad|mirpurkhas|sanghar|thatta|badin|jacobabad|shikarpur|khairpur|ghotki|dadu|jamshoro|umerkot|tharparkar|mirpur|muzaffarabad|rawalkot|kotli|skardu|gilgit|punjab|sindh|kpk|khyber\s+pakhtunkhwa|balochistan|pakistan|\d{5})$/i;
+
+const NON_PRESENT_ADDR_LABEL_RE =
+  /\b(business|bus\.?|company|firm|shop|store|office|work|workplace|employer|factory|commercial|proprietor|permanent|perm\.?|native|branch|bank|registered)\b/i;
+
+export function isPresentAddressLine1Label(label: string): boolean {
+  const norm = (label ?? "").replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+  if (!norm || NON_PRESENT_ADDR_LABEL_RE.test(norm)) return false;
+  return (
+    /\b(?:current|present|residential|res\.?|mailing|correspondence)?\s*(?:address|adress)\s*(?:line\s*)?(?:\(\s*1\s*\)|[-_\s]*1)\b/i.test(
+      norm
+    ) || /^address[_\s-]*1$/i.test(norm)
+  );
+}
+
+export function isPresentAddressLine2Label(label: string): boolean {
+  const norm = (label ?? "").replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+  if (!norm || NON_PRESENT_ADDR_LABEL_RE.test(norm)) return false;
+  return (
+    /\b(?:current|present|residential|res\.?|mailing|correspondence)?\s*(?:address|adress)\s*(?:line\s*)?(?:\(\s*2\s*\)|[-_\s]*2)\b/i.test(
+      norm
+    ) ||
+    /^address[_\s-]*2$/i.test(norm) ||
+    /\btehsil\s*(?:\/|&|and|,|\s)+\s*(?:dist(?:t|rict)?\.?|zila)\b/i.test(norm)
+  );
+}
+
+export function isAccountTitleLabel(label: string): boolean {
+  const norm = (label ?? "").replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+  if (!norm) return false;
+  if (/\b(job\s+title|opening|opened|date|dated|number|num|no\.?|branch|iban|swift|bic|officer)\b/i.test(norm)) {
+    return false;
+  }
+  return /\b(title\s+of\s+(the\s+)?(account|a\/?c|acct)|account\s+title|a\/?c\s+title|act\s+title|acct\.?\s+title|title\s*\/\s*(account\s*)?name|name\s*\/\s*title)\b|^title\s*[:\-]?$/i.test(
+    norm
+  );
+}
+
+export function isOpeningDateLabel(label: string): boolean {
+  const norm = (label ?? "").replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+  if (!norm) return false;
+  if (/\b(dob|birth|issue|issuance|expiry|expir|valid|cnic|nic|id\s*card|opening\s+branch|branch|title|holder|officer|manager|name)\b/i.test(norm)) {
+    return false;
+  }
+  return /\b(account\s+opening\s+date|a\/?c\s+opening\s+date|acct\.?\s+opening\s+date|date\s+of\s+(account\s+|a\/?c\s+)?opening|opening\s+date|open\s+date|opened\s+(on|date)|account\s+open(ed)?\s+date|a\/?c\s+open(ed)?\s+date|date\s+op\.?)\b/i.test(
+    norm
+  );
+}
+
+function findPakistaniAdminTailStart(clean: string): number {
+  const tokens: { start: number; text: string }[] = [];
+  const wordRe = /[^\s,;/()]+/g;
+  let wm: RegExpExecArray | null;
+  while ((wm = wordRe.exec(clean)) !== null) {
+    tokens.push({ start: wm.index, text: wm[0].replace(/^[.,;:/()-]+|[.,;:/()-]+$/g, "") });
+  }
+  if (tokens.length < 2) return -1;
+
+  // Walk backwards across tokens matching multi-word or single-word Pakistani cities/tehsils/districts
+  let tailStartIdx = -1;
+  let i = tokens.length - 1;
+  while (i >= 1) {
+    // Skip trailing numeric postal code or punctuation tokens when testing tail
+    const single = tokens[i].text;
+    const pair = i >= 2 ? `${tokens[i - 1].text} ${tokens[i].text}` : "";
+    const triple = i >= 3 ? `${tokens[i - 2].text} ${tokens[i - 1].text} ${tokens[i].text}` : "";
+
+    if (triple && PAKI_ADMIN_TAIL_TOKEN_RE.test(triple) && tokens[i - 2].start >= 8) {
+      tailStartIdx = tokens[i - 2].start;
+      i -= 3;
+      continue;
+    }
+    if (pair && PAKI_ADMIN_TAIL_TOKEN_RE.test(pair) && tokens[i - 1].start >= 8) {
+      tailStartIdx = tokens[i - 1].start;
+      i -= 2;
+      continue;
+    }
+    if (single && PAKI_ADMIN_TAIL_TOKEN_RE.test(single) && tokens[i].start >= 8) {
+      tailStartIdx = tokens[i].start;
+      i -= 1;
+      continue;
+    }
+    break;
+  }
+
+  return tailStartIdx;
+}
+
+/**
+ * Splits a single-line PDF address (preferring Current/Present Address) into
+ * Address Line 1 (street/chak/mohallah/locality) and Address Line 2 (Tehsil/District/City).
+ * Recognizes Pakistani administrative boundaries first (TEHSIL, TEH, DISTT, DISTRICT, DIST),
+ * then city/tehsil tails (e.g. CHOWK AZAM LAYYAH), then commas, then balanced word split when
+ * `forceTwoLines` is requested.
+ */
+export function splitAddressIntoTwoLines(
+  raw: string,
+  maxLine1Len = 52,
+  forceTwoLines = false
+): [string, string] {
+  const clean = cleanAddressText(raw);
+  if (!clean) return ["", ""];
+
+  const cleanPair = (l1Raw: string, l2Raw: string): [string, string] => {
+    const line1 = l1Raw.replace(/[,;\/\s(]+$/, "").trim();
+    let line2 = l2Raw.replace(/^[,;\/\s)]+/, "").trim();
+    if (line2.startsWith("(") && line2.endsWith(")")) {
+      line2 = line2.slice(1, -1).trim();
+    } else if (line2.startsWith("(") && !line2.includes(")")) {
+      line2 = line2.slice(1).trim();
+    }
+    return [line1, line2];
+  };
+
+  // 1. Prefer splitting cleanly right before Tehsil / Teh / Distt / District / Zila
+  const adminMatch = ADMIN_BOUNDARY_RE.exec(clean);
+  if (adminMatch && adminMatch.index >= 5) {
+    const [line1, line2] = cleanPair(clean.slice(0, adminMatch.index), clean.slice(adminMatch.index));
+    if (line1 && line2 && line1.length <= Math.max(maxLine1Len + 20, 72)) {
+      return [line1, line2];
+    }
+  }
+
+  // 2. P.O. / Post Office / Province boundaries
+  const secMatch = SECONDARY_ADDR_BOUNDARY_RE.exec(clean);
+  if (secMatch && secMatch.index >= 8 && (forceTwoLines || clean.length > maxLine1Len || secMatch.index <= maxLine1Len + 14)) {
+    const [line1, line2] = cleanPair(clean.slice(0, secMatch.index), clean.slice(secMatch.index));
+    if (line1 && line2) return [line1, line2];
+  }
+
+  // 3. Recognized Pakistani Tehsil / District / City tail (e.g. "CHAK NO 286 TDA CHOWK AZAM LAYYAH")
+  const tailStart = findPakistaniAdminTailStart(clean);
+  if (tailStart >= 8) {
+    const [line1, line2] = cleanPair(clean.slice(0, tailStart), clean.slice(tailStart));
+    if (line1.length >= 6 && line2.length >= 4 && line1.length <= Math.max(maxLine1Len + 20, 72)) {
+      return [line1, line2];
+    }
+  }
+
+  // 4. Clean comma boundary even on compact addresses when commas separate street & city/area
+  if (clean.includes(",")) {
+    const commaPositions: number[] = [];
+    for (let idx = 0; idx < clean.length; idx++) {
+      if (clean[idx] === ",") commaPositions.push(idx);
+    }
+    // Prefer splitting before the last 1 or 2 clauses while respecting maxLine1Len
+    for (let k = commaPositions.length - 1; k >= 0; k--) {
+      const pos = commaPositions[k];
+      const [l1, l2] = cleanPair(clean.slice(0, pos), clean.slice(pos + 1));
+      if (l1.length >= 8 && l2.length >= 4 && l1.length <= maxLine1Len + 8) {
+        return [l1, l2];
+      }
+    }
+  }
+
+  if (!forceTwoLines && clean.length <= maxLine1Len) return [clean, ""];
+
+  // 5. Fallback for explicit 2-line split or long addresses (> maxLine1Len): balanced word split
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (clean.length <= maxLine1Len && words.length < 3 && clean.length < 16) {
+    return [clean, ""];
+  }
+
+  const targetMid = Math.min(maxLine1Len, Math.max(12, Math.round(clean.length * 0.58)));
+  let splitIdx = -1;
+  const searchUpper = Math.min(clean.length - 4, Math.max(maxLine1Len + 8, 58));
+
+  const lastSpaceBefore = clean.lastIndexOf(" ", targetMid);
+  if (lastSpaceBefore >= 8) {
+    splitIdx = lastSpaceBefore;
+  } else {
+    const nextSpaceAfter = clean.indexOf(" ", 8);
+    if (nextSpaceAfter !== -1 && nextSpaceAfter <= searchUpper) {
+      splitIdx = nextSpaceAfter;
+    }
+  }
+  if (splitIdx === -1) {
+    if (!forceTwoLines && clean.length <= maxLine1Len) return [clean, ""];
+    splitIdx = Math.min(clean.length - 1, maxLine1Len);
+  }
+
+  const [line1, line2] = cleanPair(clean.slice(0, splitIdx), clean.slice(splitIdx));
+  return line2 ? [line1, line2] : [clean, ""];
+}

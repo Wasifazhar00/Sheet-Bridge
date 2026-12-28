@@ -15,7 +15,14 @@ import type {
 import { columnIndexToLetter } from "./excelEngine";
 import { FIELD_ALIASES } from "./offlineAi";
 import { hasUrdu, normalizeForMatching } from "./urduText";
-import { parseFlexibleDate, splitBranchCodeAndName } from "./validation";
+import {
+  cleanAddressText,
+  isPresentAddressLine1Label,
+  isPresentAddressLine2Label,
+  parseFlexibleDate,
+  splitAddressIntoTwoLines,
+  splitBranchCodeAndName,
+} from "./validation";
 
 export interface PrintableApplicantRecord {
   id: string;
@@ -29,6 +36,7 @@ export interface PrintableApplicantRecord {
   jointAccountMode?: JointAccountMode;
   fundsProviderName?: string;
   fundsProviderSource?: string;
+  selectedFieldKeys?: Set<string>;
 }
 
 export interface RenderedSheetCell {
@@ -198,6 +206,45 @@ function resolveValueForLabelOrKey(
     return splitBranchCodeAndName(raw).name;
   }
 
+  // Strict Current/Present Address Line 1 vs Line 2 separation (never hijack Business/Permanent/Branch addresses)
+  const isAddrLine1 =
+    isPresentAddressLine1Label(labelOrHeader) ||
+    fk === "present_address_1";
+  const isAddrLine2 =
+    isPresentAddressLine2Label(labelOrHeader) ||
+    fk === "present_address_2" ||
+    fk === "excel_address_line_2";
+  if (isAddrLine1 || isAddrLine2) {
+    const explicitL1 = cleanAddressText(
+      record.values.present_address_1 ||
+        record.values.excel_address_line_1 ||
+        (isAddrLine1 ? record.values[fieldKey] ?? "" : "")
+    );
+    const explicitL2 = cleanAddressText(
+      record.values.present_address_2 ||
+        record.values.excel_address_line_2 ||
+        (isAddrLine2 && fk !== "present_address" ? record.values[fieldKey] ?? "" : "")
+    );
+    const rawPresent = cleanAddressText(
+      record.values.present_address ||
+        record.values.present_address_1 ||
+        record.values.permanent_address ||
+        record.values[fieldKey] ||
+        ""
+    );
+    if (!rawPresent && !explicitL1 && !explicitL2) return "";
+    const [split1, split2] = splitAddressIntoTwoLines(rawPresent, 52, true);
+    if (isAddrLine1) {
+      if (explicitL1) return explicitL1;
+      if (explicitL2 && rawPresent && !rawPresent.toLowerCase().includes(explicitL2.toLowerCase())) {
+        return rawPresent;
+      }
+      return split1;
+    }
+    if (explicitL2 && explicitL2 !== rawPresent) return explicitL2;
+    return split2;
+  }
+
   // Strict Opening Date vs Account Title separation
   const isOpeningDateLbl =
     !/\b(dob|birth|issue|expiry|opening\s+branch|title)\b/i.test(normLabel) &&
@@ -243,29 +290,91 @@ function resolveValueForLabelOrKey(
     if (individualName) return individualName;
   }
 
-  return (record.values[fieldKey] ?? "").trim();
+  const rawOut = (record.values[fieldKey] ?? "").trim();
+  if (fk.includes("address") || /\b(address|adress)\b/i.test(normLabel)) {
+    return cleanAddressText(rawOut);
+  }
+  return rawOut;
+}
+
+const PREVIEW_PRESERVE_BANK_CONSTANTS = new Set<string>([
+  "branch",
+  "branch_code",
+  "branch_name",
+  "currency",
+  "opening_officer",
+  "opening_date",
+]);
+
+function resolvePreviewColumnKey(col: AnalyzedSheetInfo["columns"][number]): string {
+  const norm = normalizeForMatching(col.header || "").toLowerCase();
+  if (isPresentAddressLine1Label(col.header)) {
+    return "present_address_1";
+  }
+  if (isPresentAddressLine2Label(col.header)) {
+    return "present_address_2";
+  }
+  if (/\b(branch|br\.?)\s*(code|cd|no\.?|number|#)\b|\bbr\.?\s*cd\b/i.test(norm) && !/\bname\b/i.test(norm)) {
+    return "branch_code";
+  }
+  if (/\b(branch|br\.?)\s*name\b|\bname\s+of\s+(the\s+)?branch\b|\bopening\s+branch\b/i.test(norm) && !/\b(code|cd)\b/i.test(norm)) {
+    return "branch_name";
+  }
+  if (!/\b(dob|birth|issue|expiry|opening\s+branch|branch|title)\b/i.test(norm) &&
+    /\b(account\s+opening\s+date|a\/?c\s+opening\s+date|opening\s+date|open\s+date)\b/i.test(norm)) {
+    return "opening_date";
+  }
+  if (!/\b(job\s+title|opening|opened|date|dated|number|num|no\.?|branch|iban|swift)\b/i.test(norm) &&
+    /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|acct\.?\s+title)\b|^title$/i.test(norm)) {
+    return "title_of_account";
+  }
+  return col.mappedFieldKey || "";
 }
 
 function buildInjectedMasterValues(
   masterSheetInfo: AnalyzedSheetInfo | undefined,
-  record: PrintableApplicantRecord | null
-): { cols: Map<number, string>; cells: Map<string, string>; isVerticalKv: boolean } {
+  record: PrintableApplicantRecord | null,
+  fallbackSelectedFieldKeys?: Set<string>
+): { cols: Map<number, string>; cells: Map<string, string>; isVerticalKv: boolean; preservedCols: Set<number> } {
   const cols = new Map<number, string>();
   const cells = new Map<string, string>();
+  const preservedCols = new Set<number>();
   const isVerticalKv = masterSheetInfo?.layoutKind === "vertical-kv";
-  if (!masterSheetInfo || !record) return { cols, cells, isVerticalKv };
+  if (!masterSheetInfo || !record) return { cols, cells, isVerticalKv, preservedCols };
+
+  const activeSelection = record.selectedFieldKeys ?? fallbackSelectedFieldKeys;
 
   for (const col of masterSheetInfo.columns) {
-    if (!col.mappedFieldKey || col.isFormulaColumn) continue;
-    const val = resolveValueForLabelOrKey(record, col.header, col.mappedFieldKey);
-    if (!val) continue;
+    if (col.isFormulaColumn) continue;
+    const effectiveKey = resolvePreviewColumnKey(col);
+    if (!effectiveKey) continue;
+
+    // Unchecked labels keep their existing Excel sheet value in Preview!
+    if (activeSelection) {
+      const isChecked =
+        activeSelection.has(effectiveKey) ||
+        (col.mappedFieldKey ? activeSelection.has(col.mappedFieldKey) : false) ||
+        ((effectiveKey === "branch_code" || effectiveKey === "branch_name") &&
+          activeSelection.has("branch"));
+      if (!isChecked) {
+        preservedCols.add(col.index);
+        continue;
+      }
+    }
+
+    const val = resolveValueForLabelOrKey(record, col.header, effectiveKey);
+    if (!val && PREVIEW_PRESERVE_BANK_CONSTANTS.has(effectiveKey)) {
+      preservedCols.add(col.index);
+      continue;
+    }
+
     if (isVerticalKv && col.rowNumber && typeof col.valueColIndex === "number") {
       cells.set(`${col.rowNumber - 1}:${col.valueColIndex}`, val);
     } else {
       cols.set(col.index, val);
     }
   }
-  return { cols, cells, isVerticalKv };
+  return { cols, cells, isVerticalKv, preservedCols };
 }
 
 function detectSlotApplicantRole(labelText: string, defaultRole: ApplicantRole): ApplicantRole {
@@ -322,7 +431,7 @@ function createFormulaEvaluator(
   masterSheetName: string,
   headerRowCount: number,
   injectedRowIndex: number | null,
-  injected: { cols: Map<number, string>; cells: Map<string, string>; isVerticalKv: boolean },
+  injected: { cols: Map<number, string>; cells: Map<string, string>; isVerticalKv: boolean; preservedCols: Set<number> },
   isolateToSingleRecord: boolean
 ) {
   const sheetCache = new Map<string, XLSX.WorkSheet>();
@@ -391,9 +500,11 @@ function createFormulaEvaluator(
         return cacheAndReturn(injected.cells.get(exactKey) ?? "");
       }
     } else if (isMaster && injectedRowIndex !== null && row >= headerRowCount) {
-      // Horizontal table Master sheet: isolate ALL Master Sheet data rows to the single selected record
-      if (isolateToSingleRecord || row === injectedRowIndex) {
-        return cacheAndReturn(injected.cols.get(col) ?? "");
+      // Horizontal table Master sheet: isolate checked columns to selected record, keeping unchecked columns preserved
+      if ((isolateToSingleRecord || row === injectedRowIndex) && !injected.preservedCols.has(col)) {
+        if (injected.cols.has(col)) {
+          return cacheAndReturn(injected.cols.get(col) ?? "");
+        }
       }
     }
 
@@ -937,6 +1048,8 @@ export interface RenderFormsOptions {
   visualsBySheet?: Record<string, WorkbookSheetVisuals>;
   /** Optional 1-based Master Data row that Form formulas primarily reference */
   targetRowOverride?: number;
+  /** Optional checked field keys from Step 2 (unchecked Excel cells remain intact in Preview) */
+  selectedFieldKeys?: Set<string>;
 }
 
 const parsedWorkbookCache = new WeakMap<ArrayBuffer, XLSX.WorkBook>();
@@ -1043,9 +1156,9 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
     const injectedRowIdx = primaryRec
       ? overrideIdx !== null
         ? overrideIdx
-        : Math.max(profile.headerRow, baseMasterLastRow)
+        : Math.max(0, Math.min(baseMasterLastRow, profile.headerRow))
       : null;
-    const injected = buildInjectedMasterValues(masterInfo, primaryRec);
+    const injected = buildInjectedMasterValues(masterInfo, primaryRec, opts.selectedFieldKeys);
     // Isolate previewed form formulas to the single selected record so old workbook rows never mix with new extracted data!
     const evaluator = createFormulaEvaluator(
       wb,
@@ -1140,17 +1253,27 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
         }
       }
 
-      // Column widths converted using Excel's MDW formula (wch * 7 + 5) preserving narrow spacers and wide columns
+      // OOXML <col width> already includes Excel's +5px cell padding (MDW=7px), whereas SheetJS wch omits it
       const colWidths: number[] = [];
       const visibleColIndices: number[] = [];
       for (let c = startCol; c <= maxCol; c++) {
         if (hiddenColSet.has(c)) continue;
         visibleColIndices.push(c);
-        const wch =
-          sheetVisuals?.colWidthsChars?.[c] ??
-          colMeta[c]?.wch ??
-          sheetVisuals?.defaultColWidthChars;
-        colWidths.push(wch ? Math.max(4, Math.min(800, Math.round(wch * 7 + 5))) : 64);
+        const ooWch = sheetVisuals?.colWidthsChars?.[c];
+        const metaWpx = colMeta[c]?.wpx;
+        const metaWch = colMeta[c]?.wch;
+        const defWch = sheetVisuals?.defaultColWidthChars;
+        let px = 64;
+        if (typeof ooWch === "number" && ooWch > 0) {
+          px = Math.max(2, Math.min(800, Math.round(ooWch * 7)));
+        } else if (typeof metaWpx === "number" && metaWpx > 0) {
+          px = Math.max(2, Math.min(800, Math.round(metaWpx)));
+        } else if (typeof metaWch === "number" && metaWch > 0) {
+          px = Math.max(2, Math.min(800, Math.round(metaWch * 7 + 5)));
+        } else if (typeof defWch === "number" && defWch > 0) {
+          px = Math.max(2, Math.min(800, Math.round(defWch * 7)));
+        }
+        colWidths.push(px);
       }
 
       // Map configured formSlots for instant slot-based value injection
@@ -1518,13 +1641,10 @@ export function buildPrintableDocumentHtml(
         1,
         page.colWidths.reduce((acc, w) => acc + w, 0)
       );
-      const overflowsPrintable = totalWidthPx > printableWidthPx;
-      const requestedFitWidth = ps?.fitToPage
-        ? (ps.fitToWidth ?? 1) > 0
-        : ps?.scale
-        ? false
-        : config.fitToWidth;
-      const fitWidth = requestedFitWidth || overflowsPrintable;
+      const overflowsPrintable = totalWidthPx > printableWidthPx + 8;
+      // Preserve exact Excel column dimensions without artificial stretching unless sheet exceeds page margins
+      const requestedFitWidth = ps?.fitToPage ? (ps.fitToWidth ?? 1) > 0 : false;
+      const fitWidth = overflowsPrintable || (requestedFitWidth && totalWidthPx > printableWidthPx);
       const widthScaleFactor =
         overflowsPrintable && !requestedFitWidth ? Math.max(0.55, printableWidthPx / totalWidthPx) : 1;
 
@@ -1533,7 +1653,7 @@ export function buildPrintableDocumentHtml(
           ? `${Math.max(4.5, Math.min(18, Math.round(11 * (ps.scale / 100) * 10) / 10))}pt`
           : widthScaleFactor < 0.99
           ? `${Math.max(6.5, Math.round(10 * widthScaleFactor * 10) / 10)}px`
-          : fitWidth
+          : overflowsPrintable
           ? "9.5px"
           : "10.5px";
       const rowBreakSet = new Set<number>(ps?.rowBreaks || []);
@@ -1547,7 +1667,7 @@ export function buildPrintableDocumentHtml(
       const colgroupHtml = `<colgroup>${page.colWidths
         .map((w) =>
           fitWidth
-            ? `<col style="width:${((w / totalWidthPx) * 100).toFixed(2)}%;" />`
+            ? `<col style="width:${((w / totalWidthPx) * 100).toFixed(4)}%;" />`
             : `<col style="width:${w}px;" />`
         )
         .join("")}</colgroup>`;
@@ -1580,7 +1700,7 @@ export function buildPrintableDocumentHtml(
           const rowStyleAttr = trStyles.length > 0 ? ` style="${trStyles.join(";")};"` : "";
 
           const cellsHtml = row
-            .map((cell) => {
+            .map((cell, ci) => {
               const classes = [
                 cell.isTitleRow ? "cell-title" : "",
                 cell.isHeader ? "cell-header" : "",
@@ -1608,11 +1728,25 @@ export function buildPrintableDocumentHtml(
                 );
               }
               if (st?.fontSize) inlineStyles.push(`font-size:${Math.max(5, Math.min(28, st.fontSize))}pt`);
-              if (st?.verticalAlign) inlineStyles.push(`vertical-align:${st.verticalAlign}`);
-              if (st?.wrapText === false) {
-                inlineStyles.push("white-space:nowrap");
+              if (st?.verticalAlign) {
+                inlineStyles.push(`vertical-align:${st.verticalAlign}`);
+              } else if (page.sheetHasOpenXmlStyles) {
+                inlineStyles.push("vertical-align:bottom");
+              }
+              if (st?.wrapText === true) {
+                inlineStyles.push("white-space:pre-wrap", "overflow-wrap:break-word");
               } else {
-                inlineStyles.push("white-space:pre-wrap");
+                const nextCell = row[ci + 1];
+                const rightBlocked =
+                  !nextCell ||
+                  nextCell.text.trim() !== "" ||
+                  cell.align === "right" ||
+                  cell.align === "center" ||
+                  Boolean(st?.borderRight);
+                inlineStyles.push(
+                  "white-space:nowrap",
+                  rightBlocked ? "overflow:hidden;text-overflow:clip" : "overflow:visible"
+                );
               }
               if (st?.borderTop || st?.borderRight || st?.borderBottom || st?.borderLeft) {
                 inlineStyles.push(`border-top:${borderEdgeToCss(st.borderTop, fallbackBorder)}`);
@@ -1749,15 +1883,16 @@ export function buildPrintableDocumentHtml(
     .form-table td {
       padding: 0px 2px;
       vertical-align: middle;
+      line-height: 1.15;
       word-break: normal;
-      overflow-wrap: anywhere;
+      overflow-wrap: normal;
     }
     .cell-title {
       background: #ecfdf3;
       color: #14532d;
       font-size: 12px;
       font-weight: 700;
-      padding: 5px 6px;
+      padding: 2px 4px;
       border-bottom: 1.5px solid #106c43;
     }
     .cell-header {
@@ -1766,9 +1901,7 @@ export function buildPrintableDocumentHtml(
       font-weight: 700;
     }
     .cell-label {
-      background: #f8fafc;
-      color: #334155;
-      font-weight: 600;
+      color: inherit;
     }
     .cell-value {
       color: inherit;
@@ -1893,7 +2026,7 @@ export function exportSelectedPagesAsXlsx(pages: RenderedFormPage[], fileName: s
     }
 
     const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws["!cols"] = page.colWidths.map((px) => ({ wch: Math.max(10, Math.round(px / 7)) }));
+    ws["!cols"] = page.colWidths.map((px) => ({ wch: Math.max(2, Math.round(px / 7)) }));
     if (merges.length > 0) ws["!merges"] = merges;
 
     const cleanRaw = sanitizeExcelSheetName(page.sheetName) || `Sheet_${page.pageNumber}`;

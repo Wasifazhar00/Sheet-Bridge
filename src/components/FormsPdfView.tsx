@@ -460,6 +460,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         accountTitle: currentExtraction.rowValues.title_of_account,
         customerName: custName,
         incomeStatus: classifyApplicantIncomeStatus(currentExtraction.rowValues),
+        selectedFieldKeys,
       });
     }
     for (const item of batchItems) {
@@ -499,24 +500,37 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       });
     }
     return list;
-  }, [currentExtraction, currentPdfName, currentRole, batchItems, masterRows, activeTemplateId]);
+  }, [currentExtraction, currentPdfName, currentRole, batchItems, masterRows, activeTemplateId, selectedFieldKeys]);
 
-  // Load stored workbook buffer + read-only OpenXML visual fidelity whenever active workbook changes
+  const prevProfileIdRef = useRef<string | null>(null);
+
+  // Load stored workbook buffer + read-only OpenXML visual fidelity whenever active workbook changes or is re-filled
   useEffect(() => {
     let alive = true;
-    setWorkbookBuffer(null);
-    setVisualsBySheet({});
-    setLoadError(null);
-    setStatusNotice(null);
-    if (!activeProfile) return;
+    const nextId = activeProfile?.id ?? null;
+    const isSameProfileRefresh = Boolean(nextId && prevProfileIdRef.current === nextId);
+    prevProfileIdRef.current = nextId;
 
-    // Default to Form sheets if any exist; packet sync effect narrows this automatically when Account Packet rules are active
-    const formSheets = activeProfile.sheets.filter((s) => s.role === "form").map((s) => s.name);
-    const defaultSet = formSheets.length > 0 ? formSheets : activeProfile.sheets.map((s) => s.name);
-    setSelectedSheets(new Set(defaultSet));
-    setExcludedPageIds(new Set());
-    setExcludedFieldsBySheet({});
-    setExpandedFieldSheet(null);
+    if (!isSameProfileRefresh) {
+      setWorkbookBuffer(null);
+      setVisualsBySheet({});
+      setExcludedPageIds(new Set());
+      setExcludedFieldsBySheet({});
+      setExpandedFieldSheet(null);
+    }
+    setLoadError(null);
+    if (!activeProfile) {
+      setStatusNotice(null);
+      return;
+    }
+
+    if (!isSameProfileRefresh) {
+      setStatusNotice(null);
+      // Default to Form sheets if any exist; packet sync effect narrows this automatically when Account Packet rules are active
+      const formSheets = activeProfile.sheets.filter((s) => s.role === "form").map((s) => s.name);
+      const defaultSet = formSheets.length > 0 ? formSheets : activeProfile.sheets.map((s) => s.name);
+      setSelectedSheets(new Set(defaultSet));
+    }
 
     loadWorkbookBuffer(activeProfile.id)
       .then(async (buf) => {
@@ -553,7 +567,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     return () => {
       alive = false;
     };
-  }, [activeProfile?.id]);
+  }, [activeProfile?.id, activeProfile?.lastUpdatedAt]);
 
   // Auto-select the first available record when list changes and nothing valid is selected
   useEffect(() => {
@@ -815,11 +829,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         config,
         visualsBySheet,
         targetRowOverride: effectiveTargetRow,
+        selectedFieldKeys,
       });
     } catch {
       return [];
     }
-  }, [activeProfile, workbookBuffer, selectedSheets, sheetNamesByRecordId, activeRecords, combineJointRecords, config, visualsBySheet, effectiveTargetRow]);
+  }, [activeProfile, workbookBuffer, selectedSheets, sheetNamesByRecordId, activeRecords, combineJointRecords, config, visualsBySheet, effectiveTargetRow, selectedFieldKeys]);
 
   // Extract unique inspectable fields per sheet from the first rendered page of that sheet
   const sheetFieldsMap = useMemo(() => {
@@ -1483,26 +1498,27 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
               type="button"
               onClick={handleExportSelectedXlsx}
               disabled={!workbookBuffer || isExporting}
-              title="Downloads a surgically filled copy of the ORIGINAL .xlsx — zero changes to any form sheet, column, row, Print_Area, page break, font, border, or logo"
+              title="Export as Excel Filled Form — downloads a separate .xlsx file with the filled Data sheet while keeping form sheets, formulas, print areas, and logos 100% intact"
+              className="text-[#0C6B41] font-semibold"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
-              <span>Export .xlsx</span>
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#0C6B41]" aria-hidden="true" />
+              <span>Export as Excel Filled Form</span>
             </button>
             <button
               type="button"
               onClick={handlePrintSelected}
               disabled={pagesToExport.length === 0 || isExporting}
-              title="Send the checked preview pages straight to your printer using the exact layout shown on screen."
+              title="Print Direct — sends the checked form pages directly to your printer using the exact Excel layout shown on screen"
             >
               <Printer className="w-3.5 h-3.5 text-[#334155]" aria-hidden="true" />
-              <span>Print ({pagesToExport.length})</span>
+              <span>Print Direct ({pagesToExport.length})</span>
             </button>
             {desktopApi?.isElectron && (
               <button
                 type="button"
                 onClick={handleOpenInExcel}
                 disabled={!workbookBuffer || isExporting}
-                title="Open a filled copy in Microsoft Excel (keeps master file untouched)"
+                title="Open in Excel — opens the filled copy directly in Microsoft Excel (your original master file on disk stays untouched)"
                 data-accent="true"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1520,7 +1536,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 type="button"
                 onClick={handleBatchExportPdfViaExcel}
                 disabled={pagesToExport.length === 0 || isExporting}
-                title="Export each selected holder/packet as its own separate .xlsx + native Excel PDF"
+                title="Batch export each selected applicant as its own separate .xlsx + native Excel PDF"
                 className="sb-btn-soft sb-btn-compact"
               >
                 <Users className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1531,7 +1547,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             type="button"
             onClick={handleExportFullPacketFolder}
             disabled={pagesToExport.length === 0 || isExporting || !workbookBuffer}
-            title="Export organized subfolder (AccountNo - Name) with filled .xlsx and PDFs together (downloads .zip in browser)"
+            title="Full Packet — export an organized folder containing filled .xlsx and PDFs together"
             className="sb-btn-soft sb-btn-compact"
           >
             <FolderDown className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1547,8 +1563,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             disabled={pagesToExport.length === 0 || isExporting}
             title={
               pdfEngine === "excel" && desktopApi?.isElectron
-                ? "Runs Microsoft Excel silently in the background to export exact native Print Area PDFs"
-                : "Exports the exact same layout shown in Live Preview and Print"
+                ? "Print as PDF via Microsoft Excel's native Print Areas"
+                : "Print as PDF — save or print the checked preview pages as a crisp multi-page PDF document"
             }
             className="sb-btn-primary"
           >
@@ -1556,7 +1572,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             <span>
               {isExporting
                 ? "Preparing..."
-                : `Export PDF (${pagesToExport.length})`}
+                : `Print as PDF (${pagesToExport.length})`}
             </span>
           </button>
         </div>

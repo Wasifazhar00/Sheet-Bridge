@@ -30,7 +30,14 @@ import {
   normalizeForMatching,
   normalizeUrduText,
 } from "./urduText";
-import { parseFlexibleDate, splitBranchCodeAndName } from "./validation";
+import {
+  cleanAddressText,
+  isPresentAddressLine1Label,
+  isPresentAddressLine2Label,
+  parseFlexibleDate,
+  splitAddressIntoTwoLines,
+  splitBranchCodeAndName,
+} from "./validation";
 
 const DATE_REGEX =
   /\b(\d{4}[-\/. ]\d{1,2}[-\/. ]\d{1,2}|\d{1,2}[-\/. ]\d{1,2}[-\/. ]\d{2,4}|\d{1,2}[-\/.,\s]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\/,.\s]+\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\/,.\s]+\d{1,2}[-\/,.\s]+\d{2,4}|[\d۰-۹]{1,2}\s+(?:جنوری|فروری|مارچ|اپریل|مئی|جون|جولائی|اگست|ستمبر|اکتوبر|نومبر|دسمبر)\s+[\d۰-۹]{2,4})\b/i;
@@ -1088,6 +1095,201 @@ export function extractFieldsFromDocument(
           }
         : f
     );
+  }
+
+  // Sync any dynamic Excel Branch Code / Branch Name fields if present
+  if (cleanCode || cleanName) {
+    finalFields = finalFields.map((f) => {
+      if (f.key === "branch_code" || f.key === "branch_name" || f.key === "branch") return f;
+      const lblLow = `${f.key} ${f.label}`.toLowerCase();
+      if (
+        cleanCode &&
+        !f.value.trim() &&
+        /\b(branch|br\.?)\s*(code|cd)\b/i.test(lblLow) &&
+        !/\bname\b/i.test(lblLow)
+      ) {
+        rowValues[f.key] = cleanCode;
+        return {
+          ...f,
+          value: cleanCode,
+          source: codeField?.source || combinedField?.source || "heuristic",
+          confidence: codeField?.confidence || 88,
+          aiReason: "Separated Branch Code",
+          originalValue: cleanCode,
+        };
+      }
+      if (
+        cleanName &&
+        !f.value.trim() &&
+        /\b(branch|br\.?)\s*name\b/i.test(lblLow) &&
+        !/\b(code|cd|address|adress)\b/i.test(lblLow)
+      ) {
+        rowValues[f.key] = cleanName;
+        return {
+          ...f,
+          value: cleanName,
+          source: nameField?.source || combinedField?.source || "heuristic",
+          confidence: nameField?.confidence || 88,
+          aiReason: "Separated Branch Name",
+          originalValue: cleanName,
+        };
+      }
+      return f;
+    });
+  }
+
+  // Post-extraction Current Address 2-line split (Line 1 = locality/street, Line 2 = Tehsil/Dist):
+  // Prefers Present/Current Address (falls back to Permanent Address only when Present is absent).
+  const presentAddrField = finalFields.find((f) => f.key === "present_address");
+  const permAddrField = finalFields.find((f) => f.key === "permanent_address");
+  const preferredSingleAddr = cleanAddressText(
+    presentAddrField?.value ||
+      rowValues.present_address ||
+      permAddrField?.value ||
+      rowValues.permanent_address ||
+      ""
+  );
+  if (preferredSingleAddr) {
+    const hasExplicitLine1Field = finalFields.some(
+      (f) => f.key === "present_address_1" || isPresentAddressLine1Label(f.label)
+    );
+    const hasExplicitLine2Field = finalFields.some(
+      (f) => f.key === "present_address_2" || isPresentAddressLine2Label(f.label)
+    );
+    const [addrLine1, addrLine2] = splitAddressIntoTwoLines(
+      preferredSingleAddr,
+      52,
+      hasExplicitLine2Field
+    );
+
+    if (addrLine1 && !rowValues.present_address_1) {
+      rowValues.present_address_1 = addrLine1;
+    }
+    if (addrLine2 && !rowValues.present_address_2) {
+      rowValues.present_address_2 = addrLine2;
+    }
+
+    finalFields = finalFields.map((f) => {
+      const tag = `${f.key} ${f.label}`.toLowerCase();
+      const isForeign = /\b(business|bus\.?|company|firm|shop|office|employer|work|workplace|permanent|perm\.?|branch|bank)\b/.test(
+        tag
+      );
+      if (isForeign) return f;
+
+      const isLine1 =
+        f.key === "present_address_1" ||
+        isPresentAddressLine1Label(f.label) ||
+        (!hasExplicitLine1Field && hasExplicitLine2Field && f.key === "present_address");
+
+      const isLine2 =
+        f.key === "present_address_2" ||
+        isPresentAddressLine2Label(f.label);
+
+      if (isLine1 && addrLine1) {
+        rowValues[f.key] = addrLine1;
+        return {
+          ...f,
+          value: addrLine1,
+          source: f.value ? f.source : presentAddrField?.source || permAddrField?.source || "heuristic",
+          sourceLabel: f.sourceLabel || presentAddrField?.sourceLabel || permAddrField?.sourceLabel,
+          page: f.page ?? presentAddrField?.page ?? permAddrField?.page,
+          confidence: f.confidence || presentAddrField?.confidence || 88,
+          aiReason: addrLine2
+            ? "Auto-split Current Address → Line 1 (before Tehsil/District)"
+            : f.aiReason || "Cleaned Current Address Line 1",
+          originalValue: addrLine1,
+        };
+      }
+      if (isLine2 && addrLine2 && !f.value.trim()) {
+        rowValues[f.key] = addrLine2;
+        return {
+          ...f,
+          value: addrLine2,
+          source: presentAddrField?.source || permAddrField?.source || "heuristic",
+          sourceLabel: presentAddrField?.sourceLabel || permAddrField?.sourceLabel,
+          page: presentAddrField?.page ?? permAddrField?.page,
+          confidence: presentAddrField?.confidence || 88,
+          aiReason: "Auto-split Current Address → Line 2 (Tehsil/District)",
+          originalValue: addrLine2,
+        };
+      }
+      return f;
+    });
+  }
+
+  // Post-extraction Title of Account vs Opening Date cross-verification pass:
+  // Prevents PDF header layout collision where "Account Title" and "Opening Date" swap values or dates land in Title
+  const titleField = finalFields.find((f) => f.key === "title_of_account");
+  const openDateField = finalFields.find((f) => f.key === "opening_date");
+  const custNameField = finalFields.find((f) => f.key === "name_as_per_cnic" || f.key === "full_name");
+
+  let curTitle = (rowValues.title_of_account ?? "").trim();
+  let curOpenDate = (rowValues.opening_date ?? "").trim();
+  const curCustName = (rowValues.name_as_per_cnic ?? rowValues.full_name ?? "").trim();
+
+  const titleIsDate = Boolean(curTitle && parseFlexibleDate(curTitle) !== null);
+  const dateIsDate = Boolean(curOpenDate && parseFlexibleDate(curOpenDate) !== null);
+  const dateIsName = Boolean(
+    curOpenDate &&
+      !dateIsDate &&
+      /[A-Za-z\u0600-\u06FF]/.test(curOpenDate) &&
+      !/\d{3,}/.test(curOpenDate)
+  );
+
+  // Case 1: Swapped — title has a valid date, while opening_date has text/name
+  if (titleIsDate && dateIsName) {
+    const tmp = curTitle;
+    curTitle = curOpenDate;
+    curOpenDate = tmp;
+  } else if (titleIsDate && !curOpenDate) {
+    // Case 2: Date landed in title_of_account, opening_date was empty
+    curOpenDate = curTitle;
+    curTitle = "";
+  } else if (dateIsName && !curTitle) {
+    // Case 3: Customer name landed in opening_date, title_of_account was empty
+    curTitle = curOpenDate;
+    curOpenDate = "";
+  }
+
+  // If title_of_account is still empty, but customer name is present, default title_of_account to individual name
+  if (!curTitle && curCustName && !parseFlexibleDate(curCustName)) {
+    curTitle = curCustName;
+  }
+
+  if (curTitle !== (rowValues.title_of_account ?? "").trim()) {
+    rowValues.title_of_account = curTitle;
+    if (titleField) {
+      finalFields = finalFields.map((f) =>
+        f.key === "title_of_account"
+          ? {
+              ...f,
+              value: curTitle,
+              source: f.value ? f.source : (custNameField?.source || "heuristic"),
+              sourceLabel: f.sourceLabel || custNameField?.sourceLabel,
+              confidence: f.confidence || custNameField?.confidence || 88,
+              aiReason: "Verified Account Title (separated from Opening Date)",
+              originalValue: curTitle,
+            }
+          : f
+      );
+    }
+  }
+
+  if (curOpenDate !== (rowValues.opening_date ?? "").trim()) {
+    rowValues.opening_date = curOpenDate;
+    if (openDateField) {
+      finalFields = finalFields.map((f) =>
+        f.key === "opening_date"
+          ? {
+              ...f,
+              value: curOpenDate,
+              confidence: f.confidence || 88,
+              aiReason: "Verified Opening Date (separated from Account Title)",
+              originalValue: curOpenDate,
+            }
+          : f
+      );
+    }
   }
 
   return {
