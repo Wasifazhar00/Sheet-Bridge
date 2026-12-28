@@ -124,6 +124,7 @@ import {
 import { parseFlatPdf } from "./utils/pdfEngine";
 import {
   analyzeExcelWorkbook,
+  classifyFieldSection,
   CURRENT_WORKBOOK_ANALYZER_VERSION,
   reanalyzeWorkbookWithOptions,
 } from "./utils/workbookAnalyzer";
@@ -306,6 +307,7 @@ export default function App() {
   const [currentPdf, setCurrentPdf] = useState<ParsedPdfDocument | null>(null);
   const [currentExtraction, setCurrentExtraction] = useState<ExtractionResult | null>(null);
   const [selectedFieldKeys, setSelectedFieldKeys] = useState<Set<string>>(new Set());
+  const [lockedExcelCellRefs, setLockedExcelCellRefs] = useState<Set<string>>(new Set());
   const [applicantRole, setApplicantRole] = useState<ApplicantRole>("Primary Applicant");
   const [currentBatchItemId, setCurrentBatchItemId] = useState<string | null>(null);
   const [batchItems, setBatchItems] = useState<BatchQueueItem[]>(() => loadBatchItems());
@@ -1938,6 +1940,7 @@ export default function App() {
     setCurrentExtraction(null);
     setCurrentBatchItemId(null);
     setSelectedFieldKeys(new Set());
+    setLockedExcelCellRefs(new Set());
     setAiAuditResult(null);
     setWorkbookAuditResult(null);
     setWorkbookError(null);
@@ -2116,6 +2119,7 @@ export default function App() {
           packetType,
           activeFormSheetNames: activePacketFormSheetNames,
           blockedMappings: brainMemory.blockedMappings,
+          lockedExcelCellRefs,
         },
         (p) => {
           setTaskProgress({
@@ -2170,9 +2174,15 @@ export default function App() {
       }
 
       let summary =
-        opts.downloadWorkbook === true
+        res.updatedCells === 0
+          ? `Warning: 0 cells were updated in "${res.sheetName}". Make sure matching rows are checked on BOTH Excel and PDF sides before filling.`
+          : opts.downloadWorkbook === true
           ? `${res.mode === "update" ? "Updated" : "Added"} row ${res.rowNumber} in "${res.sheetName}" (${res.updatedCells} cells) → downloaded "${outFileName}". Unchecked cells preserved; ${res.untouchedSheets.length} form ${res.untouchedSheets.length === 1 ? "sheet" : "sheets"} read-only.`
           : `Filled row ${res.rowNumber} in "${res.sheetName}" (${res.updatedCells} checked cells updated; unchecked Excel values preserved). Open Forms Preview to inspect, print, PDF, or export .xlsx.`;
+
+      if (res.updatedCells === 0) {
+        setWorkbookError(summary);
+      }
 
       const desktopApi =
         typeof window !== "undefined"
@@ -2242,6 +2252,97 @@ export default function App() {
     } finally {
       window.setTimeout(() => setTaskProgress(null), 160);
       setIsFillingWorkbook(false);
+    }
+  };
+
+  const handleAiFixLabelsFromForms = async () => {
+    if (!effectiveWorkbook) return;
+    setIsAiReading(true);
+    setWorkbookError(null);
+    try {
+      const buffer = await loadWorkbookBuffer(effectiveWorkbook.id);
+      if (!buffer) {
+        setWorkbookError("Stored workbook file is missing. Please re-upload your .xlsx file.");
+        return;
+      }
+      const prevMaster = effectiveWorkbook.sheets.find(
+        (s) => s.name === effectiveWorkbook.masterSheetName
+      );
+      const prevMap = new Map<string, string>();
+      for (const col of prevMaster?.columns ?? []) {
+        prevMap.set(col.valueCellAddress || `idx:${col.index}`, col.mappedFieldKey || "");
+      }
+      const upgraded = await reanalyzeWorkbookWithOptions(
+        effectiveWorkbook,
+        buffer,
+        effectiveTemplate,
+        effectiveWorkbook.masterSheetName,
+        undefined,
+        customSynonyms
+      );
+      const nextMaster = upgraded.sheets.find((s) => s.name === upgraded.masterSheetName);
+      let correctedCount = 0;
+      for (const col of nextMaster?.columns ?? []) {
+        const before = prevMap.get(col.valueCellAddress || `idx:${col.index}`) ?? "";
+        if ((col.mappedFieldKey && col.mappedFieldKey !== before) || col.aiFormCorrected) {
+          correctedCount += 1;
+        }
+      }
+      handleUpdateWorkbookProfile(upgraded);
+      const msg =
+        correctedCount > 0
+          ? `Offline AI reviewed linked Form sheets & sections — improved ${correctedCount} Data sheet label ${correctedCount === 1 ? "mapping" : "mappings"}.`
+          : `Offline AI verified all Data sheet labels against linked Form sheets and sections — no conflicts found.`;
+      setBatchNotice(msg);
+      setWorkbookNotice(msg);
+    } catch (err) {
+      setWorkbookError(err instanceof Error ? err.message : "Could not analyze Form sheet labels.");
+    } finally {
+      setIsAiReading(false);
+    }
+  };
+
+  const handleRemapExcelColumn = (cellRef: string, newFieldKey: string) => {
+    if (!effectiveWorkbook) return;
+    const upperRef = cellRef.toUpperCase();
+    let changedHeader = "";
+    const nextSheets = effectiveWorkbook.sheets.map((sheet) => {
+      if (sheet.name !== effectiveWorkbook.masterSheetName) return sheet;
+      return {
+        ...sheet,
+        columns: sheet.columns.map((col) => {
+          const isMatch =
+            (col.valueCellAddress && col.valueCellAddress.toUpperCase() === upperRef) ||
+            `${col.letter}${effectiveWorkbook.headerRow + 1}`.toUpperCase() === upperRef;
+          if (!isMatch) return col;
+          changedHeader = col.header;
+          return {
+            ...col,
+            mappedFieldKey: newFieldKey,
+            confidence: newFieldKey ? 100 : 0,
+            section: classifyFieldSection(newFieldKey, col.header),
+            aiFormCorrected: false,
+          };
+        }),
+      };
+    });
+    handleUpdateWorkbookProfile({
+      ...effectiveWorkbook,
+      sheets: nextSheets,
+      lastUpdatedAt: new Date().toISOString(),
+    });
+    if (changedHeader && newFieldKey) {
+      const targetField = effectiveTemplate.fields.find((f) => f.key === newFieldKey);
+      const targetLabel = targetField?.label || newFieldKey.replace(/_/g, " ");
+      setCustomSynonyms((prev) =>
+        upsertCustomSynonym(prev, {
+          phrase: changedHeader,
+          targetKey: newFieldKey,
+          targetLabel,
+          origin: "manual",
+        }).list
+      );
+      setBatchNotice(`Learned "${changedHeader}" → "${targetLabel}" for this workbook and future PDFs.`);
     }
   };
 
@@ -3572,10 +3673,17 @@ export default function App() {
               onOpenSheet={() => setView("sheet")}
               selectedFieldKeys={selectedFieldKeys}
               onChangeSelectedFieldKeys={setSelectedFieldKeys}
+              lockedExcelCellRefs={lockedExcelCellRefs}
+              onChangeLockedExcelCellRefs={setLockedExcelCellRefs}
+              onAiFixLabelsFromForms={handleAiFixLabelsFromForms}
+              onRemapExcelColumn={handleRemapExcelColumn}
               activeWorkbookName={effectiveWorkbook?.fileName || null}
               workbookProfiles={workbookProfiles}
               activeWorkbook={effectiveWorkbook}
-              onSelectWorkbook={(id) => setActiveWorkbookId(id)}
+              onSelectWorkbook={(id) => {
+                setLockedExcelCellRefs(new Set());
+                setActiveWorkbookId(id);
+              }}
               onUploadWorkbook={handleUploadWorkbook}
               excelCurrentValues={excelCurrentValues}
               excelOrderedFields={excelOrderedFields}
@@ -3735,6 +3843,7 @@ export default function App() {
               onClearCurrentPdf={handleClearCurrentPdf}
               onClearAllApplicants={handleClearAllApplicants}
               selectedFieldKeys={selectedFieldKeys}
+              lockedExcelCellRefs={lockedExcelCellRefs}
               activeFormSheetNames={activePacketFormSheetNames}
             />
           )}

@@ -112,6 +112,7 @@ interface FormsPdfViewProps {
   onClearCurrentPdf?: () => void;
   onClearAllApplicants?: () => void;
   selectedFieldKeys?: Set<string>;
+  lockedExcelCellRefs?: Set<string>;
   activeFormSheetNames?: Set<string> | null;
   blockedMappings?: BrainBlockedMapping[];
 }
@@ -171,7 +172,7 @@ const DEFAULT_CONFIG: FormPrintConfig = {
   orientation: "portrait",
   margins: "normal",
   fitToWidth: true,
-  showGridlines: true,
+  showGridlines: false,
   showHeaderFooter: false,
   headerTitle: "",
   autoFillFormSlots: false,
@@ -330,6 +331,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   onClearCurrentPdf,
   onClearAllApplicants,
   selectedFieldKeys,
+  lockedExcelCellRefs,
   activeFormSheetNames,
   blockedMappings,
 }) => {
@@ -461,6 +463,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         customerName: custName,
         incomeStatus: classifyApplicantIncomeStatus(currentExtraction.rowValues),
         selectedFieldKeys,
+        lockedExcelCellRefs,
       });
     }
     for (const item of batchItems) {
@@ -500,7 +503,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       });
     }
     return list;
-  }, [currentExtraction, currentPdfName, currentRole, batchItems, masterRows, activeTemplateId, selectedFieldKeys]);
+  }, [currentExtraction, currentPdfName, currentRole, batchItems, masterRows, activeTemplateId, selectedFieldKeys, lockedExcelCellRefs]);
 
   const prevProfileIdRef = useRef<string | null>(null);
 
@@ -830,11 +833,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         visualsBySheet,
         targetRowOverride: effectiveTargetRow,
         selectedFieldKeys,
+        lockedExcelCellRefs,
       });
     } catch {
       return [];
     }
-  }, [activeProfile, workbookBuffer, selectedSheets, sheetNamesByRecordId, activeRecords, combineJointRecords, config, visualsBySheet, effectiveTargetRow, selectedFieldKeys]);
+  }, [activeProfile, workbookBuffer, selectedSheets, sheetNamesByRecordId, activeRecords, combineJointRecords, config, visualsBySheet, effectiveTargetRow, selectedFieldKeys, lockedExcelCellRefs]);
 
   // Extract unique inspectable fields per sheet from the first rendered page of that sheet
   const sheetFieldsMap = useMemo(() => {
@@ -1119,7 +1123,13 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       packetType,
       activeFormSheetNames: packetSheets,
       blockedMappings,
+      lockedExcelCellRefs,
     });
+    if (filled.updatedCells === 0 && targetRec) {
+      setLoadError(
+        `Warning: 0 cells were updated in "${activeProfile.masterSheetName}" for ${targetRec.customerName || targetRec.label}. Check that matching labels are checked on both Excel and PDF sides in Step 2.`
+      );
+    }
     return { buffer: filled.buffer, sheetNames };
   };
 

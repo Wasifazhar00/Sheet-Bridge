@@ -1292,6 +1292,47 @@ export function extractFieldsFromDocument(
     }
   }
 
+  // Strip stray leading 3-5 digit code prefix from account_type (e.g. "4559 — Asaan" -> "Asaan")
+  const rawAcctType = (rowValues.account_type ?? "").trim();
+  if (rawAcctType) {
+    const cleanedAcctType = rawAcctType.replace(/^\d{3,5}\s*[—–\-/:|]+\s*(?=[A-Za-z])/, "").trim();
+    if (cleanedAcctType && cleanedAcctType !== rawAcctType) {
+      rowValues.account_type = cleanedAcctType;
+      finalFields = finalFields.map((f) =>
+        f.key === "account_type"
+          ? {
+              ...f,
+              value: cleanedAcctType,
+              originalValue: f.originalValue === rawAcctType ? cleanedAcctType : f.originalValue,
+              aiReason: "Removed leading code prefix from Account Type",
+            }
+          : f
+      );
+    }
+  }
+
+  // Guard title_of_account against mandate words (e.g. "individual", "single", "joint")
+  const curTitleFinal = (rowValues.title_of_account ?? "").trim();
+  if (
+    curTitleFinal &&
+    /^(individual|single|joint|either\s+or\s+survivor|any\s+one|jointly|sole)$/i.test(curTitleFinal)
+  ) {
+    if (!rowValues.mandate_of_account) {
+      rowValues.mandate_of_account = curTitleFinal;
+    }
+    const replacementTitle = curCustName && !parseFlexibleDate(curCustName) ? curCustName : "";
+    rowValues.title_of_account = replacementTitle;
+    finalFields = finalFields.map((f) =>
+      f.key === "title_of_account"
+        ? {
+            ...f,
+            value: replacementTitle,
+            aiReason: "Prevented Mandate value from overwriting Title of Account",
+          }
+        : f
+    );
+  }
+
   return {
     templateId: template.id,
     templateName: template.name,

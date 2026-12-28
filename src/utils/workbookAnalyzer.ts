@@ -15,7 +15,87 @@ import { explainFieldToLabel } from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
 import { isAccountTitleLabel, isOpeningDateLabel } from "./validation";
 
-export const CURRENT_WORKBOOK_ANALYZER_VERSION = 4;
+export const CURRENT_WORKBOOK_ANALYZER_VERSION = 5;
+
+export const FIELD_SECTION_ORDER: readonly string[] = [
+  "Account Details",
+  "Personal Information",
+  "Identity & CNIC",
+  "Contact & Address",
+  "Employment & Income",
+  "Next of Kin / Nominee",
+  "Remittance / Remitter",
+  "Branch & Officer",
+  "Other Fields",
+];
+
+/**
+ * Classifies a field key / Excel label into a clean operator-facing section
+ * so Excel and PDF columns align inside intuitive, scannable groups.
+ */
+export function classifyFieldSection(
+  fieldKey: string,
+  header = "",
+  explicitSection = ""
+): string {
+  const secLow = explicitSection.toLowerCase();
+  const fk = (fieldKey || "").toLowerCase();
+  const h = (header || "").toLowerCase();
+
+  if (
+    secLow.includes("remit") ||
+    /(remit|remitter|sender|e[\s-]*remit)/.test(fk) ||
+    /\b(remitter|remittance|e[\s-]*remit|sender\s+name|funds?\s+provider)\b/.test(h)
+  ) {
+    return "Remittance / Remitter";
+  }
+  if (
+    secLow.includes("nok") ||
+    secLow.includes("kin") ||
+    secLow.includes("nominee") ||
+    /(next_of_kin|nominee|nok_)/.test(fk) ||
+    /\b(next\s*of\s*kin|nominee|nok|waris|emergency\s*contact)\b/.test(h)
+  ) {
+    return "Next of Kin / Nominee";
+  }
+  if (
+    /(branch|opening_officer|verifier|checker|maker|approv)/.test(fk) ||
+    /\b(branch|br\.?\s*code|br\.?\s*name|opening\s*officer|relationship\s*manager|bank\s*name|prepared\s*by|verified\s*by)\b/.test(h)
+  ) {
+    return "Branch & Officer";
+  }
+  if (
+    /(account_type|account_number|title_of_account|mandate|operating_instruction|mode_of_operation|currency|opening_date|cif_no|iban|cheque_book|debit_card|name_on_debit_card|sms_alert|e_statement|purpose_of_account|product|zakat|fatca|pep|crs)/.test(fk) ||
+    /\b(account\s*type|product|scheme|mandate|mode\s*of\s*operation|operating\s*instruction|title\s*of\s*account|account\s*title|account\s*no|a\/?c\s*no|iban|cif|currency|opening\s*date|cheque|debit\s*card|atm|zakat|fatca|pep|purpose)\b/.test(h)
+  ) {
+    return "Account Details";
+  }
+  if (
+    /(identity_no|cnic|nicop|poc|passport|ntn|tax_id|driving_lic|bform|issue_date|expiry_date)/.test(fk) ||
+    /\b(cnic|snic|nicop|passport|identity|id\s*card|issue\s*date|expiry\s*date|valid\s*(till|upto|until)|doi|doe|ntn|tin|tax)\b/.test(h)
+  ) {
+    return "Identity & CNIC";
+  }
+  if (
+    /(mobile|phone|cell|tel|fax|email|address|city|tehsil|district|province|country|postal|zip)/.test(fk) ||
+    /\b(mobile|phone|cell|contact|email|e-mail|address|adress|city|tehsil|district|province|postal|zip)\b/.test(h)
+  ) {
+    return "Contact & Address";
+  }
+  if (
+    /(occupation|employer|business|designation|department|income|salary|turnover|source_of|work_|office_|employment|nature_of_business)/.test(fk) ||
+    /\b(occupation|profession|employer|business|company|shop|firm|designation|department|salary|income|turnover|source\s+of\s+(income|funds?)|employment)\b/.test(h)
+  ) {
+    return "Employment & Income";
+  }
+  if (
+    /(name_as_per_cnic|full_name|customer_name|father|husband|mother|date_of_birth|place_of_birth|gender|marital|religion|nationality|residence_status|education|salutation|applicant)/.test(fk) ||
+    /\b(name|father|husband|mother|guardian|birth|dob|pob|gender|sex|marital|religion|nationality|residen|education)\b/.test(h)
+  ) {
+    return "Personal Information";
+  }
+  return "Other Fields";
+}
 
 function cleanExcelEscapes(text: string): string {
   return text
@@ -408,9 +488,33 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   // Next of Kin / Nominee vs primary applicant (allow bare "relationship"/"relation" to match next_of_kin_relation)
   const isKin = /(kin|nominee|emergency|waris|nok)/.test(low);
   const fkIsKin = /(kin|nominee|nok)/.test(fk);
-  const isBareRelationship = /^(relationship|relation|rishta)$/.test(low) && fk === "next_of_kin_relation";
+  const isBareRelationship = /^(relationship|relation|rishta)$/.test(low);
+  if (isBareRelationship) {
+    if (fk === "next_of_kin_relation" || fk === "remitter_relationship" || fk.includes("relation")) {
+      score += 26;
+    } else if (fk === "next_of_kin_name" || fk === "name_as_per_cnic" || fk === "title_of_account" || fk === "remitter_name") {
+      score -= 95;
+    }
+  }
   if (isKin && !fkIsKin) score -= 75;
-  if (!isKin && fkIsKin && !isBareRelationship) score -= 75;
+  if (!isKin && fkIsKin && !(isBareRelationship && fk === "next_of_kin_relation")) score -= 75;
+  // Mandate of Account / Mode of Operation / Operating Instructions MUST NEVER map to Title of Account, Name, Date, or Account No
+  const isMandateLabel = /\b(mandate(\s+of\s+account)?|account\s+mandate|mode\s+of\s+operation|operating\s+instructions?|operation\s+mode)\b/.test(low);
+  if (isMandateLabel) {
+    if (fk === "mandate_of_account" || fk === "operating_instructions" || fk === "mode_of_operation") {
+      score += 26;
+    }
+    if (
+      fk === "title_of_account" ||
+      fk === "name_as_per_cnic" ||
+      fk === "full_name" ||
+      fk === "account_number" ||
+      fk === "opening_date" ||
+      fk === "designation"
+    ) {
+      score -= 95;
+    }
+  }
   // Designation vs Operating Instructions / Account Type / Marital Status
   if (/(operating\s+instructions|mode\s+of\s+operation|mandate|account\s+type|marital\s+status)/.test(low) && fk === "designation") {
     score -= 90;
@@ -418,6 +522,9 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   // Remittance / e-Remittance must NOT hijack email_address, purpose_of_account, occupation, or customer names
   if (/(e[\s-]*remit|remittance|remitter)/i.test(low) && !/(remit|remittance|remitter)/.test(fk)) {
     score -= 95;
+  }
+  if (/\bremitter(\s*name)?\b/.test(low) && (fk === "remitter_name" || fk === "excel_remitter_name")) {
+    score += 28;
   }
   // Account Title vs Customer Name (and Job Title vs Account Title!)
   if (/(account\s*title|title\s*of|^title$)/.test(low) && fk === "name_as_per_cnic") score -= 65;
@@ -1076,7 +1183,104 @@ function detectVerticalKeyValueSheet(
   }
 
   const columns = chosenCols.flatMap((ch) => ch.items);
-  // Sort by row order then column order for clean display
+  // Sort by column then row so section context tracking walks cleanly down each vertical label block
+  columns.sort((a, b) => a.index - b.index || (a.rowNumber ?? 0) - (b.rowNumber ?? 0));
+
+  let activeCol = -1;
+  let prevRow = -1;
+  let ctxBlock: "" | "remitter" | "nok" = "";
+  for (const col of columns) {
+    const r = col.rowNumber ?? 0;
+    if (col.index !== activeCol || (prevRow > 0 && r - prevRow >= 2)) {
+      ctxBlock = "";
+      activeCol = col.index;
+    }
+    prevRow = r;
+    const hLow = col.header.replace(/[:：=\s]+$/g, "").trim().toLowerCase();
+
+    if (/\b(remitter|remittance|e[\s-]*remit|sender\s+name|funds?\s+provider)\b/.test(hLow)) {
+      ctxBlock = "remitter";
+      if (/\bname\b/.test(hLow) || /^remitter$/.test(hLow)) {
+        col.mappedFieldKey = "remitter_name";
+        col.confidence = Math.max(col.confidence, 92);
+      }
+      col.section = "Remittance / Remitter";
+      continue;
+    }
+    if (/\b(next\s*of\s*kin|nominee|nok|waris)\b/.test(hLow)) {
+      ctxBlock = "nok";
+      if (/\bname\b/.test(hLow) || /^(next\s*of\s*kin|nominee|nok)$/.test(hLow)) {
+        col.mappedFieldKey = "next_of_kin_name";
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/\b(cnic|nic|id)\b/.test(hLow)) {
+        col.mappedFieldKey = "next_of_kin_cnic";
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/\b(relat|rishta)\b/.test(hLow)) {
+        col.mappedFieldKey = "next_of_kin_relation";
+        col.confidence = Math.max(col.confidence, 92);
+      } else if (/\b(mob|phone|cell|contact|tel)\b/.test(hLow)) {
+        col.mappedFieldKey = "next_of_kin_contact";
+        col.confidence = Math.max(col.confidence, 92);
+      }
+      col.section = "Next of Kin / Nominee";
+      continue;
+    }
+    // Reset secondary block context on clear primary/account/branch headers
+    if (
+      /\b(account\s*type|product|mandate|title\s*of|customer\s*name|applicant\s*name|father|mother|branch|cnic\s*issue|cnic\s*expiry|opening\s*date|email|date\s*of\s*birth|occupation|employer)\b/.test(hLow)
+    ) {
+      ctxBlock = "";
+    }
+
+    // Apply contextual disambiguation for bare labels inside Remitter or Next-of-Kin blocks
+    if (ctxBlock === "remitter") {
+      if (/^(cnic|snic|nic|id(\s*no|\s*number|\s*card)?)$/.test(hLow)) {
+        col.mappedFieldKey = "remitter_cnic";
+        col.confidence = Math.max(col.confidence, 90);
+      } else if (/^(address|adress|present\s*address|current\s*address)$/.test(hLow)) {
+        col.mappedFieldKey = "remitter_address";
+        col.confidence = Math.max(col.confidence, 90);
+      } else if (/^(relationship|relation|rishta)$/.test(hLow)) {
+        col.mappedFieldKey = "remitter_relationship";
+        col.confidence = Math.max(col.confidence, 90);
+      } else if (/^(mobile|phone|cell|contact|tel)(\s*no|\s*number)?$/.test(hLow)) {
+        col.mappedFieldKey = "remitter_contact";
+        col.confidence = Math.max(col.confidence, 90);
+      }
+      col.section = "Remittance / Remitter";
+    } else if (ctxBlock === "nok") {
+      if (/^(cnic|snic|nic|id(\s*no|\s*number|\s*card)?)$/.test(hLow)) {
+        col.mappedFieldKey = "next_of_kin_cnic";
+        col.confidence = Math.max(col.confidence, 90);
+      } else if (/^(address|adress|present\s*address|current\s*address)$/.test(hLow)) {
+        col.mappedFieldKey = "next_of_kin_address";
+        col.confidence = Math.max(col.confidence, 90);
+      } else if (/^(relationship|relation|rishta)$/.test(hLow)) {
+        col.mappedFieldKey = "next_of_kin_relation";
+        col.confidence = Math.max(col.confidence, 90);
+      } else if (/^(mobile|phone|cell|contact|tel)(\s*no|\s*number)?$/.test(hLow)) {
+        col.mappedFieldKey = "next_of_kin_contact";
+        col.confidence = Math.max(col.confidence, 90);
+      }
+      col.section = "Next of Kin / Nominee";
+    } else {
+      // Fix bare "relationship"/"relation" even when not immediately under a NOK heading
+      if (/^(relationship|relation|rishta)$/.test(hLow) && col.mappedFieldKey !== "next_of_kin_relation") {
+        col.mappedFieldKey = "next_of_kin_relation";
+        col.confidence = Math.max(col.confidence, 88);
+      }
+      // Fix "Mandate of Account" even if template didn't define a mandate field yet
+      if (/\b(mandate(\s+of\s+account)?|account\s+mandate|mode\s+of\s+operation|operating\s+instructions?)\b/.test(hLow)) {
+        if (col.mappedFieldKey === "title_of_account" || col.mappedFieldKey === "name_as_per_cnic" || !col.mappedFieldKey) {
+          col.mappedFieldKey = "mandate_of_account";
+          col.confidence = Math.max(col.confidence, 90);
+        }
+      }
+      col.section = classifyFieldSection(col.mappedFieldKey, col.header);
+    }
+  }
+
+  // Re-sort by row order then column order for clean display
   columns.sort((a, b) => (a.rowNumber ?? 0) - (b.rowNumber ?? 0) || a.index - b.index);
 
   const distinctAll = new Set<string>();
@@ -1669,22 +1873,56 @@ export async function analyzeExcelWorkbook(
       const labels = traced && traced.size > 0 ? Array.from(traced).slice(0, 8) : col.tracedFormLabels;
       const referencedByForms = formsSet && formsSet.size > 0 ? Array.from(formsSet) : undefined;
 
-      // If header was cryptic (unmapped), re-match using traced form labels!
+      // ALWAYS inspect linked Form-sheet labels to fix rough, cryptic, or mis-mapped Data sheet labels
       let mappedFieldKey = col.mappedFieldKey;
       let confidence = col.confidence;
-      if (!mappedFieldKey && !col.isFormulaColumn && labels && labels.length > 0) {
+      let aiFormCorrected = Boolean(col.aiFormCorrected);
+      const isSectionLockedSecondary =
+        col.section === "Remittance / Remitter" &&
+        /^(remitter_|remittance_)/.test(mappedFieldKey || "");
+
+      if (!col.isFormulaColumn && !isSectionLockedSecondary && labels && labels.length > 0) {
+        let bestFormKey = "";
+        let bestFormScore = 0;
         for (const lbl of labels) {
           const hit = suggestFieldKeyForLabel(lbl, template, customSynonyms);
-          if (hit.fieldKey && hit.confidence > confidence) {
-            mappedFieldKey = hit.fieldKey;
-            confidence = hit.confidence;
+          if (hit.fieldKey && hit.confidence > bestFormScore) {
+            bestFormKey = hit.fieldKey;
+            bestFormScore = hit.confidence;
+          }
+        }
+        if (bestFormKey) {
+          const currentViolatesAntiSwap =
+            Boolean(mappedFieldKey) &&
+            applyAntiSwapPenalty(col.header, mappedFieldKey, 100) < 60;
+          const formPassesAntiSwap =
+            applyAntiSwapPenalty(col.header, bestFormKey, 100) >= 60;
+          const shouldOverrideUnmapped = !mappedFieldKey && bestFormScore >= 68;
+          const shouldOverrideWeak =
+            Boolean(mappedFieldKey) &&
+            bestFormKey !== mappedFieldKey &&
+            formPassesAntiSwap &&
+            (currentViolatesAntiSwap ||
+              (bestFormScore >= 84 && confidence < 82) ||
+              (bestFormScore >= confidence + 10 && bestFormScore >= 80));
+
+          if (shouldOverrideUnmapped || shouldOverrideWeak) {
+            mappedFieldKey = bestFormKey;
+            confidence = bestFormScore;
+            aiFormCorrected = true;
           }
         }
       }
+      const finalSection =
+        !aiFormCorrected && col.section && col.section !== "Other Fields"
+          ? col.section
+          : classifyFieldSection(mappedFieldKey, col.header);
       return {
         ...col,
         mappedFieldKey,
         confidence,
+        section: finalSection,
+        aiFormCorrected,
         tracedFormLabels: labels,
         referencedByForms,
       };

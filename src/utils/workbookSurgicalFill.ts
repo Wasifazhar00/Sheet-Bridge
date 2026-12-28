@@ -27,6 +27,7 @@ import {
 } from "./validation";
 import {
   applyAntiSwapPenalty,
+  classifyFieldSection,
   isSeparatorOnlyText,
   parseWorksheetMergesFromXml,
 } from "./workbookAnalyzer";
@@ -354,32 +355,77 @@ function expandWorksheetDimension(sheetXml: string, maxCol: number, maxRow: numb
  * Ensures Excel recalculates all formulas across untouched linked form sheets on open.
  */
 function enableFullCalcOnLoad(workbookXml: string): string {
-  if (/<calcPr\b[^>]*\bfullCalcOnLoad=/i.test(workbookXml)) {
-    return workbookXml.replace(/fullCalcOnLoad="[^"]*"/i, 'fullCalcOnLoad="1"');
+  let out = workbookXml;
+  if (/<calcPr\b[^>]*\bfullCalcOnLoad=/i.test(out)) {
+    out = out.replace(/fullCalcOnLoad="[^"]*"/i, 'fullCalcOnLoad="1"');
+  } else if (/<calcPr\b[^>]*\/?>/i.test(out)) {
+    out = out.replace(/<calcPr\b([^>]*?)(\/?)>/i, '<calcPr$1 fullCalcOnLoad="1"$2>');
+  } else {
+    return out.replace(/<\/workbook>/i, '<calcPr fullCalcOnLoad="1" forceFullCalc="1"/></workbook>');
   }
-  if (/<calcPr\b[^>]*\/?>/i.test(workbookXml)) {
-    return workbookXml.replace(/<calcPr\b([^>]*?)(\/?)>/i, '<calcPr$1 fullCalcOnLoad="1"$2>');
+  if (/<calcPr\b[^>]*\bforceFullCalc=/i.test(out)) {
+    out = out.replace(/forceFullCalc="[^"]*"/i, 'forceFullCalc="1"');
+  } else if (/<calcPr\b[^>]*\/?>/i.test(out)) {
+    out = out.replace(/<calcPr\b([^>]*?)(\/?)>/i, '<calcPr$1 forceFullCalc="1"$2>');
   }
-  return workbookXml.replace(/<\/workbook>/i, '<calcPr fullCalcOnLoad="1"/></workbook>');
+  return out;
 }
 
 /**
  * Strips stale cached `<v>` results (and cached `t="str"` / `t="b"` / `t="e"`) from Form-sheet
- * formula cells that reference the updated Master Data Sheet. Keeps the `<f>` formula, styles,
- * borders, widths, heights, drawings, and print areas completely untouched while ensuring viewers
- * (Excel, WPS, LibreOffice, SheetJS) recompute fresh values instead of showing old customer caches.
+ * formula cells that reference ANY dirty sheet (direct formulas, shared formulas via `si`, and
+ * 2-hop transitive chains like Data -> Helper -> Form). Keeps `<f>` formulas, styles, borders,
+ * widths, heights, drawings, and print areas completely untouched while ensuring Excel/WPS/SheetJS
+ * recompute fresh values instead of showing old customer caches.
  */
-function clearStaleMasterFormulaCaches(sheetXml: string, masterSheetName: string): { xml: string; cleared: number } {
-  if (!masterSheetName || !sheetXml.includes("<f")) return { xml: sheetXml, cleared: 0 };
-  const escaped = masterSheetName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const refRe = new RegExp(`(?:'${escaped}'|${escaped})!`, "i");
-  let cleared = 0;
+function buildSheetRefRegex(sheetNames: Iterable<string>): RegExp | null {
+  const escapedList: string[] = [];
+  for (const name of sheetNames) {
+    if (!name) continue;
+    const escPlain = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const escQuoted = name.replace(/'/g, "''").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    escapedList.push(`'${escQuoted}'!`);
+    if (escQuoted !== escPlain || !/\s/.test(name)) {
+      escapedList.push(`${escPlain}!`);
+    }
+  }
+  if (escapedList.length === 0) return null;
+  return new RegExp(`(?:${escapedList.join("|")})`, "i");
+}
 
+function clearStaleMasterFormulaCaches(
+  sheetXml: string,
+  dirtySheetNames: Iterable<string> | string
+): { xml: string; cleared: number } {
+  if (!sheetXml.includes("<f")) return { xml: sheetXml, cleared: 0 };
+  const names = typeof dirtySheetNames === "string" ? [dirtySheetNames] : Array.from(dirtySheetNames);
+  const refRe = buildSheetRefRegex(names);
+  if (!refRe) return { xml: sheetXml, cleared: 0 };
+
+  // First pass: collect shared formula group IDs (si="...") whose master formula references a dirty sheet
+  const dirtySharedIds = new Set<string>();
+  const fTagRe = /<f\b([^>]*)>([\s\S]*?)<\/f>/gi;
+  let fm: RegExpExecArray | null;
+  while ((fm = fTagRe.exec(sheetXml)) !== null) {
+    const fAttrs = fm[1] || "";
+    const decodedExpr = decodeXmlEntities(fm[2] || "");
+    if (!refRe.test(decodedExpr)) continue;
+    if (/\bt="shared"/i.test(fAttrs)) {
+      const siMatch = /\bsi="([^"]+)"/i.exec(fAttrs);
+      if (siMatch) dirtySharedIds.add(siMatch[1]);
+    }
+  }
+
+  let cleared = 0;
   const xml = sheetXml.replace(/<c\b([^>]*)>([\s\S]*?)<\/c>/gi, (full, attrs: string, inner: string) => {
-    const fMatch = /<f\b[^>]*>([\s\S]*?)<\/f>/i.exec(inner);
-    if (!fMatch) return full;
-    const decodedExpr = decodeXmlEntities(fMatch[1]);
-    if (!refRe.test(decodedExpr)) return full;
+    const fOpenMatch = /<f\b([^>]*)(?:\/>|>([\s\S]*?)<\/f>)/i.exec(inner);
+    if (!fOpenMatch) return full;
+    const fAttrs = fOpenMatch[1] || "";
+    const fBody = fOpenMatch[2] || "";
+    const isDirectHit = Boolean(fBody && refRe.test(decodeXmlEntities(fBody)));
+    const siMatch = /\bsi="([^"]+)"/i.exec(fAttrs);
+    const isSharedHit = Boolean(siMatch && /\bt="shared"/i.test(fAttrs) && dirtySharedIds.has(siMatch[1]));
+    if (!isDirectHit && !isSharedHit) return full;
     if (!/<v\b/i.test(inner)) return full;
     const nextInner = inner.replace(/<v\b[^>]*>[\s\S]*?<\/v>|<v\b[^>]*\/>/gi, "");
     const nextAttrs = attrs.replace(/\s+t="(?:str|inlineStr|s|b|e)"/gi, "");
@@ -674,6 +720,8 @@ export interface SurgicalFillOptions {
   activeFormSheetNames?: Set<string> | null;
   /** Optional learned blocked header <-> fieldKey mappings taught via the Mini Brain Excel Audit. */
   blockedMappings?: BrainBlockedMapping[];
+  /** Optional explicit Excel cell references (e.g. "E46") unchecked on the Excel side to preserve untouched. */
+  lockedExcelCellRefs?: Set<string>;
 }
 
 export interface SurgicalFillResult {
@@ -766,7 +814,7 @@ export async function detectPrimaryFormulaSourceRow(
         bestRow = r;
       }
     }
-    return bestCount >= 2 ? bestRow : null;
+    return bestCount >= 1 ? bestRow : null;
   })();
 
   perSig.set(sig, workPromise);
@@ -1090,6 +1138,26 @@ function isValueCompatibleWithField(fieldKey: string, header: string, rawValue: 
 
 function resolveEffectiveColumnKey(col: AnalyzedSheetInfo["columns"][number]): string {
   const norm = col.header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
+  const mapped = col.mappedFieldKey || "";
+
+  // Preserve explicit secondary-section or mandate/relationship mappings so auto-healing never hijacks them
+  if (
+    /^(remitter_|remittance_|next_of_kin_relation|mandate_of_account|operating_instructions|mode_of_operation)/.test(
+      mapped
+    )
+  ) {
+    return mapped;
+  }
+  if (/\b(mandate(\s+of\s+account)?|account\s+mandate|mode\s+of\s+operation|operating\s+instructions?)\b/i.test(norm)) {
+    return "mandate_of_account";
+  }
+  if (/^(relationship|relation|rishta)$/i.test(norm)) {
+    return col.section === "Remittance / Remitter" ? "remitter_relationship" : "next_of_kin_relation";
+  }
+  if (col.section === "Remittance / Remitter" && /^(cnic|snic|nic|address|adress)$/i.test(norm)) {
+    return /cnic|nic/i.test(norm) ? "remitter_cnic" : "remitter_address";
+  }
+
   // Auto-heal persistent stale saved mappings (e.g. old profiles collapsing branch_code/name into "branch",
   // collapsing Address Line 1/2 into a single present_address, or swapping title_of_account <-> opening_date)
   if (isPresentAddressLine1Label(col.header)) {
@@ -1110,7 +1178,7 @@ function resolveEffectiveColumnKey(col: AnalyzedSheetInfo["columns"][number]): s
   if (isAccountTitleHeader(norm)) {
     return "title_of_account";
   }
-  if (col.mappedFieldKey) return col.mappedFieldKey;
+  if (mapped) return mapped;
   return "";
 }
 
@@ -1137,6 +1205,7 @@ export async function fillWorkbookSurgically(
     enableLabelValueCells = true,
     packetType,
     activeFormSheetNames = null,
+    lockedExcelCellRefs,
   } = opts;
 
   const isRemittanceLabel = (lbl: string, fk?: string) =>
@@ -1537,9 +1606,29 @@ export async function fillWorkbookSurgically(
         effectiveKey === "present_address_2" ||
         effectiveKey === "excel_address_line_1" ||
         effectiveKey === "excel_address_line_2";
+      // Explicit Excel-side checkbox lock: if the user unchecked this specific cell on the Excel side, never touch it!
+      if (lockedExcelCellRefs && lockedExcelCellRefs.has(cellRef)) {
+        if (prev && prev.value.trim() !== "") {
+          skippedCells.push({
+            sheetName: masterSheet.name,
+            cellRef,
+            layoutKind: "row-label-value-pair",
+            matchedLabel: col.header,
+            fieldKey: effectiveKey,
+            previousValue: prev.value,
+            newValue: prev.value,
+            matchConfidence: col.confidence || 100,
+            matchReason: "Locked on Excel side (unchecked)",
+            skippedReason: "Locked Excel cell preserved",
+          });
+        }
+        continue;
+      }
+
       const isCheckedByUser =
         !selectedFieldKeys ||
         selectedFieldKeys.has(effectiveKey) ||
+        (col.mappedFieldKey ? selectedFieldKeys.has(col.mappedFieldKey) : false) ||
         selectedFieldKeys.has(slotToken) ||
         ((slotToken === "branch_code" || slotToken === "branch_name") &&
           selectedFieldKeys.has("branch")) ||
@@ -1749,9 +1838,29 @@ export async function fillWorkbookSurgically(
         effectiveKey === "present_address_2" ||
         effectiveKey === "excel_address_line_1" ||
         effectiveKey === "excel_address_line_2";
+      // Explicit Excel-side checkbox lock
+      if (lockedExcelCellRefs && lockedExcelCellRefs.has(cellRef)) {
+        if (prev && prev.value.trim() !== "") {
+          skippedCells.push({
+            sheetName: masterSheet.name,
+            cellRef,
+            layoutKind: "table-column",
+            matchedLabel: col.header,
+            fieldKey: effectiveKey,
+            previousValue: prev.value,
+            newValue: prev.value,
+            matchConfidence: col.confidence || 100,
+            matchReason: "Locked on Excel side (unchecked)",
+            skippedReason: "Locked Excel cell preserved",
+          });
+        }
+        continue;
+      }
+
       const isCheckedByUser =
         !selectedFieldKeys ||
         selectedFieldKeys.has(effectiveKey) ||
+        (col.mappedFieldKey ? selectedFieldKeys.has(col.mappedFieldKey) : false) ||
         selectedFieldKeys.has(slotToken) ||
         ((slotToken === "branch_code" || slotToken === "branch_name") &&
           selectedFieldKeys.has("branch")) ||
@@ -2340,16 +2449,26 @@ export async function fillWorkbookSurgically(
   }
 
   // Strip stale cached formula <v> values on linked Form sheets referencing the updated Master Data Sheet
+  // (including shared formulas & 2-hop transitive chains: Data -> Helper -> Form)
   // so Excel/WPS/SheetJS never show old customer text before recalculating.
   if (updatedCells > 0) {
-    for (const sheet of profile.sheets) {
-      if (sheet.name === masterSheet.name) continue;
-      const formXml = await zip.file(sheet.xmlPath)?.async("string");
-      if (!formXml || !formXml.includes("<f")) continue;
-      const cleaned = clearStaleMasterFormulaCaches(formXml, masterSheet.name);
-      if (cleaned.cleared > 0) {
-        zip.file(sheet.xmlPath, cleaned.xml);
+    const dirtySheets = new Set<string>([masterSheet.name]);
+    for (let pass = 0; pass < 2; pass++) {
+      let addedDirty = false;
+      for (const sheet of profile.sheets) {
+        if (sheet.name === masterSheet.name) continue;
+        const formXml = await zip.file(sheet.xmlPath)?.async("string");
+        if (!formXml || !formXml.includes("<f")) continue;
+        const cleaned = clearStaleMasterFormulaCaches(formXml, dirtySheets);
+        if (cleaned.cleared > 0) {
+          zip.file(sheet.xmlPath, cleaned.xml);
+          if (!dirtySheets.has(sheet.name)) {
+            dirtySheets.add(sheet.name);
+            addedDirty = true;
+          }
+        }
       }
+      if (!addedDirty) break;
     }
   }
 
@@ -2452,6 +2571,10 @@ export interface ExcelDataCellSnapshot {
   cellRef: string;
   value: string;
   isFormula: boolean;
+  section?: string;
+  tracedFormLabels?: string[];
+  aiFormCorrected?: boolean;
+  confidence?: number;
 }
 
 /**
@@ -2522,6 +2645,10 @@ export async function readMasterSheetCurrentValues(
       cellRef,
       value,
       isFormula: Boolean(rawCell?.isFormula),
+      section: col.section || classifyFieldSection(effectiveKey, col.header),
+      tracedFormLabels: col.tracedFormLabels,
+      aiFormCorrected: Boolean(col.aiFormCorrected),
+      confidence: col.confidence,
     };
     ordered.push(snap);
     if (!byKey[effectiveKey] || (!byKey[effectiveKey].value && value)) {

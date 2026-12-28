@@ -323,6 +323,10 @@ export interface WorkbookColumnInfo {
   valueCellAddress?: string;
   rowNumber?: number;
   valueColIndex?: number;
+  /** Detected section grouping (e.g. Remitter, Next of Kin, Personal Information) */
+  section?: string;
+  /** True when offline Form-sheet tracing corrected or supplied this mapping */
+  aiFormCorrected?: boolean;
 }
 
 export interface FormSheetSlot {
@@ -349,6 +353,7 @@ export interface WorkbookCellStyle {
   fontSize?: number;
   bold?: boolean;
   italic?: boolean;
+  underline?: boolean;
   color?: string;
   fillColor?: string;
   align?: "left" | "center" | "right";

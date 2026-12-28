@@ -171,11 +171,14 @@ function parseStylesXml(stylesXml: string, themeColors: string[]): WorkbookCellS
     const colorTag = fm.match(/<color\b[^>]*\/?>/i)?.[0] ?? "";
     const bold = /<b\b(?:\s+val="(?:1|true)")?\s*\/?>/i.test(fm);
     const italic = /<i\b(?:\s+val="(?:1|true)")?\s*\/?>/i.test(fm);
+    const uMatch = fm.match(/<u\b([^>]*)\/?>/i);
+    const underline = Boolean(uMatch && !/\bval="none"/i.test(uMatch[1] || ""));
     fonts.push({
       fontName: nameMatch?.[1],
       fontSize: szMatch ? parseFloat(szMatch[1]) : undefined,
       bold,
       italic,
+      underline,
       color: resolveColorTag(colorTag, themeColors),
     });
   }
@@ -301,6 +304,7 @@ function parseStylesXml(stylesXml: string, themeColors: string[]): WorkbookCellS
       fontSize: font.fontSize,
       bold: font.bold,
       italic: font.italic,
+      underline: font.underline,
       color: font.color,
       fillColor: fill,
       align,

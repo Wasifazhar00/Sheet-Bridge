@@ -37,6 +37,7 @@ export interface PrintableApplicantRecord {
   fundsProviderName?: string;
   fundsProviderSource?: string;
   selectedFieldKeys?: Set<string>;
+  lockedExcelCellRefs?: Set<string>;
 }
 
 export interface RenderedSheetCell {
@@ -334,7 +335,8 @@ function resolvePreviewColumnKey(col: AnalyzedSheetInfo["columns"][number]): str
 function buildInjectedMasterValues(
   masterSheetInfo: AnalyzedSheetInfo | undefined,
   record: PrintableApplicantRecord | null,
-  fallbackSelectedFieldKeys?: Set<string>
+  fallbackSelectedFieldKeys?: Set<string>,
+  fallbackLockedExcelCellRefs?: Set<string>
 ): { cols: Map<number, string>; cells: Map<string, string>; isVerticalKv: boolean; preservedCols: Set<number> } {
   const cols = new Map<number, string>();
   const cells = new Map<string, string>();
@@ -343,11 +345,18 @@ function buildInjectedMasterValues(
   if (!masterSheetInfo || !record) return { cols, cells, isVerticalKv, preservedCols };
 
   const activeSelection = record.selectedFieldKeys ?? fallbackSelectedFieldKeys;
+  const activeLocked = record.lockedExcelCellRefs ?? fallbackLockedExcelCellRefs;
 
   for (const col of masterSheetInfo.columns) {
     if (col.isFormulaColumn) continue;
     const effectiveKey = resolvePreviewColumnKey(col);
     if (!effectiveKey) continue;
+
+    // Explicit Excel-side checkbox lock keeps the existing cell value in Preview!
+    if (col.valueCellAddress && activeLocked?.has(col.valueCellAddress.toUpperCase())) {
+      preservedCols.add(col.index);
+      continue;
+    }
 
     // Unchecked labels keep their existing Excel sheet value in Preview!
     if (activeSelection) {
@@ -1050,6 +1059,8 @@ export interface RenderFormsOptions {
   targetRowOverride?: number;
   /** Optional checked field keys from Step 2 (unchecked Excel cells remain intact in Preview) */
   selectedFieldKeys?: Set<string>;
+  /** Optional explicit Excel cell refs unchecked on the Excel side to keep original Excel values */
+  lockedExcelCellRefs?: Set<string>;
 }
 
 const parsedWorkbookCache = new WeakMap<ArrayBuffer, XLSX.WorkBook>();
@@ -1158,7 +1169,12 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
         ? overrideIdx
         : Math.max(0, Math.min(baseMasterLastRow, profile.headerRow))
       : null;
-    const injected = buildInjectedMasterValues(masterInfo, primaryRec, opts.selectedFieldKeys);
+    const injected = buildInjectedMasterValues(
+      masterInfo,
+      primaryRec,
+      opts.selectedFieldKeys,
+      opts.lockedExcelCellRefs
+    );
     // Isolate previewed form formulas to the single selected record so old workbook rows never mix with new extracted data!
     const evaluator = createFormulaEvaluator(
       wb,
@@ -1625,8 +1641,11 @@ export function buildPrintableDocumentHtml(
       const effectiveMargin = ps?.marginsIn
         ? `${ps.marginsIn.top}in ${ps.marginsIn.right}in ${ps.marginsIn.bottom}in ${ps.marginsIn.left}in`
         : defaultMargin;
+      // Bank form printouts default to no synthetic gridlines (real Excel borders always render)
       const effectiveGridlines =
-        typeof ps?.showGridlines === "boolean" ? ps.showGridlines : config.showGridlines;
+        config.showGridlines
+          ? true
+          : Boolean(ps?.showGridlines === true && config.showGridlines);
       const fallbackBorder = effectiveGridlines ? "1px solid #cbd5e1" : "1px solid transparent";
       const pageRuleName = `sheet_page_${idx}`;
       pageRules.push(
@@ -1722,6 +1741,7 @@ export function buildPrintableDocumentHtml(
               if (st?.color) inlineStyles.push(`color:${st.color}`);
               if (st?.bold || cell.isBold) inlineStyles.push("font-weight:700");
               if (st?.italic) inlineStyles.push("font-style:italic");
+              if (st?.underline) inlineStyles.push("text-decoration:underline");
               if (st?.fontName) {
                 inlineStyles.push(
                   `font-family:"${escapeHtml(st.fontName)}","Segoe UI","Jameel Noori Nastaleeq","Noto Nastaliq Urdu",Tahoma,Arial,sans-serif`
@@ -1733,10 +1753,34 @@ export function buildPrintableDocumentHtml(
               } else if (page.sheetHasOpenXmlStyles) {
                 inlineStyles.push("vertical-align:bottom");
               }
-              if (st?.wrapText === true) {
+
+              const nextCell = row[ci + 1];
+              const nextIsEmptyUnblocked =
+                Boolean(nextCell) &&
+                nextCell.text.trim() === "" &&
+                !nextCell.style?.borderLeft &&
+                !st?.borderRight &&
+                cell.align !== "right" &&
+                cell.align !== "center";
+              const cellCleanText = cell.text.trim();
+              const isSingleLineShortHeadingOrName =
+                cellCleanText.length > 0 &&
+                !cellCleanText.includes("\n") &&
+                cellCleanText.length <= 48 &&
+                (Boolean(st?.underline) ||
+                  Boolean(st?.bold || cell.isBold) ||
+                  typeof rowHt !== "number" ||
+                  rowHt <= 24);
+              const allowOverflowAcrossBlankNeighbor =
+                nextIsEmptyUnblocked &&
+                cell.colSpan === 1 &&
+                isSingleLineShortHeadingOrName;
+
+              if (st?.wrapText === true && !allowOverflowAcrossBlankNeighbor) {
                 inlineStyles.push("white-space:pre-wrap", "overflow-wrap:break-word");
+              } else if (allowOverflowAcrossBlankNeighbor) {
+                inlineStyles.push("white-space:nowrap", "overflow:visible", "position:relative", "z-index:1");
               } else {
-                const nextCell = row[ci + 1];
                 const rightBlocked =
                   !nextCell ||
                   nextCell.text.trim() !== "" ||
@@ -1745,7 +1789,9 @@ export function buildPrintableDocumentHtml(
                   Boolean(st?.borderRight);
                 inlineStyles.push(
                   "white-space:nowrap",
-                  rightBlocked ? "overflow:hidden;text-overflow:clip" : "overflow:visible"
+                  rightBlocked
+                    ? "overflow:hidden;text-overflow:clip"
+                    : "overflow:visible;position:relative;z-index:1"
                 );
               }
               if (st?.borderTop || st?.borderRight || st?.borderBottom || st?.borderLeft) {

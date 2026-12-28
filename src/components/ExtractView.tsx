@@ -54,6 +54,7 @@ import { findMatchingMasterRow } from "../utils/extractor";
 import { recognizeCanvasOfflineOcr } from "../utils/ocrEngine";
 import { renderPdfPageToCanvas } from "../utils/pdfEngine";
 import { validateExtractedFields } from "../utils/validation";
+import { classifyFieldSection, FIELD_SECTION_ORDER } from "../utils/workbookAnalyzer";
 import { AiOptionsDrawer } from "./AiOptionsDrawer";
 import { CompareUpdatePanel } from "./CompareUpdatePanel";
 
@@ -97,6 +98,10 @@ interface ExtractViewProps {
   onOpenSheet: () => void;
   selectedFieldKeys: Set<string>;
   onChangeSelectedFieldKeys: (next: Set<string>) => void;
+  lockedExcelCellRefs?: Set<string>;
+  onChangeLockedExcelCellRefs?: (next: Set<string>) => void;
+  onAiFixLabelsFromForms?: () => void;
+  onRemapExcelColumn?: (cellRef: string, newFieldKey: string) => void;
   activeWorkbookName?: string | null;
   workbookProfiles?: WorkbookProfile[];
   activeWorkbook?: WorkbookProfile | null;
@@ -208,6 +213,10 @@ interface ExtractedFieldRowProps {
   onDismissSuggestion: (key: string) => void;
   splitActionLabel?: string;
   onSplitAction?: () => void;
+  isExcelLocked?: boolean;
+  onToggleExcelLock?: (cellRef: string) => void;
+  remapOptions?: { key: string; label: string }[];
+  onRemapExcelColumn?: (cellRef: string, newFieldKey: string) => void;
 }
 
 const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
@@ -234,6 +243,10 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
     onDismissSuggestion,
     splitActionLabel,
     onSplitAction,
+    isExcelLocked = false,
+    onToggleExcelLock,
+    remapOptions,
+    onRemapExcelColumn,
   }) => {
     const isEdited = field.value !== (field.originalValue ?? "");
     const hasError = fieldIssues.some((i) => i.severity === "error");
@@ -266,11 +279,15 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
       const pdfMatchedLabel =
         (field.sourceLabel || "").trim() ||
         (pdfTrim ? field.label : "");
+      const willUpdate = !isExcelLocked && isSelected && Boolean(pdfTrim);
+      const cellRefUpper = excelSnapshot.cellRef.toUpperCase();
       return (
         <tr
           className={`group transition-colors ${
             isPicking
               ? "bg-[#EDF7F2]"
+              : isExcelLocked
+              ? "bg-[#F8FAFC] hover:bg-[#F1F5F9]"
               : hasError
               ? "bg-[#FEF2F2]/75"
               : hasWarning
@@ -280,32 +297,95 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
               : "bg-white hover:bg-[#F8FAFC]"
           }`}
         >
-          {/* 1. EXCEL -> Labels */}
-          <td className="px-3 py-2 align-middle border-b border-r border-[#E8EDF3] w-[20%]">
-            <div className="min-w-0">
-              <div
-                title={excelSnapshot.header}
-                className="text-[12px] font-semibold text-[#0F172A] leading-snug break-words"
-              >
-                {excelSnapshot.header}
-              </div>
-              <div className="text-[10.5px] font-mono text-[#0C6B41] tabular-nums mt-0.5">
-                {excelSnapshot.cellRef}
+          {/* 1. EXCEL -> Labels (with Excel-side keep/update checkbox + inline AI/Remap) */}
+          <td className="px-2.5 py-2 align-middle border-b border-r border-[#E8EDF3] w-[23%]">
+            <div className="flex items-start gap-2 min-w-0">
+              {onToggleExcelLock && (
+                <button
+                  type="button"
+                  onClick={() => onToggleExcelLock(cellRefUpper)}
+                  title={
+                    isExcelLocked
+                      ? `Excel cell ${cellRefUpper} is LOCKED (unchecked) — its existing Excel value will be kept untouched. Click to allow updating from PDF.`
+                      : `Excel cell ${cellRefUpper} is UNLOCKED (checked) — may be updated from PDF if PDF side is checked. Click to keep existing Excel value as-is.`
+                  }
+                  aria-label={`Allow updating Excel cell ${excelSnapshot.header}`}
+                  aria-pressed={!isExcelLocked}
+                  className={`mt-0.5 w-[16px] h-[16px] rounded shrink-0 flex items-center justify-center border transition-colors cursor-pointer ${
+                    !isExcelLocked
+                      ? "bg-[#0C6B41] border-[#0C6B41] text-white"
+                      : "bg-white border-[#94A3B8] text-transparent hover:border-[#0C6B41]"
+                  }`}
+                >
+                  <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
+                </button>
+              )}
+              <div className="min-w-0 flex-1">
+                <div
+                  title={`${excelSnapshot.header}${
+                    excelSnapshot.tracedFormLabels?.length
+                      ? ` — Form sheets say: ${excelSnapshot.tracedFormLabels.slice(0, 3).join(", ")}`
+                      : ""
+                  }`}
+                  className="text-[12px] font-semibold text-[#0F172A] leading-snug break-words"
+                >
+                  {excelSnapshot.header}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
+                  <span className="text-[10px] font-mono text-[#0C6B41] tabular-nums">
+                    {excelSnapshot.cellRef}
+                  </span>
+                  {excelSnapshot.aiFormCorrected && (
+                    <span
+                      title={
+                        excelSnapshot.tracedFormLabels?.length
+                          ? `Matched using Form sheet labels: ${excelSnapshot.tracedFormLabels.join(", ")}`
+                          : "Corrected by offline Form-sheet analyzer"
+                      }
+                      className="text-[9.5px] font-semibold text-[#0369A1] bg-[#E0F2FE] px-1 rounded"
+                    >
+                      Form-AI
+                    </span>
+                  )}
+                  {onRemapExcelColumn && remapOptions && remapOptions.length > 0 && (
+                    <select
+                      value={excelSnapshot.fieldKey}
+                      onChange={(e) => onRemapExcelColumn(cellRefUpper, e.target.value)}
+                      title={`Remap rough Excel label "${excelSnapshot.header}" (${cellRefUpper}) to the exact PDF field. SheetBridge remembers this permanently.`}
+                      className="max-w-[125px] text-[9.5px] text-[#475569] bg-transparent border border-transparent hover:border-[#CBD5E1] focus:border-[#0C6B41] rounded px-0.5 py-0 outline-none cursor-pointer"
+                    >
+                      <option value="">(unmapped)</option>
+                      {!remapOptions.some((o) => o.key === excelSnapshot.fieldKey) &&
+                        excelSnapshot.fieldKey && (
+                          <option value={excelSnapshot.fieldKey}>
+                            {excelSnapshot.fieldKey.replace(/_/g, " ")}
+                          </option>
+                        )}
+                      {remapOptions.map((opt) => (
+                        <option key={opt.key} value={opt.key}>
+                          → {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
               </div>
             </div>
           </td>
 
           {/* 2. EXCEL -> Values */}
-          <td className="px-3 py-2 align-middle border-b border-r-2 border-r-[#CBD5E1] border-b-[#E8EDF3] w-[22%]">
+          <td className="px-2.5 py-2 align-middle border-b border-r-2 border-r-[#CBD5E1] border-b-[#E8EDF3] w-[20%]">
             <div
               dir="auto"
               title={`Current value in Excel sheet (${excelSnapshot.cellRef}): ${excelTrim || "(blank)"}${
-                !isSelected ? " — preserved (unchecked)" : ""
+                isExcelLocked ? " — locked (kept as-is)" : ""
               }`}
               className={`text-[11.5px] font-mono leading-snug break-words ${
-                !isSelected
-                  ? "text-[#0C6B41]"
-                  : excelTrim && pdfTrim && !sameNorm
+                isExcelLocked
+                  ? "text-[#0C6B41] font-medium"
+                  : !isSelected
+                  ? "text-[#475569]"
+                  : willUpdate && excelTrim && !sameNorm
                   ? "text-[#94A3B8] line-through"
                   : excelTrim
                   ? "text-[#334155]"
@@ -314,15 +394,15 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
             >
               {excelTrim || "(blank)"}
             </div>
-            {!isSelected && (
+            {(isExcelLocked || !isSelected) && (
               <span className="text-[10px] font-medium text-[#0C6B41] block mt-0.5">
-                Kept as-is
+                {isExcelLocked ? "Locked · kept" : "Kept as-is"}
               </span>
             )}
           </td>
 
           {/* 3. PDF -> Labels */}
-          <td className="px-3 py-2 align-middle border-b border-r border-[#E8EDF3] w-[20%]">
+          <td className="px-2.5 py-2 align-middle border-b border-r border-[#E8EDF3] w-[19%]">
             <div className="min-w-0">
               <div
                 title={
@@ -340,13 +420,15 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
               </div>
               <div
                 title={field.aiReason || undefined}
-                className="text-[10.5px] tabular-nums mt-0.5 flex flex-wrap items-center gap-x-1 text-[#64748B]"
+                className="text-[10px] tabular-nums mt-0.5 flex flex-wrap items-center gap-x-1 text-[#64748B]"
               >
-                {diffMeta && (
+                {isExcelLocked ? (
+                  <span className="font-semibold text-[#64748B]">Excel locked</span>
+                ) : diffMeta ? (
                   <span className={`font-semibold ${diffMeta.cls}`}>
                     {diffMeta.text}
                   </span>
-                )}
+                ) : null}
                 {field.page && <span>· p.{field.page}</span>}
                 {field.value && typeof field.confidence === "number" && field.confidence > 0 && (
                   <span>· {field.confidence}%</span>
@@ -356,7 +438,7 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
           </td>
 
           {/* 4. PDF -> Values */}
-          <td className="px-3 py-2 align-middle border-b border-[#E8EDF3] w-[38%]">
+          <td className="px-2.5 py-2 align-middle border-b border-[#E8EDF3] w-[38%]">
             <div className="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
@@ -845,6 +927,10 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   onOpenSheet,
   selectedFieldKeys,
   onChangeSelectedFieldKeys,
+  lockedExcelCellRefs,
+  onChangeLockedExcelCellRefs,
+  onAiFixLabelsFromForms,
+  onRemapExcelColumn,
   activeWorkbookName,
   workbookProfiles = [],
   activeWorkbook = null,
@@ -936,6 +1022,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   const [taughtKeys, setTaughtKeys] = useState<Set<string>>(new Set());
   const [showCompare, setShowCompare] = useState(false);
   const [showExtraPdfFields, setShowExtraPdfFields] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
   const [showAiDrawer, setShowAiDrawer] = useState(false);
   const pageWrapRef = useRef<HTMLDivElement>(null);
   const [boxSelectMode, setBoxSelectMode] = useState(false);
@@ -1403,6 +1490,20 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     pickingFieldKey,
   };
 
+  const excelLockDepsRef = useRef({ lockedExcelCellRefs, onChangeLockedExcelCellRefs });
+  excelLockDepsRef.current = { lockedExcelCellRefs, onChangeLockedExcelCellRefs };
+
+  const handleToggleExcelLock = useCallback((cellRef: string) => {
+    const { lockedExcelCellRefs: cur, onChangeLockedExcelCellRefs: onChange } =
+      excelLockDepsRef.current;
+    if (!onChange) return;
+    const upper = cellRef.toUpperCase();
+    const next = new Set(cur ?? []);
+    if (next.has(upper)) next.delete(upper);
+    else next.add(upper);
+    onChange(next);
+  }, []);
+
   const handleToggleSelectField = useCallback((key: string) => {
     const { selectedFieldKeys: cur, onChangeSelectedFieldKeys: onChange } = rowDepsRef.current;
     const next = new Set(cur);
@@ -1665,6 +1766,65 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     const remaining = currentExtraction.fields.filter((f) => !usedKeys.has(f.key));
     return { excelComparisonRows: rows, remainingPdfFields: remaining };
   }, [currentExtraction, excelOrderedFields]);
+
+  // Group side-by-side Excel <-> PDF rows into clean operator-friendly sections
+  const groupedExcelSections = useMemo(() => {
+    const map = new Map<string, { snap: ExcelDataCellSnapshot; field: ExtractedFieldValue }[]>();
+    for (const row of excelComparisonRows) {
+      const sec = row.snap.section || classifyFieldSection(row.snap.fieldKey, row.snap.header);
+      let arr = map.get(sec);
+      if (!arr) {
+        arr = [];
+        map.set(sec, arr);
+      }
+      arr.push(row);
+    }
+    const ordered: {
+      section: string;
+      rows: { snap: ExcelDataCellSnapshot; field: ExtractedFieldValue }[];
+    }[] = [];
+    for (const sec of FIELD_SECTION_ORDER) {
+      const rows = map.get(sec);
+      if (rows && rows.length > 0) ordered.push({ section: sec, rows });
+    }
+    for (const [sec, rows] of map.entries()) {
+      if (!FIELD_SECTION_ORDER.includes(sec) && rows.length > 0) {
+        ordered.push({ section: sec, rows });
+      }
+    }
+    return ordered;
+  }, [excelComparisonRows]);
+
+  const remapFieldOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const opts: { key: string; label: string }[] = [];
+    for (const f of activeTemplate.fields) {
+      if (seen.has(f.key)) continue;
+      seen.add(f.key);
+      opts.push({ key: f.key, label: f.label });
+    }
+    const extras: [string, string][] = [
+      ["mandate_of_account", "Mandate of Account"],
+      ["remitter_name", "Remitter Name"],
+      ["remitter_cnic", "Remitter CNIC"],
+      ["remitter_address", "Remitter Address"],
+      ["remitter_relationship", "Remitter Relationship"],
+      ["remitter_contact", "Remitter Contact"],
+      ["next_of_kin_relation", "Next of Kin Relation"],
+      ["next_of_kin_address", "Next of Kin Address"],
+      ["present_address_1", "Address Line 1"],
+      ["present_address_2", "Address Line 2"],
+      ["branch_code", "Branch Code"],
+      ["branch_name", "Branch Name"],
+    ];
+    for (const [k, l] of extras) {
+      if (!seen.has(k)) {
+        seen.add(k);
+        opts.push({ key: k, label: l });
+      }
+    }
+    return opts;
+  }, [activeTemplate.fields]);
 
   const visibleFields = useMemo(() => {
     if (!currentExtraction) return [];
@@ -2865,6 +3025,17 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>{isAiReading ? "Reading..." : "AI Re-Read"}</span>
                     </button>
+                    {onAiFixLabelsFromForms && activeWorkbook && (
+                      <button
+                        type="button"
+                        onClick={onAiFixLabelsFromForms}
+                        disabled={isAiReading}
+                        title="Use linked Form sheets & section context to automatically fix rough or mis-mapped Excel Data sheet labels (100% offline)"
+                      >
+                        <Wand2 className="w-3.5 h-3.5 text-[#0369A1]" aria-hidden="true" />
+                        <span>AI Fix Labels</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={onDeepRescueFields}
@@ -3279,66 +3450,176 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                           </th>
                         </tr>
                         <tr className="text-[11px] font-semibold text-[#475569] bg-[#FAFBFD]">
-                          <th className="px-3 py-1.5 text-left border-b border-r border-[#CBD5E1] w-[20%]">
-                            Labels
+                          <th className="px-2.5 py-1.5 text-left border-b border-r border-[#CBD5E1] w-[23%]">
+                            Labels <span className="font-normal text-[#64748B]">(keep/update)</span>
                           </th>
-                          <th className="px-3 py-1.5 text-left border-b border-r-2 border-r-[#CBD5E1] border-b-[#CBD5E1] w-[22%]">
+                          <th className="px-2.5 py-1.5 text-left border-b border-r-2 border-r-[#CBD5E1] border-b-[#CBD5E1] w-[20%]">
                             Values
                           </th>
-                          <th className="px-3 py-1.5 text-left border-b border-r border-[#CBD5E1] w-[20%]">
+                          <th className="px-2.5 py-1.5 text-left border-b border-r border-[#CBD5E1] w-[19%]">
                             Labels
                           </th>
-                          <th className="px-3 py-1.5 text-left border-b border-[#CBD5E1] w-[38%]">
-                            Values
+                          <th className="px-2.5 py-1.5 text-left border-b border-[#CBD5E1] w-[38%]">
+                            Values <span className="font-normal text-[#64748B]">(use from PDF)</span>
                           </th>
                         </tr>
                       </thead>
                       <tbody>
-                        {excelComparisonRows.map(({ snap, field }, idx) => {
-                          const isAddrSplitCandidate =
-                            Boolean(onSplitAddressFields) &&
-                            (field.key === "present_address" || field.key === "present_address_1");
-                          const isBranchSplitCandidate =
-                            Boolean(onSplitBranchFields) &&
-                            (field.key === "branch" || field.key === "branch_code" || field.key === "branch_name");
+                        {groupedExcelSections.map(({ section, rows: secRows }) => {
+                          const isCollapsed = collapsedSections.has(section);
+                          const excelRefs = secRows.map((r) => r.snap.cellRef.toUpperCase());
+                          const unlockedCount = excelRefs.filter(
+                            (ref) => !lockedExcelCellRefs?.has(ref)
+                          ).length;
+                          const allExcelUnlocked = unlockedCount === excelRefs.length;
+                          const pdfKeys = secRows.map((r) => r.field.key);
+                          const checkedPdfCount = pdfKeys.filter((k) =>
+                            selectedFieldKeys.has(k)
+                          ).length;
+                          const allPdfChecked = checkedPdfCount === pdfKeys.length;
+                          const toggleSectionExcel = () => {
+                            if (!onChangeLockedExcelCellRefs) return;
+                            const next = new Set(lockedExcelCellRefs ?? []);
+                            if (allExcelUnlocked) {
+                              for (const ref of excelRefs) next.add(ref);
+                            } else {
+                              for (const ref of excelRefs) next.delete(ref);
+                            }
+                            onChangeLockedExcelCellRefs(next);
+                          };
+                          const toggleSectionPdf = () => {
+                            const next = new Set(selectedFieldKeys);
+                            if (allPdfChecked) {
+                              for (const k of pdfKeys) next.delete(k);
+                            } else {
+                              for (const r of secRows) {
+                                if (r.field.value.trim() !== "") next.add(r.field.key);
+                              }
+                            }
+                            onChangeSelectedFieldKeys(next);
+                          };
                           return (
-                            <ExtractedFieldRow
-                              key={`${snap.cellRef}-${field.key}-${idx}`}
-                              field={field}
-                              excelSnapshot={snap}
-                              showTwoColumnExcel={true}
-                              isPicking={pickingFieldKey === field.key}
-                              isSelected={selectedFieldKeys.has(field.key)}
-                              isTaught={taughtKeys.has(field.key)}
-                              isCopied={copiedFieldKey === field.key}
-                              isHighlighted={highlightField?.key === field.key && leftTab === "preview"}
-                              isBoxPickingThis={boxSelectMode && pickingFieldKey === field.key}
-                              fieldIssues={issuesByField.get(field.key) || EMPTY_FIELD_ISSUES}
-                              onToggleSelect={handleToggleSelectField}
-                              onFocusField={handleRowFocusField}
-                              onChangeValue={handleRowChangeValue}
-                              onRemember={handleRememberClick}
-                              onCopy={handleCopyFieldValue}
-                              onHighlight={handleRowHighlight}
-                              onDrawBox={handleRowDrawBox}
-                              onPickToggle={handleStartPicking}
-                              onApplySuggestion={handleRowApplySuggestion}
-                              onDismissSuggestion={handleRowDismissSuggestion}
-                              splitActionLabel={
-                                isAddrSplitCandidate
-                                  ? "Split L1/L2"
-                                  : isBranchSplitCandidate
-                                  ? "Split Branch"
-                                  : undefined
-                              }
-                              onSplitAction={
-                                isAddrSplitCandidate
-                                  ? onSplitAddressFields
-                                  : isBranchSplitCandidate
-                                  ? onSplitBranchFields
-                                  : undefined
-                              }
-                            />
+                            <React.Fragment key={section}>
+                              <tr className="bg-[#EEF3F7] border-y border-[#CBD5E1]">
+                                <td colSpan={2} className="px-2.5 py-1.5 border-r-2 border-r-[#CBD5E1]">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCollapsedSections((prev) => {
+                                          const next = new Set(prev);
+                                          if (next.has(section)) next.delete(section);
+                                          else next.add(section);
+                                          return next;
+                                        })
+                                      }
+                                      title={`Expand or collapse ${section} section`}
+                                      className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#1E293B] cursor-pointer"
+                                    >
+                                      <ChevronRight
+                                        className={`w-3.5 h-3.5 text-[#0C6B41] transition-transform ${
+                                          isCollapsed ? "" : "rotate-90"
+                                        }`}
+                                        aria-hidden="true"
+                                      />
+                                      <span>{section}</span>
+                                      <span className="text-[10px] font-medium normal-case text-[#64748B]">
+                                        ({secRows.length})
+                                      </span>
+                                    </button>
+                                    {onChangeLockedExcelCellRefs && (
+                                      <button
+                                        type="button"
+                                        onClick={toggleSectionExcel}
+                                        title={
+                                          allExcelUnlocked
+                                            ? `Lock all ${secRows.length} Excel cells in ${section} so existing values are kept`
+                                            : `Unlock all ${secRows.length} Excel cells in ${section} to allow updates`
+                                        }
+                                        className="text-[10px] font-semibold text-[#0C6B41] hover:underline cursor-pointer"
+                                      >
+                                        {allExcelUnlocked ? "Lock Excel" : "Unlock Excel"}
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                                <td colSpan={2} className="px-2.5 py-1.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10.5px] font-medium text-[#475569]">
+                                      {checkedPdfCount} / {secRows.length} PDF checked
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={toggleSectionPdf}
+                                      title={
+                                        allPdfChecked
+                                          ? `Uncheck all PDF values in ${section}`
+                                          : `Check all filled PDF values in ${section}`
+                                      }
+                                      className="text-[10px] font-semibold text-[#0C6B41] hover:underline cursor-pointer"
+                                    >
+                                      {allPdfChecked ? "Uncheck PDF" : "Check PDF"}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                              {!isCollapsed &&
+                                secRows.map(({ snap, field }, idx) => {
+                                  const isAddrSplitCandidate =
+                                    Boolean(onSplitAddressFields) &&
+                                    (field.key === "present_address" || field.key === "present_address_1");
+                                  const isBranchSplitCandidate =
+                                    Boolean(onSplitBranchFields) &&
+                                    (field.key === "branch" || field.key === "branch_code" || field.key === "branch_name");
+                                  return (
+                                    <ExtractedFieldRow
+                                      key={`${snap.cellRef}-${field.key}-${idx}`}
+                                      field={field}
+                                      excelSnapshot={snap}
+                                      showTwoColumnExcel={true}
+                                      isPicking={pickingFieldKey === field.key}
+                                      isSelected={selectedFieldKeys.has(field.key)}
+                                      isExcelLocked={Boolean(
+                                        lockedExcelCellRefs?.has(snap.cellRef.toUpperCase())
+                                      )}
+                                      onToggleExcelLock={
+                                        onChangeLockedExcelCellRefs ? handleToggleExcelLock : undefined
+                                      }
+                                      remapOptions={remapFieldOptions}
+                                      onRemapExcelColumn={onRemapExcelColumn}
+                                      isTaught={taughtKeys.has(field.key)}
+                                      isCopied={copiedFieldKey === field.key}
+                                      isHighlighted={highlightField?.key === field.key && leftTab === "preview"}
+                                      isBoxPickingThis={boxSelectMode && pickingFieldKey === field.key}
+                                      fieldIssues={issuesByField.get(field.key) || EMPTY_FIELD_ISSUES}
+                                      onToggleSelect={handleToggleSelectField}
+                                      onFocusField={handleRowFocusField}
+                                      onChangeValue={handleRowChangeValue}
+                                      onRemember={handleRememberClick}
+                                      onCopy={handleCopyFieldValue}
+                                      onHighlight={handleRowHighlight}
+                                      onDrawBox={handleRowDrawBox}
+                                      onPickToggle={handleStartPicking}
+                                      onApplySuggestion={handleRowApplySuggestion}
+                                      onDismissSuggestion={handleRowDismissSuggestion}
+                                      splitActionLabel={
+                                        isAddrSplitCandidate
+                                          ? "Split L1/L2"
+                                          : isBranchSplitCandidate
+                                          ? "Split Branch"
+                                          : undefined
+                                      }
+                                      onSplitAction={
+                                        isAddrSplitCandidate
+                                          ? onSplitAddressFields
+                                          : isBranchSplitCandidate
+                                          ? onSplitBranchFields
+                                          : undefined
+                                      }
+                                    />
+                                  );
+                                })}
+                            </React.Fragment>
                           );
                         })}
                       </tbody>
