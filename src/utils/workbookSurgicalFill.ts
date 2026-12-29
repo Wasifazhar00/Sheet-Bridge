@@ -1019,7 +1019,14 @@ function isValueCompatibleWithField(fieldKey: string, header: string, rawValue: 
   }
 
   // Mobile / Phone slot: MUST be numeric phone length and NOT a CNIC
-  if (fk === "mobile_no" || fk === "next_of_kin_contact" || fk.endsWith("_mobile") || fk.endsWith("_phone")) {
+  if (
+    fk === "mobile_no" ||
+    fk === "alternate_mobile_no" ||
+    fk === "next_of_kin_contact" ||
+    fk.endsWith("_mobile") ||
+    fk.endsWith("_phone") ||
+    fk.endsWith("_contact")
+  ) {
     const digits = val.replace(/\D/g, "");
     if (/^\d{5}-\d{7}-\d$/.test(val)) return false;
     return digits.length >= 7 && digits.length <= 15;
@@ -1035,8 +1042,14 @@ function isValueCompatibleWithField(fieldKey: string, header: string, rawValue: 
     return /^[A-Z]{3,4}$/i.test(val) || /^(rs\.?|rupees?)$/i.test(val);
   }
 
-  // City / Place of Birth slots: reject CNICs, dates, emails, phones, pure numbers, or full street addresses
-  if (fk === "present_city" || fk === "permanent_city" || fk === "place_of_birth") {
+  // Country / City / Place of Birth slots: reject CNICs, dates, emails, phones, pure numbers, or full street addresses
+  if (
+    fk === "present_city" ||
+    fk === "permanent_city" ||
+    fk === "place_of_birth" ||
+    fk === "country_of_birth" ||
+    fk === "country_of_residence"
+  ) {
     if (cls.role === "cnic" || cls.role === "date" || cls.role === "email" || cls.role === "mobile") return false;
     if (/^\d[\d\s\-.,]*$/.test(val)) return false;
     if (val.length > 38 && /\b(house|plot|street|st\.?|mohallah|colony|road|ave|sector|phase|block)\b/i.test(val)) {
@@ -1157,9 +1170,13 @@ function resolveEffectiveColumnKey(col: AnalyzedSheetInfo["columns"][number]): s
     return "mandate_of_account";
   }
   if (/^(relationship|relation|rishta)$/i.test(norm)) {
-    return col.section === "Remittance Info" || col.section === "Remittance / Remitter"
-      ? "remitter_relationship"
-      : "next_of_kin_relation";
+    if (col.section === "Remittance Info" || col.section === "Remittance / Remitter") {
+      return "remitter_relationship";
+    }
+    if (col.section === "Funds Provider Info") {
+      return "funds_provider_relation";
+    }
+    return "next_of_kin_relation";
   }
   if ((col.section === "Remittance Info" || col.section === "Remittance / Remitter") && /^(name|cnic|snic|nic|address|adress|country)$/i.test(norm)) {
     if (/cnic|nic/i.test(norm)) return "remitter_cnic";
@@ -1182,6 +1199,24 @@ function resolveEffectiveColumnKey(col: AnalyzedSheetInfo["columns"][number]): s
   }
   if (isPresentAddressLine2Label(col.header)) {
     return "present_address_2";
+  }
+  if (/\bcountry\s+of\s+birth\b|\bbirth\s*country\b/i.test(norm)) {
+    return "country_of_birth";
+  }
+  if (/\bcountry\s+of\s+residence\b|\bresidence\s+country\b|\bcountry\s+of\s+stay\b/i.test(norm)) {
+    return "country_of_residence";
+  }
+  if (/\bname\s+of\s+(?:the\s+)?(?:customer['’]?s?\s+)?(?:business|company|firm|employer)\b|\b(?:business|company|employer)\s+name\b/i.test(norm) && !/\bnature|address|adress\b/i.test(norm)) {
+    return "employer_name";
+  }
+  if (/\bpublic\s*servant|bs\s*grade|\bbps\b/i.test(norm)) {
+    return "public_servant_bs_grade";
+  }
+  if (/\bcmc\b|\bemployee\s*(?:no|num|number|#)\b/i.test(norm)) {
+    return "employee_no";
+  }
+  if (/\bpresent\s+dept|\bplace\s+of\s+posting\b|\bposting\b/i.test(norm)) {
+    return "present_department";
   }
   if (isBranchCodeHeader(norm)) {
     return "branch_code";

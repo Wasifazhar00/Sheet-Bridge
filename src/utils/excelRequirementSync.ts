@@ -13,7 +13,12 @@ import {
   isPresentAddressLine1Label,
   isPresentAddressLine2Label,
 } from "./validation";
+import {
+  compareExcelAndPdfValues,
+  isFieldRequiredForAccountType,
+} from "./valueComparison";
 import { applyAntiSwapPenalty } from "./workbookAnalyzer";
+import type { ExcelDataCellSnapshot } from "./workbookSurgicalFill";
 
 export function slugifyExcelHeader(header: string): string {
   const clean = normalizeBasic(header)
@@ -110,7 +115,8 @@ export function computeAutoSelectedFieldKeys(
   workbook: WorkbookProfile | null,
   excelOnly = true,
   activeFormSheetNames?: Set<string> | null,
-  packetType?: string
+  packetType?: string,
+  excelSnapshots?: ExcelDataCellSnapshot[] | Record<string, ExcelDataCellSnapshot>
 ): Set<string> {
   const isAllowedForPacket = (key: string): boolean => {
     if (packetType && packetType !== "remittance" && /^(remitter_|remittance_)/.test(key)) {
@@ -121,19 +127,57 @@ export function computeAutoSelectedFieldKeys(
     }
     return true;
   };
-  const excelKeys = excelOnly ? getActiveExcelMappedKeys(workbook, activeFormSheetNames) : new Set<string>();
-  if (excelOnly && excelKeys.size > 0) {
-    return new Set(
-      fields
-        .filter((f) => f.value.trim() !== "" && excelKeys.has(f.key) && isAllowedForPacket(f.key))
-        .map((f) => f.key)
-    );
-  }
-  return new Set(
-    fields
-      .filter((f) => f.value.trim() !== "" && isAllowedForPacket(f.key))
-      .map((f) => f.key)
+
+  const hasRemittanceDataInPdf = fields.some(
+    (f) => /^(remitter_|remittance_)/.test(f.key) && f.value.trim() !== ""
   );
+  const hasFundsProviderDataInPdf = fields.some(
+    (f) => /^(funds_provider_|funds_from$)/.test(f.key) && f.value.trim() !== ""
+  );
+
+  const snapByKey = new Map<string, ExcelDataCellSnapshot>();
+  if (Array.isArray(excelSnapshots)) {
+    for (const s of excelSnapshots) {
+      if (!snapByKey.has(s.fieldKey) || (!snapByKey.get(s.fieldKey)!.value && s.value)) {
+        snapByKey.set(s.fieldKey, s);
+      }
+    }
+  } else if (excelSnapshots) {
+    for (const [k, s] of Object.entries(excelSnapshots)) {
+      snapByKey.set(k, s);
+    }
+  }
+
+  const excelKeys = excelOnly ? getActiveExcelMappedKeys(workbook, activeFormSheetNames) : new Set<string>();
+  const shouldIncludeField = (f: ExtractedFieldValue): boolean => {
+    const pdfVal = f.value.trim();
+    if (!pdfVal) return false;
+    if (!isAllowedForPacket(f.key)) return false;
+    if (excelOnly && excelKeys.size > 0 && !excelKeys.has(f.key)) return false;
+
+    const snap = snapByKey.get(f.key);
+    const label = snap?.header || f.label;
+    if (
+      packetType &&
+      !isFieldRequiredForAccountType(f.key, label, packetType, {
+        hasRemittanceDataInPdf,
+        hasFundsProviderDataInPdf,
+        excelValue: snap?.value,
+      })
+    ) {
+      return false;
+    }
+
+    if (snap) {
+      const cmp = compareExcelAndPdfValues(f.key, snap.header, snap.value, pdfVal);
+      if (cmp.isEquivalent) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  return new Set(fields.filter(shouldIncludeField).map((f) => f.key));
 }
 
 /**
@@ -177,24 +221,134 @@ export function buildExcelAwareTemplate(
   const healSpecialExcelColumnKey = (header: string, existingKey?: string): string | undefined => {
     const low = header.replace(/[\s\u00A0]+/g, " ").trim().toLowerCase();
     if (!low) return existingKey;
+
     if (isPresentAddressLine1Label(header)) {
       return "present_address_1";
     }
     if (isPresentAddressLine2Label(header)) {
       return "present_address_2";
     }
+
+    // Branch Details
     if (/\b(branch|br\.?)\s*(code|cd|no\.?|number|#)\b|\bbr\.?\s*cd\b/i.test(low) && !/\b(name|address|adress|iban|swift|bic|title|opening\s*date)\b/i.test(low)) {
       return "branch_code";
     }
     if (/\b(branch|br\.?)\s*name\b|\bname\s+of\s+(the\s+)?branch\b|\bopening\s+branch\b/i.test(low) && !/\b(code|cd|address|adress|iban|swift|bic|opening\s*date|officer|manager)\b/i.test(low)) {
       return "branch_name";
     }
+
     if (isOpeningDateLabel(header)) {
       return "opening_date";
     }
     if (isAccountTitleLabel(header)) {
       return "title_of_account";
     }
+
+    // Funds Provider Info block headers
+    if (/\b(cnic|nic|id)\s*of\s*funds?\s*provider\b|\bfunds?\s*provider\s*cnic\b/i.test(low)) {
+      return "funds_provider_cnic";
+    }
+    if (/\bname\s*of\s*funds?\s*provider\b|\bfunds?\s*provider\s*name\b/i.test(low)) {
+      return "funds_provider_name";
+    }
+    if (/\bfather\s*name\s*of\s*funds?\s*provider\b|\bfunds?\s*provider\s*father\b/i.test(low)) {
+      return "funds_provider_father_name";
+    }
+    if (/\bad[d]?ress\s*of\s*funds?\s*provider\b|\bfunds?\s*provider\s*ad[d]?ress\b/i.test(low)) {
+      return "funds_provider_address";
+    }
+    if (/\bin\s+capacity\s+of\b/i.test(low)) {
+      return "funds_provider_capacity";
+    }
+    if (/\bfunds?\s+from\b/i.test(low)) {
+      return "funds_from";
+    }
+    if (low === "relation" || low === "relationship") {
+      return "funds_provider_relation";
+    }
+
+    // Customer Personal & Business Details
+    if (/^account\s+holder\s+name$/i.test(low) || /^customer\s+name$/i.test(low)) {
+      return "name_as_per_cnic";
+    }
+    if (/^account\s+number$/i.test(low)) {
+      return "account_number";
+    }
+    if (/^name\s+of\s+customer['’s]*\s*business$/i.test(low) || /^business\s+name$/i.test(low)) {
+      return "employer_name";
+    }
+    if (/^nature\s+of\s+customer['’s]*\s*business$/i.test(low) || /^nature\s+of\s+business$/i.test(low)) {
+      return "occupation";
+    }
+    if (/^business\s+ad[d]?ress$/i.test(low)) {
+      return "business_address";
+    }
+    if (/^source\s+of\s+(fund|funds|income)$/i.test(low)) {
+      return "source_of_income";
+    }
+    if (/^father\s+name$/i.test(low)) {
+      return "father_husband_name";
+    }
+    if (/^cnic$/i.test(low) || /^identity\s+no\.?$/i.test(low)) {
+      return "identity_no";
+    }
+
+    // Additional AOF / KYC Details (Column G)
+    if (/\bcif\s*(number|no\.?|num)?\b/i.test(low)) {
+      return "cif_no";
+    }
+    if (/^date\s+of\s+birth$/i.test(low) || /^dob$/i.test(low)) {
+      return "date_of_birth";
+    }
+    if (/^country\s+of\s+birth$/i.test(low)) {
+      return "country_of_birth";
+    }
+    if (/^city\s*\/\s*state$/i.test(low) || /^present\s+city$/i.test(low)) {
+      return "present_city";
+    }
+    if (/^country\s+of\s+residence$/i.test(low)) {
+      return "country_of_residence";
+    }
+    if (/^contact\s+no\.?\s*\(?pakistan\)?$/i.test(low) || /^mobile\s*no\.?$/i.test(low)) {
+      return "mobile_no";
+    }
+    if (/^contact\s+no\.?\s*\(?other\)?$/i.test(low) || /^other\s+phone$/i.test(low)) {
+      return "alternate_mobile_no";
+    }
+    if (/^profession\s*\/\s*occupation$/i.test(low)) {
+      return "occupation";
+    }
+    if (/^expected\s+monthly\s+turnover(\s*\(pkr\))?$/i.test(low) || /^monthly\s+income$/i.test(low)) {
+      return "monthly_income";
+    }
+    if (/^public\s+servant\s+bs\s+grade$/i.test(low)) {
+      return "public_servant_bs_grade";
+    }
+    if (/^cmc\s*\/\s*employee\s+no\.?$/i.test(low)) {
+      return "employee_no";
+    }
+    if (/^parent\s+department$/i.test(low)) {
+      return "department";
+    }
+    if (/^present\s+dept\s*\/\s*posting$/i.test(low) || /^present\s+department$/i.test(low)) {
+      return "present_department";
+    }
+    if (/^account\s+type\s*\/\s*product\s*choos?en$/i.test(low) || /^product\s*choos?en$/i.test(low)) {
+      return "account_type";
+    }
+    if (/^mandate\s+of\s+account$/i.test(low)) {
+      return "mandate_of_account";
+    }
+    if (/^email\s+ad[d]?ress$/i.test(low)) {
+      return "email_address";
+    }
+    if (/^cnic\s+issue\s+date$/i.test(low) || /^issue\s+date$/i.test(low)) {
+      return "cnic_issue_date";
+    }
+    if (/^cnic\s+expiry\s+date$/i.test(low) || /^expiry\s+date$/i.test(low)) {
+      return "cnic_expiry_date";
+    }
+
     return existingKey;
   };
 
@@ -225,10 +379,23 @@ export function buildExcelAwareTemplate(
   const updatedColumns = masterSheet.columns.map((col) => {
     if (col.isFormulaColumn) return col;
     const tracedLabels = (col.tracedFormLabels ?? []).filter(Boolean);
-    const mergeAnchors = (anchors: string[]) => {
+    const isBareAmbiguousLabel = (lbl: string): boolean =>
+      /^(cnic|snic|nic|id|id\s*no|id\s*number|name|full\s*name|name\s*as\s*per\s*cnic|customer\s*name|father\s*name|father\s*husband\s*name|husband\s*name|address|adress|addr|present\s*address|current\s*address|country|relationship|relation|rishta|mobile|phone|cell|contact|mobile\s*no|phone\s*no|branch|city|date|source\s*of\s*income|source\s*of\s*funds?)$/i.test(
+        lbl.replace(/[:：=\s]+$/g, "").trim()
+      );
+    const isScopedOrDisambiguatedKey = (fk: string): boolean =>
+      /^(remitter_|remittance_|funds_provider_|funds_from$|next_of_kin_|alternate_mobile_no$|residence_phone$|office_phone$|title_of_account$|name_as_per_cnic$|business_address$|employer_address$|employer_name$|present_city$|country_of_birth$|country_of_residence$|present_department$|employee_no$|public_servant_bs_grade$|present_address_1$|present_address_2$|branch_code$|branch_name$|opening_date$|mandate_of_account$)/.test(
+        fk
+      );
+
+    const mergeAnchors = (anchors: string[], targetKey?: string) => {
       const seen = new Set<string>();
       const out: string[] = [];
-      for (const a of [col.header, ...tracedLabels, ...anchors]) {
+      const protectFromBare = Boolean(targetKey && isScopedOrDisambiguatedKey(targetKey));
+      const candidatePool = [col.header, ...tracedLabels].filter(
+        (lbl) => !protectFromBare || !isBareAmbiguousLabel(lbl)
+      );
+      for (const a of [...candidatePool, ...anchors]) {
         const clean = a.trim();
         const key = normalizeBasic(clean);
         if (!clean || !key || seen.has(key)) continue;
@@ -246,7 +413,7 @@ export function buildExcelAwareTemplate(
         "Present Address Line 1",
       ]);
       rule.excelHeader = col.header;
-      rule.anchors = mergeAnchors(rule.anchors);
+      rule.anchors = mergeAnchors(rule.anchors, "present_address_1");
       if (col.mappedFieldKey !== "present_address_1") {
         wbChanged = true;
         return { ...col, mappedFieldKey: "present_address_1", confidence: 99 };
@@ -260,7 +427,7 @@ export function buildExcelAwareTemplate(
         "Present Address Line 2",
       ]);
       rule.excelHeader = col.header;
-      rule.anchors = mergeAnchors(rule.anchors);
+      rule.anchors = mergeAnchors(rule.anchors, "present_address_2");
       if (col.mappedFieldKey !== "present_address_2") {
         wbChanged = true;
         return { ...col, mappedFieldKey: "present_address_2", confidence: 99 };
@@ -275,7 +442,7 @@ export function buildExcelAwareTemplate(
       if (!existingField.excelHeader) {
         existingField.excelHeader = col.header;
       }
-      existingField.anchors = mergeAnchors(existingField.anchors);
+      existingField.anchors = mergeAnchors(existingField.anchors, targetBuiltInKey);
       if (targetBuiltInKey !== col.mappedFieldKey) {
         wbChanged = true;
         return { ...col, mappedFieldKey: targetBuiltInKey, confidence: Math.max(col.confidence || 0, 98) };
@@ -284,9 +451,23 @@ export function buildExcelAwareTemplate(
     }
 
     // 2. Try semantic match strictly against built-in template fields (never merge two distinct Master Data columns together!)
+    const roleLockedSecondary =
+      col.expectedEntityRole === "remitter" ||
+      col.expectedEntityRole === "funds-provider" ||
+      col.section === "Remittance Info" ||
+      col.section === "Funds Provider Info";
     let bestField: FieldRule | null = null;
     let bestScore = 0;
-    const builtInFields = nextFields.filter((f) => !f.isExcelDynamic);
+    const builtInFields = nextFields.filter((f) => {
+      if (f.isExcelDynamic) return false;
+      if (roleLockedSecondary) {
+        if (col.expectedEntityRole === "remitter" || col.section === "Remittance Info") {
+          return /^(remitter_|remittance_)/.test(f.key);
+        }
+        return /^(funds_provider_|funds_from$)/.test(f.key);
+      }
+      return true;
+    });
     for (const f of builtInFields) {
       const sem = explainFieldToLabel(
         f.key,
@@ -302,7 +483,7 @@ export function buildExcelAwareTemplate(
         bestField = f;
       }
     }
-    if (!bestField || bestScore < 84) {
+    if ((!bestField || bestScore < 84) && !roleLockedSecondary) {
       for (const tracedLabel of tracedLabels) {
         for (const f of builtInFields) {
           const sem = explainFieldToLabel(
@@ -324,7 +505,7 @@ export function buildExcelAwareTemplate(
 
     if (bestField && bestScore >= 84) {
       if (!bestField.excelHeader) bestField.excelHeader = col.header;
-      bestField.anchors = mergeAnchors(bestField.anchors);
+      bestField.anchors = mergeAnchors(bestField.anchors, bestField.key);
       wbChanged = true;
       return {
         ...col,

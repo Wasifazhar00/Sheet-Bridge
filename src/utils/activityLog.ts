@@ -4,14 +4,13 @@ const STORAGE_KEY = "sheetbridge_activity_log_v1";
 const MAX_ENTRIES = 250;
 
 export function loadActivityLog(): ActivityLogEntry[] {
+  // Always start with clean activity log on launch for customer privacy
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    localStorage.removeItem(STORAGE_KEY);
   } catch {
-    return [];
+    // Ignore storage quota issues
   }
+  return [];
 }
 
 export function saveActivityLog(entries: ActivityLogEntry[]): void {

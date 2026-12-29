@@ -22,12 +22,13 @@ import {
   suggestOcrDigitRepair,
 } from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
-import { parseFlexibleDate } from "./validation";
+import { isPairAllowedForRule, parseFlexibleDate } from "./validation";
 
 export interface OfflineAiReadItem {
   key: string;
   value: string;
   sourceLabel?: string;
+  section?: string;
   page?: number;
   confidence: number;
   normX?: number;
@@ -167,7 +168,7 @@ const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["applicant", "customer", "holder"], ["kin", "nominee", "nok"]],
   [["opening"], ["birth", "dob"]],
   [["email"], ["address", "residential", "permanent"]],
-  [["residence", "residency", "resident", "residential"], ["country", "nationality", "citizenship"]],
+  [["residency", "resident", "residential"], ["country", "nationality", "citizenship"]],
   [["cnic", "nic", "snic", "nicop", "identity"], ["gender", "sex", "marital", "religion"]],
   [["signature", "sign", "thumb", "stamp", "witness"], ["account", "title", "name", "type", "branch", "iban", "cnic"]],
   [["valid", "validity", "upto", "till", "until", "exp", "expir", "expiry", "issue", "issued", "issuance", "doi", "doe"], ["name", "title"]],
@@ -289,17 +290,21 @@ export const FIELD_ALIASES: Record<string, string[]> = {
     "exp date", "doe", "id exp", "میعاد ختم",
   ],
   date_of_birth: ["date of birth", "dob", "d.o.b", "birth date", "birthday", "تاریخ پیدائش"],
-  place_of_birth: ["place of birth", "pob", "birth place", "جائے پیدائش"],
+  place_of_birth: ["place of birth", "pob", "birth place", "birth city", "جائے پیدائش"],
+  country_of_birth: ["country of birth", "birth country"],
   mobile_no: [
     "mobile", "mobile no", "mobile number", "mob", "mob no", "mob#", "cell", "cell no",
-    "phone", "phone no", "contact", "contact no", "tel", "telephone", "موبائل", "فون نمبر",
+    "phone", "phone no", "contact", "contact no", "contact no pakistan", "contact no (pakistan)", "tel", "telephone", "موبائل", "فون نمبر",
+  ],
+  alternate_mobile_no: [
+    "other phone", "alternate phone", "alt phone", "alt mobile", "other mobile", "contact no (other)", "contact no other", "secondary phone",
   ],
   email_address: ["email", "e mail", "email address", "mail id", "ای میل"],
   present_address: [
     "present address", "current address", "res addr", "residential address",
     "mailing address", "correspondence address", "address", "موجودہ پتہ", "پتہ",
   ],
-  present_city: ["present city", "current city", "city", "شہر"],
+  present_city: ["present city", "current city", "city / state", "city state", "city", "شہر"],
   permanent_address: ["permanent address", "perm addr", "home address", "مستقل پتہ"],
   permanent_city: ["permanent city", "perm city"],
   gender: ["gender", "sex", "جنس"],
@@ -307,8 +312,9 @@ export const FIELD_ALIASES: Record<string, string[]> = {
   marital_status: ["marital status", "married", "civil status", "ازدواجی حیثیت"],
   nationality: ["nationality", "citizenship", "شہریت"],
   residence_status: ["residence status", "residency", "resident status", "رہائشی حیثیت"],
-  occupation: ["occupation", "occ", "profession", "job", "employment", "پیشہ"],
-  employer_name: ["employer name", "employer", "emp", "company", "organization", "org", "آجر کا نام"],
+  country_of_residence: ["country of residence", "residence country", "country of stay", "residing country"],
+  occupation: ["occupation", "occ", "profession", "job", "employment", "nature of business", "nature of customer's business", "پیشہ"],
+  employer_name: ["employer name", "employer", "emp", "name of customer's business", "business name", "name of business", "company", "organization", "org", "آجر کا نام"],
   employer_group: ["employer group", "sector", "emp group"],
   employer_sub_group: ["employer sub group", "sub group"],
   employer_address: [
@@ -322,10 +328,13 @@ export const FIELD_ALIASES: Record<string, string[]> = {
     "address of business", "address of employer", "کاروباری پتہ", "دفتر کا پتہ",
   ],
   consumer_segment: ["consumer segment", "segment", "cust segment"],
-  department: ["department", "dept", "محکمہ"],
+  department: ["department", "parent department", "dept", "محکمہ"],
+  present_department: ["present dept / posting", "present dept", "present department", "place of posting", "posting"],
+  employee_no: ["cmc / employee no", "employee no", "employee number", "cmc no", "cmc"],
+  public_servant_bs_grade: ["public servant bs grade", "bs grade", "bps grade", "bps"],
   designation: ["designation", "desig", "rank", "post", "job title", "عہدہ"],
-  monthly_income: ["monthly income", "income", "inc", "salary", "sal", "annual income", "estimated income", "آمدنی"],
-  account_type: ["account type", "product", "product name", "type of account", "acc type", "اکاؤنٹ کی قسم"],
+  monthly_income: ["monthly income", "income", "inc", "salary", "sal", "annual income", "estimated income", "expected monthly turnover", "expected monthly turnover pkr", "monthly turnover", "آمدنی"],
+  account_type: ["account type", "account type / product choosen", "product choosen", "product chosen", "product", "product name", "type of account", "acc type", "اکاؤنٹ کی قسم"],
   currency: ["currency", "ccy", "curr", "کرنسی"],
   opening_date: ["opening date", "account opening date", "date op", "a c opening date", "date of opening", "acct opening date"],
   customer_type: ["customer type", "client type", "cust type"],
@@ -444,9 +453,17 @@ function matchesValueType(value: string, fieldKey: string, fieldType: string): b
   if (fieldKey === "identity_no" || fieldKey === "next_of_kin_cnic") {
     return v.replace(/\D/g, "").length === 13;
   }
-  if (fieldKey === "mobile_no" || fieldKey === "next_of_kin_contact") {
+  if (
+    fieldKey === "mobile_no" ||
+    fieldKey === "alternate_mobile_no" ||
+    fieldKey === "residence_phone" ||
+    fieldKey === "office_phone" ||
+    fieldKey === "next_of_kin_contact" ||
+    fieldKey === "remitter_contact" ||
+    fieldKey === "funds_provider_mobile"
+  ) {
     const d = v.replace(/\D/g, "");
-    return d.length >= 10 && d.length <= 13 && !/^\d{5}-\d{7}-\d$/.test(v);
+    return d.length >= 7 && d.length <= 15 && !/^\d{5}-\d{7}-\d$/.test(v);
   }
   if (fieldType === "email") return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
   if (fieldType === "date") return Boolean(parseFlexibleDate(v));
@@ -458,12 +475,20 @@ function contradictsFieldType(value: string, fieldKey: string, fieldType: string
   if (!v) return true;
   if (fieldType === "date") return !parseFlexibleDate(v);
   if (fieldType === "email") return !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
-  if (fieldKey === "identity_no" || fieldKey === "next_of_kin_cnic") {
+  if (fieldKey === "identity_no" || fieldKey === "next_of_kin_cnic" || fieldKey === "funds_provider_cnic" || fieldKey === "remitter_cnic") {
     return v.replace(/\D/g, "").length !== 13;
   }
-  if (fieldKey === "mobile_no" || fieldKey === "next_of_kin_contact") {
+  if (
+    fieldKey === "mobile_no" ||
+    fieldKey === "alternate_mobile_no" ||
+    fieldKey === "residence_phone" ||
+    fieldKey === "office_phone" ||
+    fieldKey === "next_of_kin_contact" ||
+    fieldKey === "remitter_contact" ||
+    fieldKey === "funds_provider_mobile"
+  ) {
     const d = v.replace(/\D/g, "");
-    return d.length < 10 || d.length > 13 || /^\d{5}-\d{7}-\d$/.test(v);
+    return d.length < 7 || d.length > 15 || /^\d{5}-\d{7}-\d$/.test(v);
   }
   if (fieldKey === "branch_code") {
     return !/\d/.test(v) || v.length > 16;
@@ -601,47 +626,8 @@ export function offlineSmartExtract(
     let bestPair: (typeof doc.pairs)[number] | null = null;
 
     for (const pair of doc.pairs) {
-      // Hard semantic isolation guards in Tier 6 so offlineSmartExtract NEVER mixes sibling fields
-      const pl = pair.label.replace(/[:\s]+$/g, "").trim();
-      if (/SIGNATURE\s+CARD/i.test(pair.section || "") && !/(officer|signature|ss_card)/.test(rule.key)) {
-        continue;
-      }
-      if (rule.key === "opening_date" && (/\b(title|name|account\s*(no|num|number|#)|branch|birth|dob|issue|expiry|exp|valid|doi|doe|print)\b/i.test(pl) || !/\b(open|opening|opened|date\s+op)\b/i.test(pl))) {
-        continue;
-      }
-      if (rule.key === "title_of_account" && /\b(opening|opened|date|dated|birth|dob|issue|expiry|branch|code|job\s*title|cnic|iban|cif|account\s*(no|num|number|#))\b/i.test(pl)) {
-        continue;
-      }
-      if (
-        rule.key === "account_number" &&
-        /\b(title|opening|opened|date|dated|status|category|level|mode|mandate|instruction|operating|type|officer|branch|iban|swift|bic|ntn|tin|cif|cnic)\b/i.test(pl) &&
-        !/\b(account|acct|acc|a\/?c)\s*(no|num|number|#)\b/i.test(pl)
-      ) {
-        continue;
-      }
-      if (rule.key === "branch_code" && (/\b(name|address|adress|addr|title|officer|manager|date|iban|swift)\b/i.test(pl) || (/^(branch|br\.?|برانچ|برنچ)$/i.test(pl) && !/^\d{2,6}$/.test((pair.value || "").trim())))) {
-        continue;
-      }
-      if (rule.key === "branch_name" && (/\b(code|cd|no\b|number|#|address|adress|addr|officer|manager|date|iban|swift)\b/i.test(pl) || /^(branch|br\.?|برانچ|برنچ)$/i.test(pl))) {
-        continue;
-      }
-      if (rule.key === "branch" && (/\b(address|adress|addr|officer|manager|date|iban|swift|code|cd)\b/i.test(pl) || /\b(branch|br\.?)\s*name\b/i.test(pl))) {
-        continue;
-      }
-      if ((rule.key === "present_address" || rule.key === "permanent_address") && /\b(business|bus\.?|company|firm|shop|store|office|employer|work|workplace|factory|commercial|branch|bank)\b/i.test(pl)) {
-        continue;
-      }
-      if ((rule.key === "business_address" || rule.key === "employer_address") && !/\b(business|bus\.?|company|firm|shop|store|office|employer|work|workplace|factory|commercial)\b/i.test(pl)) {
-        continue;
-      }
-      if (rule.key === "gender" && !/\b(gender|sex|jins|جنس)\b/i.test(pl)) {
-        continue;
-      }
-      if (
-        (rule.key === "email_address" || rule.key.endsWith("_email")) &&
-        pair.value &&
-        /(?:complaints?|helpdesk|support|info|noreply|no-reply|customercare|feedback|careers?|service|hr|alert|nbp\.com\.pk|hbl\.com|ubldigital\.com|mcb\.com\.pk|abl\.com|meezanbank\.com|bankalfalah\.com)/i.test(pair.value)
-      ) {
+      // Unified strict entity & label isolation guard (Customer vs Remitter vs Funds Provider vs NOK vs Undertaking vs Siblings)
+      if (!isPairAllowedForRule(rule.key, pair.label, pair.value, pair.section, rule.label)) {
         continue;
       }
 
@@ -706,6 +692,7 @@ export function offlineSmartExtract(
           key: rule.key,
           value: cleanedVal,
           sourceLabel: bestPair.label,
+          section: bestPair.section,
           page: bestPair.page,
           confidence: conf,
           normX: bestPair.normX,
@@ -785,6 +772,19 @@ export function runValueContextRescue(
     "next_of_kin_contact",
     "employer_name",
     "designation",
+    "remitter_name",
+    "remitter_cnic",
+    "remitter_address",
+    "remitter_relationship",
+    "remitter_country",
+    "remitter_contact",
+    "funds_provider_name",
+    "funds_provider_cnic",
+    "funds_provider_father_name",
+    "funds_provider_address",
+    "funds_provider_mobile",
+    "funds_provider_capacity",
+    "funds_from",
   ]);
 
   const ruleByKey = new Map(template.fields.map((r) => [r.key, r]));
@@ -792,10 +792,11 @@ export function runValueContextRescue(
   for (const field of currentFields) {
     // Only rescue truly missing fields that were NOT grounded as blank cells on the PDF
     if (field.value.trim() || field.sourceLabel) continue;
-    // Strict blank preservation: never guess Next of Kin, Employer Name, or Designation when absent
+    // Strict blank preservation: never guess Next of Kin, Remitter, Funds Provider, Employer Name, or Designation when absent
     if (NEVER_RESCUE_KEYS.has(field.key)) continue;
     const rule = ruleByKey.get(field.key);
     if (!rule) continue;
+    if (/^(remitter_|remittance_|funds_provider_|funds_from$)/.test(rule.key)) continue;
 
     // 1. Check unconsumed Key-Value pairs with broad semantic/entity similarity
     let bestCandidate: {
@@ -812,53 +813,7 @@ export function runValueContextRescue(
 
     for (const pair of doc.pairs) {
       if (!pair.value.trim()) continue;
-      // Never pull repeated applicant fields from Specimen Signature Card page
-      if (/SIGNATURE\s+CARD/i.test(pair.section || "")) continue;
-      // Never rescue CNIC Issue / Expiry dates from a generic bare "Date" label
-      if (
-        rule.key === "cnic_issue_date" &&
-        !/issue|issued|issuance|\bdoi\b|id\s*issue|اجراء/i.test(pair.label)
-      ) {
-        continue;
-      }
-      if (
-        rule.key === "cnic_expiry_date" &&
-        !/expir|\bexp\b|valid|validity|\bdoe\b|id\s*exp|تنسیخ|میعاد/i.test(pair.label)
-      ) {
-        continue;
-      }
-      if (
-        rule.key === "date_of_birth" &&
-        /\b(doi|doe|pob|issue|issued|issuance|expir|exp|valid|validity|place\s+of\s+birth)\b/i.test(pair.label)
-      ) {
-        continue;
-      }
-      // Never rescue Present / Permanent address from Business / Office / Employer / Workplace / Branch address
-      if (
-        (rule.key === "present_address" || rule.key === "permanent_address") &&
-        /\b(business|bus\.?|company|firm|shop|store|office|employer|work|workplace|factory|commercial|branch|bank)\b/i.test(pair.label)
-      ) {
-        continue;
-      }
-      if (
-        (rule.key === "business_address" || rule.key === "employer_address") &&
-        !/\b(business|bus\.?|company|firm|shop|store|office|employer|work|workplace|factory|commercial)\b/i.test(pair.label)
-      ) {
-        continue;
-      }
-      if (rule.key === "opening_date" && !/\b(open|opening|opened|date\s+op)\b/i.test(pair.label)) {
-        continue;
-      }
-      if (rule.key === "title_of_account" && /\b(opening|opened|date|dated|birth|dob|issue|expiry|branch|code|job\s*title)\b/i.test(pair.label)) {
-        continue;
-      }
-      if (rule.key === "branch_code" && !/\b(branch|br\.?)\s*(code|cd|no|number|#)\b/i.test(pair.label)) {
-        continue;
-      }
-      if (rule.key === "branch_name" && (/\b(code|cd|address|adress|officer|manager)\b/i.test(pair.label) || !/\b(branch|br\.?)\b/i.test(pair.label))) {
-        continue;
-      }
-      if (rule.key === "gender" && !/\b(gender|sex|jins|جنس)\b/i.test(pair.label)) {
+      if (!isPairAllowedForRule(rule.key, pair.label, pair.value, pair.section, rule.label)) {
         continue;
       }
       if (usedValues.has(normalizeText(pair.value))) continue;

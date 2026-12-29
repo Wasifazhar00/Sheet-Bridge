@@ -153,6 +153,7 @@ import {
   loadRawLogs,
   loadRows,
   loadTemplates,
+  migrateTemplates,
   parseAndVerifyPortableBackup,
   saveActiveTemplateId,
   saveAutoAppend,
@@ -445,7 +446,9 @@ export default function App() {
       .then((raw) => {
         if (!raw) return;
         const data = JSON.parse(raw);
-        if (Array.isArray(data.templates) && data.templates.length > 0) setTemplates(data.templates);
+        if (Array.isArray(data.templates) && data.templates.length > 0) {
+          setTemplates(migrateTemplates(data.templates));
+        }
         if (Array.isArray(data.rows)) setRows(data.rows);
         if (Array.isArray(data.rawLogs)) setRawLogs(data.rawLogs);
         if (Array.isArray(data.learnedRules)) setLearnedRules(data.learnedRules);
@@ -586,12 +589,15 @@ export default function App() {
     [effectiveWorkbook, activePacketSheetSig]
   );
 
+  const initialAutoSelectSnapKeyRef = useRef<string>("");
+
   // Load ordered Excel Data Sheet labels + existing cell values for side-by-side comparison
   useEffect(() => {
     let alive = true;
     if (!effectiveWorkbook?.id) {
       setExcelCurrentValues({});
       setExcelOrderedFields([]);
+      initialAutoSelectSnapKeyRef.current = "";
       return;
     }
     loadWorkbookBuffer(effectiveWorkbook.id)
@@ -601,6 +607,24 @@ export default function App() {
         if (!alive) return;
         setExcelCurrentValues(snap.byKey);
         setExcelOrderedFields(snap.ordered);
+        const snapKey = `${effectiveWorkbook.id}:${currentPdf?.fileName || ""}:${packetType}`;
+        if (
+          currentExtraction &&
+          snap.ordered.length > 0 &&
+          initialAutoSelectSnapKeyRef.current !== snapKey
+        ) {
+          initialAutoSelectSnapKeyRef.current = snapKey;
+          setSelectedFieldKeys(
+            computeAutoSelectedFieldKeys(
+              currentExtraction.fields,
+              effectiveWorkbook,
+              autoSelectExcelOnly,
+              activePacketFormSheetNames,
+              packetType,
+              snap.ordered
+            )
+          );
+        }
       })
       .catch(() => {
         if (alive) {
@@ -618,19 +642,26 @@ export default function App() {
     excelSyncedColCount,
   ]);
 
-  // One-time silent upgrade for previously saved WorkbookProfiles analyzed with older mapping/spacer logic
-  const upgradedWbIdsRef = useRef<Set<string>>(new Set());
+  // Silent upgrade for previously saved WorkbookProfiles analyzed with older mapping/spacer logic
+  const workbookUpgradeSig = useMemo(
+    () => workbookProfiles.map((p) => `${p.id}:${p.analyzerVersion ?? 0}`).join("|"),
+    [workbookProfiles]
+  );
+  const upgradingWbIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     const outdated = workbookProfiles.filter(
-      (p) => (p.analyzerVersion ?? 0) < CURRENT_WORKBOOK_ANALYZER_VERSION && !upgradedWbIdsRef.current.has(p.id)
+      (p) => (p.analyzerVersion ?? 0) < CURRENT_WORKBOOK_ANALYZER_VERSION && !upgradingWbIdsRef.current.has(p.id)
     );
     if (outdated.length === 0) return;
     let alive = true;
     for (const prof of outdated) {
-      upgradedWbIdsRef.current.add(prof.id);
+      upgradingWbIdsRef.current.add(prof.id);
       loadWorkbookBuffer(prof.id)
         .then(async (buf) => {
-          if (!alive || !buf) return;
+          if (!alive || !buf) {
+            upgradingWbIdsRef.current.delete(prof.id);
+            return;
+          }
           const refreshed = await reanalyzeWorkbookWithOptions(
             prof,
             buf,
@@ -639,20 +670,37 @@ export default function App() {
             undefined,
             customSynonyms
           );
+          upgradingWbIdsRef.current.delete(prof.id);
           if (!alive) return;
+          const preserved = { ...refreshed, lastUpdatedAt: prof.lastUpdatedAt };
           setWorkbookProfiles((prev) =>
-            prev.map((item) =>
-              item.id === prof.id ? { ...refreshed, lastUpdatedAt: prof.lastUpdatedAt } : item
-            )
+            prev.map((item) => (item.id === prof.id ? preserved : item))
           );
+          if (currentPdf && (effectiveWorkbook?.id === prof.id || !effectiveWorkbook)) {
+            const synced = buildExcelAwareTemplate(activeTemplate, preserved, customSynonyms).effectiveTemplate;
+            const nextExt = extractFieldsFromDocument(currentPdf, synced, learnedRules, customSynonyms, aiConfig);
+            setCurrentExtraction(nextExt);
+            setSelectedFieldKeys(
+              computeAutoSelectedFieldKeys(
+                nextExt.fields,
+                preserved,
+                autoSelectExcelOnly,
+                activePacketFormSheetNames,
+                packetType,
+                excelOrderedFields
+              )
+            );
+          }
         })
-        .catch(() => {});
+        .catch(() => {
+          upgradingWbIdsRef.current.delete(prof.id);
+        });
     }
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workbookProfiles.length]);
+  }, [workbookUpgradeSig]);
 
   // Automatically re-compute selected fields when Account Type, Form Overrides, Workbook ID, or Auto-select mode changes.
   // Deliberately exclude effectiveWorkbook?.lastUpdatedAt so clicking Fill Sheet never overwrites the operator's unchecked boxes.
@@ -664,7 +712,8 @@ export default function App() {
         effectiveWorkbook,
         autoSelectExcelOnly,
         activePacketFormSheetNames,
-        packetType
+        packetType,
+        excelOrderedFields
       )
     );
     // Intentionally exclude currentExtraction edits so user's manual checkbox ticks on the current PDF stay intact during typing
@@ -706,12 +755,13 @@ export default function App() {
             effectiveWorkbook,
             autoSelectExcelOnly,
             activePacketFormSheetNames,
-            packetType
+            packetType,
+            excelOrderedFields
           )
         );
       }
     },
-    [templates, currentPdf, learnedRules, activeWorkbook, effectiveWorkbook, autoSelectExcelOnly, activePacketFormSheetNames, packetType, customSynonyms, aiConfig]
+    [templates, currentPdf, learnedRules, activeWorkbook, effectiveWorkbook, autoSelectExcelOnly, activePacketFormSheetNames, packetType, excelOrderedFields, customSynonyms, aiConfig]
   );
 
   const processPdfFiles = useCallback(
@@ -914,7 +964,8 @@ export default function App() {
               effectiveWorkbook,
               autoSelectExcelOnly,
               activePacketFormSheetNames,
-              packetType
+              packetType,
+              excelOrderedFields
             )
           );
           setActiveTemplateId(lastTplId);
@@ -1362,7 +1413,8 @@ export default function App() {
           effectiveWorkbook,
           autoSelectExcelOnly,
           activePacketFormSheetNames,
-          packetType
+          packetType,
+          excelOrderedFields
         )
       );
 
@@ -2293,6 +2345,21 @@ export default function App() {
         }
       }
       handleUpdateWorkbookProfile(upgraded);
+      if (currentPdf) {
+        const synced = buildExcelAwareTemplate(activeTemplate, upgraded, customSynonyms).effectiveTemplate;
+        const nextExt = extractFieldsFromDocument(currentPdf, synced, learnedRules, customSynonyms, aiConfig);
+        setCurrentExtraction(nextExt);
+        setSelectedFieldKeys(
+          computeAutoSelectedFieldKeys(
+            nextExt.fields,
+            upgraded,
+            autoSelectExcelOnly,
+            activePacketFormSheetNames,
+            packetType,
+            excelOrderedFields
+          )
+        );
+      }
       const msg =
         correctedCount > 0
           ? `Offline AI reviewed linked Form sheets & sections — improved ${correctedCount} Data sheet label ${correctedCount === 1 ? "mapping" : "mappings"}.`
@@ -2330,23 +2397,48 @@ export default function App() {
         }),
       };
     });
-    handleUpdateWorkbookProfile({
+    const nextProfile: WorkbookProfile = {
       ...effectiveWorkbook,
       sheets: nextSheets,
       lastUpdatedAt: new Date().toISOString(),
-    });
+    };
+    handleUpdateWorkbookProfile(nextProfile);
     if (changedHeader && newFieldKey) {
       const targetField = effectiveTemplate.fields.find((f) => f.key === newFieldKey);
       const targetLabel = targetField?.label || newFieldKey.replace(/_/g, " ");
-      setCustomSynonyms((prev) =>
-        upsertCustomSynonym(prev, {
+      const isBareHeader =
+        /^(cnic|snic|nic|id|id\s*no|name|full\s*name|address|adress|addr|country|relationship|relation|rishta|father\s*name|mobile|phone|cell|contact|branch|city|date)$/i.test(
+          changedHeader.trim()
+        );
+      const isScopedKey = /^(remitter_|remittance_|funds_provider_|funds_from$|next_of_kin_|alternate_mobile_no$|residence_phone$|office_phone$)/.test(
+        newFieldKey
+      );
+      let nextSynonyms = customSynonyms;
+      if (!(isBareHeader && isScopedKey)) {
+        nextSynonyms = upsertCustomSynonym(customSynonyms, {
           phrase: changedHeader,
           targetKey: newFieldKey,
           targetLabel,
           origin: "manual",
-        }).list
-      );
-      setBatchNotice(`Learned "${changedHeader}" → "${targetLabel}" for this workbook and future PDFs.`);
+        }).list;
+        setCustomSynonyms(nextSynonyms);
+      }
+      if (currentPdf) {
+        const synced = buildExcelAwareTemplate(activeTemplate, nextProfile, nextSynonyms).effectiveTemplate;
+        const nextExt = extractFieldsFromDocument(currentPdf, synced, learnedRules, nextSynonyms, aiConfig);
+        setCurrentExtraction(nextExt);
+        setSelectedFieldKeys(
+          computeAutoSelectedFieldKeys(
+            nextExt.fields,
+            nextProfile,
+            autoSelectExcelOnly,
+            activePacketFormSheetNames,
+            packetType,
+            excelOrderedFields
+          )
+        );
+      }
+      setBatchNotice(`Mapped "${changedHeader}" → "${targetLabel}" for this workbook.`);
     }
   };
 
@@ -2541,7 +2633,8 @@ export default function App() {
           effectiveWorkbook,
           autoSelectExcelOnly,
           activePacketFormSheetNames,
-          packetType
+          packetType,
+          excelOrderedFields
         )
       );
     }
@@ -2602,7 +2695,8 @@ export default function App() {
           effectiveWorkbook,
           autoSelectExcelOnly,
           activePacketFormSheetNames,
-          packetType
+          packetType,
+          excelOrderedFields
         )
       );
       setView("extract");

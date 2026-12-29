@@ -92,7 +92,7 @@ export function reasonLikeHumanBankOfficer(
   const fpCap = v("funds_provider_capacity");
   const fpMobile = v("funds_provider_mobile");
   const nokName = v("next_of_kin_name");
-  const nokRel = v("next_of_kin_relationship");
+  const nokRel = v("next_of_kin_relation") || v("next_of_kin_relationship");
   const remName = v("remitter_name");
   const remCnic = v("remitter_cnic");
   const remCountry = v("remitter_country");

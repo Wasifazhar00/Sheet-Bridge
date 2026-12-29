@@ -111,6 +111,117 @@ function detectPageColumnBoundaries(rows: RawRow[], pageWidth: number): {
   };
 }
 
+const BANKING_LABEL_TOKENS_RE =
+  /\b(title|account|acct|acc|a\/?c|number|no\.?|num|holder|name|father|husband|mother|maiden|pob|cob|dob|birth|date|dated|opening|issue|issued|expiry|expired|valid|validity|doe|doi|cnic|nic|snic|identity|id|address|adress|present|permanent|current|residential|residence|resident|city|state|tehsil|district|zila|country|email|e-mail|mail|mobile|mob|cell|phone|contact|tel|res|off|office|work|fax|profession|occupation|income|salary|turnover|expected|annual|monthly|employer|business|company|dept|department|employee|cmc|grade|bs|bps|posting|product|choosen|chosen|mandate|currency|zakat|exempted|purpose|source|fund|funds|provider|capacity|relation|relationship|rishta|branch|br\.?|code|cd|cif|debit|card|cheque|book|fatca|crs|kin|nominee|nok|waris|remitter|remittance|sender|gender|sex|marital|religion|nationality|status|mode|type|details|information|instruction|customer|applicant)\b/i;
+
+function partitionTokensIntoLabelAndValue(
+  tokens: PdfTextToken[],
+  isRightSide: boolean,
+  pageWidth: number
+): {
+  labelTokens: PdfTextToken[];
+  valTokens: PdfTextToken[];
+  hasExplicitLabel: boolean;
+  hasExplicitValue: boolean;
+} {
+  if (tokens.length === 0) {
+    return { labelTokens: [], valTokens: [], hasExplicitLabel: false, hasExplicitValue: false };
+  }
+
+  // 1. Check for token with inline colon ':' e.g. "Branch: 1001" or "CNIC: 35201-..."
+  const colonIdx = tokens.findIndex((t) => t.text.includes(":") && !/https?:/i.test(t.text));
+  if (colonIdx >= 0) {
+    const colTok = tokens[colonIdx];
+    const cPos = colTok.text.indexOf(":");
+    const preColon = colTok.text.slice(0, cPos).trim();
+    const postColon = colTok.text.slice(cPos + 1).trim();
+
+    const labelTokens = [...tokens.slice(0, colonIdx)];
+    if (preColon) labelTokens.push({ ...colTok, text: preColon });
+    const valTokens: PdfTextToken[] = [];
+    if (postColon) valTokens.push({ ...colTok, x: colTok.x + 25, text: postColon });
+    valTokens.push(...tokens.slice(colonIdx + 1));
+
+    if (labelTokens.length > 0) {
+      return {
+        labelTokens,
+        valTokens,
+        hasExplicitLabel: true,
+        hasExplicitValue: valTokens.length > 0,
+      };
+    }
+  }
+
+  if (tokens.length === 1) {
+    const single = tokens[0];
+    const text = single.text.trim();
+    const isLabel =
+      (BANKING_LABEL_TOKENS_RE.test(text) || URDU_KNOWN_LABEL_RE.test(text)) &&
+      text.length <= 42 &&
+      !/^\d{5,}/.test(text);
+    if (isLabel) {
+      return { labelTokens: [single], valTokens: [], hasExplicitLabel: true, hasExplicitValue: false };
+    }
+    return { labelTokens: [], valTokens: [single], hasExplicitLabel: false, hasExplicitValue: true };
+  }
+
+  // 2. Multi-token adaptive split: find the natural visual gap between label and value
+  let bestSplit = -1;
+  let maxScore = -1;
+
+  for (let i = 0; i < tokens.length - 1; i++) {
+    const curTok = tokens[i];
+    const nextTok = tokens[i + 1];
+    const curEnd = curTok.x + (curTok.width || Math.max(14, curTok.text.length * 5.6));
+    const gap = nextTok.x - curEnd;
+
+    const leftText = tokens.slice(0, i + 1).map((t) => t.text).join(" ").trim();
+    const rightText = tokens.slice(i + 1).map((t) => t.text).join(" ").trim();
+    const leftHasLabelWord = BANKING_LABEL_TOKENS_RE.test(leftText) || URDU_KNOWN_LABEL_RE.test(leftText);
+
+    let splitScore = gap;
+    if (leftHasLabelWord) splitScore += 25;
+    if (/^(\d|mr\b|mrs\b|ms\b|syed|muhammad|house|flat|plot|shop|chak|tehsil|distt)/i.test(rightText)) {
+      splitScore += 20;
+    }
+
+    if (gap >= 7 && splitScore > maxScore) {
+      maxScore = splitScore;
+      bestSplit = i;
+    }
+  }
+
+  if (bestSplit >= 0 && maxScore >= 12) {
+    return {
+      labelTokens: tokens.slice(0, bestSplit + 1),
+      valTokens: tokens.slice(bestSplit + 1),
+      hasExplicitLabel: true,
+      hasExplicitValue: true,
+    };
+  }
+
+  const allText = tokens.map((t) => t.text).join(" ").trim();
+  const allLooksLikeLabel =
+    (BANKING_LABEL_TOKENS_RE.test(allText) || URDU_KNOWN_LABEL_RE.test(allText)) &&
+    allText.length <= 54 &&
+    !/\b\d{5,}\b/.test(allText) &&
+    !/^(mr|mrs|ms|syed|dr)\b/i.test(allText);
+
+  if (allLooksLikeLabel) {
+    return { labelTokens: tokens, valTokens: [], hasExplicitLabel: true, hasExplicitValue: false };
+  }
+
+  const fallbackBoundary = isRightSide ? pageWidth * 0.70 : pageWidth * 0.22;
+  const lToks = tokens.filter((t) => t.x < fallbackBoundary);
+  const vToks = tokens.filter((t) => t.x >= fallbackBoundary);
+  return {
+    labelTokens: lToks.length > 0 ? lToks : tokens.slice(0, 1),
+    valTokens: lToks.length > 0 ? vToks : tokens.slice(1),
+    hasExplicitLabel: lToks.length > 0,
+    hasExplicitValue: vToks.length > 0,
+  };
+}
+
 /**
  * Offline Mini AI Spatial Form & Table Parser.
  * Converts positioned PDF tokens into clean, section-aware, occurrence-indexed
@@ -233,8 +344,7 @@ export function extractStructuredFormPairs(
       }
 
       // Skip long legal terms & conditions paragraphs
-      if (/^(?:\d+\.|[a-c]\.)\s*I\/?\s*We\b/i.test(rowText) || currentSection === "BRANCH USE") {
-        // Still allow detecting section transitions below
+      if (/^(?:\d+\.|[a-c]\.)\s*I\/?\s*We\b/i.test(rowText)) {
         const matchedSec = SECTION_PATTERNS.find((sp) => sp.re.test(rowText));
         if (matchedSec) {
           currentSection = matchedSec.name;
@@ -284,79 +394,10 @@ export function extractStructuredFormPairs(
         const leftHalf = filteredTokens.filter((t) => t.x < cols.midX);
         const rightHalf = filteredTokens.filter((t) => t.x >= cols.midX);
 
-        // Determine if this row is a continuation of the previous row (wrapped label/value)
-        const isTightWrap = yGap <= 14.5;
-        const leftHasLabel = leftHalf.some((t) => t.x < cols.leftValStart);
-        const leftHasValue = leftHalf.some((t) => t.x >= cols.leftValStart);
-        const rightHasLabel = rightHalf.some((t) => t.x < cols.rightValStart);
-        const rightHasValue = rightHalf.some((t) => t.x >= cols.rightValStart);
-
-        // Continuation-only line for wrapped label or value (e.g. "Amount", "Transactions", "PERSON -", "50,000/month)")
-        if (
-          isTightWrap &&
-          !leftHasLabel &&
-          leftHasValue &&
-          lastLeftPairIdx !== null &&
-          !rightHasLabel &&
-          !rightHasValue
-        ) {
-          const contText = joinCluster(leftHalf);
-          // Skip parenthetical echoes of the label itself (e.g. "(IBAN)" under the IBAN subtitle)
-          const parentLabel = pairs[lastLeftPairIdx].label;
-          if (contText && !/^[A-Z]\.\s+/.test(contText) && contText.replace(/[()]/g, "").trim().toLowerCase() !== parentLabel.toLowerCase()) {
-            pairs[lastLeftPairIdx].value = `${pairs[lastLeftPairIdx].value} ${contText}`.trim();
-          }
-          lastRowY = row.y;
-          continue;
-        }
-
-        if (
-          isTightWrap &&
-          !rightHasLabel &&
-          rightHasValue &&
-          lastRightPairIdx !== null &&
-          !leftHasLabel &&
-          !leftHasValue
-        ) {
-          const contText = joinCluster(rightHalf);
-          if (contText) {
-            pairs[lastRightPairIdx].value = `${pairs[lastRightPairIdx].value} ${contText}`.trim();
-          }
-          lastRowY = row.y;
-          continue;
-        }
-
-        // Wrapped label continuation words directly below a label (e.g. "Amount", "Transactions", "Required")
-        if (
-          isTightWrap &&
-          ((leftHasLabel && !leftHasValue && rightHasLabel && !rightHasValue) ||
-            (leftHasLabel && !leftHasValue && rightHalf.length === 0) ||
-            (rightHasLabel && !rightHasValue && leftHalf.length === 0))
-        ) {
-          const leftTxt = joinCluster(leftHalf);
-          const rightTxt = joinCluster(rightHalf);
-          const isLabelWrapWord = (txt: string) =>
-            /^(Amount|Transactions|Required|Name|Status|Type|No\.?|Number|Address)$/i.test(txt.trim());
-
-          if (leftTxt && isLabelWrapWord(leftTxt) && lastLeftPairIdx !== null) {
-            pairs[lastLeftPairIdx].label = `${pairs[lastLeftPairIdx].label} ${leftTxt}`.trim();
-            if (rightTxt && isLabelWrapWord(rightTxt) && lastRightPairIdx !== null) {
-              pairs[lastRightPairIdx].label = `${pairs[lastRightPairIdx].label} ${rightTxt}`.trim();
-            }
-            lastRowY = row.y;
-            continue;
-          }
-          if (rightTxt && isLabelWrapWord(rightTxt) && lastRightPairIdx !== null && !leftTxt) {
-            pairs[lastRightPairIdx].label = `${pairs[lastRightPairIdx].label} ${rightTxt}`.trim();
-            lastRowY = row.y;
-            continue;
-          }
-        }
-
-        // Detect PDF.js merged token spanning from left value into right label (e.g. "Defence Forces Employee Monthly Income" with a right value at x>=rightValStart)
+        // Detect PDF.js merged token spanning from left value into right label
         let workingLeft = leftHalf;
         let workingRight = rightHalf;
-        if (!rightHasLabel && rightHasValue && leftHalf.length > 0) {
+        if (leftHalf.length > 0 && rightHalf.length > 0) {
           const lastLeftTok = leftHalf[leftHalf.length - 1];
           const mergedMatch = lastLeftTok.text.match(
             /^(.+?)\s+(Monthly Income|Annual Income|Date of Birth|Nationality|Gender|CIF No|Marital Status|Contact No|Identity No|CNIC Expiry Date|Employer Sub-Group|Consumer Segment|Department|Referral Type|Zakat Exemption Type|PEP Category)$/i
@@ -372,14 +413,54 @@ export function extractStructuredFormPairs(
             ];
           }
         }
-        const wRightHasLabel = workingRight.some((t) => t.x < cols.rightValStart);
+
+        const isTightWrap = yGap <= 14.5;
+        const leftParts = partitionTokensIntoLabelAndValue(workingLeft, false, pageWidth);
+        const rightParts = partitionTokensIntoLabelAndValue(workingRight, true, pageWidth);
+
+        // Continuation lines for wrapped label or value
+        if (
+          isTightWrap &&
+          !leftParts.hasExplicitLabel &&
+          leftParts.hasExplicitValue &&
+          lastLeftPairIdx !== null &&
+          !rightParts.hasExplicitLabel &&
+          !rightParts.hasExplicitValue
+        ) {
+          const contText = joinCluster(leftParts.valTokens);
+          const parentLabel = pairs[lastLeftPairIdx].label;
+          if (
+            contText &&
+            !/^[A-Z]\.\s+/.test(contText) &&
+            contText.replace(/[()]/g, "").trim().toLowerCase() !== parentLabel.toLowerCase()
+          ) {
+            pairs[lastLeftPairIdx].value = `${pairs[lastLeftPairIdx].value} ${contText}`.trim();
+          }
+          lastRowY = row.y;
+          continue;
+        }
+
+        if (
+          isTightWrap &&
+          !rightParts.hasExplicitLabel &&
+          rightParts.hasExplicitValue &&
+          lastRightPairIdx !== null &&
+          !leftParts.hasExplicitLabel &&
+          !leftParts.hasExplicitValue
+        ) {
+          const contText = joinCluster(rightParts.valTokens);
+          if (contText) {
+            pairs[lastRightPairIdx].value = `${pairs[lastRightPairIdx].value} ${contText}`.trim();
+          }
+          lastRowY = row.y;
+          continue;
+        }
 
         // Standard left pair (Label1 | Value1)
         let newLeftIdx: number | null = null;
-        if (leftHasLabel) {
-          const lTokens = workingLeft.filter((t) => t.x < cols.leftValStart);
-          const vTokens = workingLeft.filter((t) => t.x >= cols.leftValStart);
-          const lText = joinCluster(lTokens);
+        if (leftParts.hasExplicitLabel) {
+          const lText = joinCluster(leftParts.labelTokens);
+          let vText = joinCluster(leftParts.valTokens);
 
           if (/^Next\s+of\s+Kin\s+Name$/i.test(lText)) {
             currentSection = "NEXT OF KIN";
@@ -389,22 +470,11 @@ export function extractStructuredFormPairs(
             currentSection = "EMPLOYER";
           }
 
-          let vText = joinCluster(vTokens);
-          const vX = vTokens[0]?.x ?? cols.leftValStart;
-          const rightFirstX = workingRight[0]?.x ?? 9999;
-          const rightStartsCloseToLeftVal =
-            vTokens.length > 0 &&
-            (rightFirstX < cols.rightValStart ||
-              rightFirstX - (vTokens[vTokens.length - 1].x + vTokens[vTokens.length - 1].width) < 75);
-          if (!wRightHasLabel && rightHasValue && !/^(Present|Permanent|Employer|FATCA|Country\s+of\s+Tax|Account|Title|Mode|Estimated|IBAN|Source|Purpose|Beneficial|Debit|Cheque|Name|Father|Mother)/i.test(lText)) {
-            // Leave split normally
-          } else if (!wRightHasLabel && workingRight.length > 0 && rightStartsCloseToLeftVal) {
-            const combinedRight = joinCluster(workingRight);
-            vText = vText ? `${vText} ${combinedRight}` : combinedRight;
-          }
+          const lX = leftParts.labelTokens[0]?.x ?? 36;
+          const vX = leftParts.valTokens[0]?.x ?? (cols.midX * 0.45);
 
           const before = pairs.length;
-          pushPair(page, currentSection, lText, vText, lTokens[0].x, vX, row.y, pageWidth, pageHeight);
+          pushPair(page, currentSection, lText, vText, lX, vX, row.y, pageWidth, pageHeight);
           if (pairs.length > before) {
             newLeftIdx = pairs.length - 1;
           }
@@ -412,37 +482,34 @@ export function extractStructuredFormPairs(
 
         // Standard right pair (Label2 | Value2)
         let newRightIdx: number | null = null;
-        if (wRightHasLabel) {
-          const rLabelTokens = workingRight.filter((t) => t.x < cols.rightValStart);
-          const rValTokens = workingRight.filter((t) => t.x >= cols.rightValStart);
-          const rLabel = joinCluster(rLabelTokens);
-          const rVal = joinCluster(rValTokens);
+        if (rightParts.hasExplicitLabel) {
+          const rLabel = joinCluster(rightParts.labelTokens);
+          const rVal = joinCluster(rightParts.valTokens);
+          const rX = rightParts.labelTokens[0]?.x ?? cols.midX;
+          const rvX = rightParts.valTokens[0]?.x ?? cols.rightValStart;
+
           const before = pairs.length;
-          pushPair(
-            page,
-            currentSection,
-            rLabel,
-            rVal,
-            rLabelTokens[0].x,
-            rValTokens[0]?.x ?? cols.rightValStart,
-            row.y,
-            pageWidth,
-            pageHeight
-          );
+          pushPair(page, currentSection, rLabel, rVal, rX, rvX, row.y, pageWidth, pageHeight);
           if (pairs.length > before) {
             newRightIdx = pairs.length - 1;
           }
         }
 
-        // Handle mixed wrap where left starts a new pair AND right only has wrapped value from previous row
-        if (!rightHasLabel && rightHasValue && newLeftIdx === null && lastRightPairIdx !== null && isTightWrap) {
-          pairs[lastRightPairIdx].value = `${pairs[lastRightPairIdx].value} ${joinCluster(rightHalf)}`.trim();
+        // Handle mixed wrap where left is new pair AND right only has wrapped value
+        if (
+          !rightParts.hasExplicitLabel &&
+          rightParts.hasExplicitValue &&
+          lastRightPairIdx !== null &&
+          isTightWrap
+        ) {
+          pairs[lastRightPairIdx].value = `${pairs[lastRightPairIdx].value} ${joinCluster(rightParts.valTokens)}`.trim();
         }
 
-        lastLeftPairIdx = newLeftIdx;
-        lastRightPairIdx = newRightIdx;
+        lastLeftPairIdx = newLeftIdx ?? (leftParts.hasExplicitValue ? lastLeftPairIdx : null);
+        lastRightPairIdx = newRightIdx ?? (rightParts.hasExplicitValue ? lastRightPairIdx : null);
       } else {
-        // 2-column / Urdu-English table fallback: split at the largest visual gap (handles multi-word labels & RTL Urdu!)
+        // 2-column / Urdu-English table fallback: split at largest visual gap
+        const isTightWrap = yGap <= 14.5;
         if (filteredTokens.length >= 2) {
           let maxGap = -1;
           let splitIdx = 0;
@@ -462,7 +529,6 @@ export function extractStructuredFormPairs(
             let labelX = leftCluster[0].x;
             let valX = rightCluster[0].x;
 
-            // Detect Urdu RTL "Value | Label" layout (right side is Urdu label/keyword or ends with ':', left side is value/digits)
             const rightHasUrdu = /[\u0600-\u06FF]/.test(rightText);
             const leftHasUrdu = /[\u0600-\u06FF]/.test(leftText);
             const leftEndsColon = /[:：]$/.test(leftText);
@@ -484,21 +550,18 @@ export function extractStructuredFormPairs(
               valX = leftCluster[0].x;
             }
 
-            pushPair(
-              page,
-              currentSection,
-              leftText,
-              rightText,
-              labelX,
-              valX,
-              row.y,
-              pageWidth,
-              pageHeight
-            );
+            const before = pairs.length;
+            pushPair(page, currentSection, leftText, rightText, labelX, valX, row.y, pageWidth, pageHeight);
+            if (pairs.length > before) {
+              lastLeftPairIdx = pairs.length - 1;
+            }
+          }
+        } else if (filteredTokens.length === 1 && isTightWrap && lastLeftPairIdx !== null) {
+          const tok = filteredTokens[0];
+          if (tok.x >= pageWidth * 0.28) {
+            pairs[lastLeftPairIdx].value = `${pairs[lastLeftPairIdx].value} ${tok.text.trim()}`.trim();
           }
         }
-        lastLeftPairIdx = null;
-        lastRightPairIdx = null;
       }
 
       lastRowY = row.y;

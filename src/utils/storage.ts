@@ -10,111 +10,157 @@ const KEYS = {
   autoAppend: "sheetbridge_auto_append_v1",
 } as const;
 
+const ENTITY_BARE_ANCHOR_RE =
+  /^(name|full\s*name|cnic|nic|snic|id|address|adress|addr|present\s*address|current\s*address|country|relationship|relation|rishta|father\s*name|husband\s*name|mobile|phone|cell|contact|mobile\s*no|phone\s*no|branch|city|date)$/i;
+
+export function migrateTemplates(list: SheetTemplate[]): SheetTemplate[] {
+  const merged = list.map((t: SheetTemplate) => {
+    if (t.id !== "tpl-bank-aof") return t;
+    let nextTpl = /nbp|bank account form/i.test(t.name)
+      ? {
+          ...t,
+          name: "Standard Form (Multi-Column)",
+          description:
+            "Extracts profile, ID, contact, employment, account, emergency contact, and reference fields from multi-column forms.",
+        }
+      : t;
+    const defaultAof = DEFAULT_TEMPLATES.find((d) => d.id === "tpl-bank-aof");
+    if (Array.isArray(nextTpl.fields) && defaultAof) {
+      let nextFields = [...nextTpl.fields];
+      const hasCustName = nextFields.some((f) => f.key === "name_as_per_cnic");
+      if (!hasCustName) {
+        const custRule = defaultAof.fields.find((f) => f.key === "name_as_per_cnic");
+        if (custRule) {
+          const rebuilt = [];
+          for (const f of nextFields) {
+            if (f.key === "title_of_account") {
+              rebuilt.push({
+                ...f,
+                label: "Title of Account",
+                anchors: f.anchors.filter((a) => a.toLowerCase() !== "name as per cnic"),
+              });
+              rebuilt.push(custRule);
+            } else {
+              rebuilt.push(f);
+            }
+          }
+          nextFields = rebuilt;
+        }
+      }
+      // Normalize legacy next_of_kin_relationship -> next_of_kin_relation and clean ambiguous bare anchors
+      nextFields = nextFields.map((f) => {
+        const normalizedKey = f.key === "next_of_kin_relationship" ? "next_of_kin_relation" : f.key;
+        if (normalizedKey === "opening_date") {
+          const cleanedAnchors = f.anchors.filter((a) => a.trim().toLowerCase() !== "date");
+          return {
+            ...f,
+            key: normalizedKey,
+            anchors: cleanedAnchors.length > 0 ? cleanedAnchors : ["account opening date", "opening date", "date of opening"],
+          };
+        }
+        if (normalizedKey === "branch") {
+          return {
+            ...f,
+            key: normalizedKey,
+            anchors: f.anchors.filter((a) => !/\b(code|name|cd)\b/i.test(a)),
+          };
+        }
+        if (/^(remitter_|remittance_|funds_provider_|funds_from$|alternate_mobile_no$|residence_phone$|office_phone$|country_of_birth$|country_of_residence$|present_department$|employee_no$|public_servant_bs_grade$)/.test(normalizedKey)) {
+          const defaultMatch = defaultAof.fields.find((df) => df.key === normalizedKey);
+          const cleaned = f.anchors.filter((a) => !ENTITY_BARE_ANCHOR_RE.test(a.trim()));
+          const mergedAnchors = Array.from(
+            new Set([...(cleaned.length > 0 ? cleaned : []), ...(defaultMatch?.anchors ?? f.anchors)])
+          );
+          return {
+            ...f,
+            key: normalizedKey,
+            sectionHint: f.sectionHint || defaultMatch?.sectionHint,
+            anchors: mergedAnchors,
+          };
+        }
+        const defaultMatch = defaultAof.fields.find((df) => df.key === normalizedKey);
+        if (defaultMatch && (normalizedKey === "employer_name" || normalizedKey === "present_city" || normalizedKey === "mobile_no" || normalizedKey === "monthly_income" || normalizedKey === "department" || normalizedKey === "account_type" || normalizedKey === "source_of_income")) {
+          return {
+            ...f,
+            key: normalizedKey,
+            anchors: Array.from(new Set([...f.anchors, ...defaultMatch.anchors])),
+          };
+        }
+        return normalizedKey !== f.key ? { ...f, key: normalizedKey } : f;
+      });
+      // Inject business_address if absent
+      if (!nextFields.some((f) => f.key === "business_address" || f.key === "employer_address")) {
+        const bizAddrRule = defaultAof.fields.find((f) => f.key === "business_address");
+        if (bizAddrRule) {
+          const empIdx = nextFields.findIndex((f) => f.key === "employer_name");
+          if (empIdx >= 0) nextFields.splice(empIdx + 1, 0, bizAddrRule);
+          else nextFields.push(bizAddrRule);
+        }
+      }
+      // Inject branch_code & branch_name right before branch if absent
+      const hasBranchCode = nextFields.some((f) => f.key === "branch_code");
+      const hasBranchName = nextFields.some((f) => f.key === "branch_name");
+      if (!hasBranchCode || !hasBranchName) {
+        const codeRule = defaultAof.fields.find((f) => f.key === "branch_code");
+        const nameRule = defaultAof.fields.find((f) => f.key === "branch_name");
+        const brIdx = nextFields.findIndex((f) => f.key === "branch");
+        const toInsert = [
+          ...(!hasBranchCode && codeRule ? [codeRule] : []),
+          ...(!hasBranchName && nameRule ? [nameRule] : []),
+        ];
+        if (toInsert.length > 0) {
+          if (brIdx >= 0) nextFields.splice(brIdx, 0, ...toInsert);
+          else nextFields.push(...toInsert);
+        }
+      }
+      // Ensure every new built-in AOF field (phones, mandate, NOK relation/contact, remitter_*, funds_provider_*) exists
+      const presentKeys = new Set(nextFields.map((f) => f.key));
+      for (let dIdx = 0; dIdx < defaultAof.fields.length; dIdx++) {
+        const df = defaultAof.fields[dIdx];
+        if (presentKeys.has(df.key)) continue;
+        const prevDefaultKey = dIdx > 0 ? defaultAof.fields[dIdx - 1].key : "";
+        const anchorIdx = prevDefaultKey ? nextFields.findIndex((f) => f.key === prevDefaultKey) : -1;
+        if (anchorIdx >= 0) {
+          nextFields.splice(anchorIdx + 1, 0, df);
+        } else {
+          nextFields.push(df);
+        }
+        presentKeys.add(df.key);
+      }
+      nextTpl = { ...nextTpl, fields: nextFields };
+    }
+    return nextTpl;
+  });
+
+  const retiredIds = new Set(["tpl-invoice", "tpl-po", "tpl-shipping", "tpl-hr"]);
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  const deduped: SheetTemplate[] = [];
+  for (const t of merged) {
+    const idKey = String(t.id || "");
+    if (retiredIds.has(idKey) && !t.isCustom) continue;
+    const nameKey = `${String(t.name || "").trim().toLowerCase()}::${Array.isArray(t.fields) ? t.fields.length : 0}`;
+    if (!idKey || seenIds.has(idKey) || seenNames.has(nameKey)) continue;
+    seenIds.add(idKey);
+    seenNames.add(nameKey);
+    deduped.push(t);
+  }
+  for (const builtInId of ["tpl-bilingual", "tpl-bank-aof"]) {
+    if (!deduped.some((t: SheetTemplate) => t.id === builtInId)) {
+      const tpl = DEFAULT_TEMPLATES.find((t) => t.id === builtInId);
+      if (tpl) deduped.unshift(tpl);
+    }
+  }
+  return deduped;
+}
+
 export function loadTemplates(): SheetTemplate[] {
   try {
     const raw = localStorage.getItem(KEYS.templates);
     if (!raw) return DEFAULT_TEMPLATES;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      const merged = parsed.map((t: SheetTemplate) => {
-        if (t.id !== "tpl-bank-aof") return t;
-        let nextTpl = /nbp|bank account form/i.test(t.name)
-          ? {
-              ...t,
-              name: "Standard Form (Multi-Column)",
-              description:
-                "Extracts profile, ID, contact, employment, account, emergency contact, and reference fields from multi-column forms.",
-            }
-          : t;
-        const defaultAof = DEFAULT_TEMPLATES.find((d) => d.id === "tpl-bank-aof");
-        if (Array.isArray(nextTpl.fields) && defaultAof) {
-          let nextFields = [...nextTpl.fields];
-          const hasCustName = nextFields.some((f) => f.key === "name_as_per_cnic");
-          if (!hasCustName) {
-            const custRule = defaultAof.fields.find((f) => f.key === "name_as_per_cnic");
-            if (custRule) {
-              const rebuilt = [];
-              for (const f of nextFields) {
-                if (f.key === "title_of_account") {
-                  rebuilt.push({
-                    ...f,
-                    label: "Title of Account",
-                    anchors: f.anchors.filter((a) => a.toLowerCase() !== "name as per cnic"),
-                  });
-                  rebuilt.push(custRule);
-                } else {
-                  rebuilt.push(f);
-                }
-              }
-              nextFields = rebuilt;
-            }
-          }
-          // Strip bare "date" from opening_date anchors so it never collides with unrelated header labels/titles
-          nextFields = nextFields.map((f) => {
-            if (f.key === "opening_date") {
-              const cleanedAnchors = f.anchors.filter((a) => a.trim().toLowerCase() !== "date");
-              return {
-                ...f,
-                anchors: cleanedAnchors.length > 0 ? cleanedAnchors : ["account opening date", "opening date", "date of opening"],
-              };
-            }
-            if (f.key === "branch") {
-              return {
-                ...f,
-                anchors: f.anchors.filter((a) => !/\b(code|name|cd)\b/i.test(a)),
-              };
-            }
-            return f;
-          });
-          // Inject business_address if absent
-          if (!nextFields.some((f) => f.key === "business_address" || f.key === "employer_address")) {
-            const bizAddrRule = defaultAof.fields.find((f) => f.key === "business_address");
-            if (bizAddrRule) {
-              const empIdx = nextFields.findIndex((f) => f.key === "employer_name");
-              if (empIdx >= 0) nextFields.splice(empIdx + 1, 0, bizAddrRule);
-              else nextFields.push(bizAddrRule);
-            }
-          }
-          // Inject branch_code & branch_name right before branch if absent
-          const hasBranchCode = nextFields.some((f) => f.key === "branch_code");
-          const hasBranchName = nextFields.some((f) => f.key === "branch_name");
-          if (!hasBranchCode || !hasBranchName) {
-            const codeRule = defaultAof.fields.find((f) => f.key === "branch_code");
-            const nameRule = defaultAof.fields.find((f) => f.key === "branch_name");
-            const brIdx = nextFields.findIndex((f) => f.key === "branch");
-            const toInsert = [
-              ...(!hasBranchCode && codeRule ? [codeRule] : []),
-              ...(!hasBranchName && nameRule ? [nameRule] : []),
-            ];
-            if (toInsert.length > 0) {
-              if (brIdx >= 0) nextFields.splice(brIdx, 0, ...toInsert);
-              else nextFields.push(...toInsert);
-            }
-          }
-          nextTpl = { ...nextTpl, fields: nextFields };
-        }
-        return nextTpl;
-      });
-      const retiredIds = new Set(["tpl-invoice", "tpl-po", "tpl-shipping", "tpl-hr"]);
-      const seenIds = new Set<string>();
-      const seenNames = new Set<string>();
-      const deduped: SheetTemplate[] = [];
-      for (const t of merged) {
-        const idKey = String(t.id || "");
-        if (retiredIds.has(idKey) && !t.isCustom) continue;
-        const nameKey = `${String(t.name || "").trim().toLowerCase()}::${Array.isArray(t.fields) ? t.fields.length : 0}`;
-        if (!idKey || seenIds.has(idKey) || seenNames.has(nameKey)) continue;
-        seenIds.add(idKey);
-        seenNames.add(nameKey);
-        deduped.push(t);
-      }
-      for (const builtInId of ["tpl-bilingual", "tpl-bank-aof"]) {
-        if (!deduped.some((t: SheetTemplate) => t.id === builtInId)) {
-          const tpl = DEFAULT_TEMPLATES.find((t) => t.id === builtInId);
-          if (tpl) deduped.unshift(tpl);
-        }
-      }
-      return deduped;
+      return migrateTemplates(parsed);
     }
     return DEFAULT_TEMPLATES;
   } catch {
@@ -131,14 +177,13 @@ export function saveTemplates(templates: SheetTemplate[]): void {
 }
 
 export function loadRows(): MasterRow[] {
+  // Always start with a clean workspace without lingering customer data from past sessions
   try {
-    const raw = localStorage.getItem(KEYS.rows);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    localStorage.removeItem(KEYS.rows);
   } catch {
-    return [];
+    // Ignore storage errors
   }
+  return [];
 }
 
 export function saveRows(rows: MasterRow[]): void {
@@ -150,14 +195,13 @@ export function saveRows(rows: MasterRow[]): void {
 }
 
 export function loadRawLogs(): RawTextLogEntry[] {
+  // Always start with clean logs without lingering customer data from past sessions
   try {
-    const raw = localStorage.getItem(KEYS.rawLogs);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    localStorage.removeItem(KEYS.rawLogs);
   } catch {
-    return [];
+    // Ignore storage errors
   }
+  return [];
 }
 
 export function saveRawLogs(logs: RawTextLogEntry[]): void {

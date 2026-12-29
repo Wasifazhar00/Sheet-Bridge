@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Check, FileSpreadsheet, GitCompare, Plus, X } from "lucide-react";
 import type { ExtractedFieldValue, MasterRow, RowFieldDiff, SheetTemplate } from "../types";
 import { computeRowDiff } from "../utils/extractor";
+import { compareExcelAndPdfValues } from "../utils/valueComparison";
 import type { ExcelDataCellSnapshot } from "../utils/workbookSurgicalFill";
 
 interface CompareUpdatePanelProps {
@@ -32,10 +33,7 @@ interface ExcelCompareRow {
   pdfLabel: string;
   pdfValue: string;
   status: DiffStatus;
-}
-
-function normCompareToken(v: string): string {
-  return (v || "").replace(/\s+/g, " ").trim().toLowerCase();
+  reason: string;
 }
 
 export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
@@ -75,14 +73,13 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
       const pdfLbl =
         (f?.sourceLabel || "").trim() || (pdfVal ? f?.label || snap.header : "");
       const excelVal = (snap.value ?? "").trim();
-      const nPdf = normCompareToken(pdfVal);
-      const nExcel = normCompareToken(excelVal);
+      const cmp = compareExcelAndPdfValues(snap.fieldKey, snap.header, excelVal, pdfVal);
 
       let status: DiffStatus = "same";
-      if (!nPdf && !nExcel) status = "same";
-      else if (nPdf === nExcel) status = "same";
-      else if (!nExcel && nPdf) status = "new";
-      else if (nExcel && !nPdf) status = "blank-incoming";
+      if (!pdfVal && !excelVal) status = "same";
+      else if (cmp.status === "match") status = "same";
+      else if (cmp.status === "new") status = "new";
+      else if (cmp.status === "pdf_blank") status = "blank-incoming";
       else status = "changed";
 
       return {
@@ -94,6 +91,7 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
         pdfLabel: pdfLbl,
         pdfValue: pdfVal,
         status,
+        reason: cmp.reason,
       };
     });
   }, [excelOrderedFields, incomingValues, extractedFields]);
@@ -426,7 +424,10 @@ export const CompareUpdatePanel: React.FC<CompareUpdatePanelProps> = ({
                           >
                             {row.pdfLabel || "Not in PDF"}
                           </div>
-                          <div className={`text-[10.5px] font-semibold mt-0.5 ${statusCls}`}>
+                          <div
+                            title={row.reason}
+                            className={`text-[10.5px] font-semibold mt-0.5 ${statusCls}`}
+                          >
                             {statusLabel}
                           </div>
                         </td>

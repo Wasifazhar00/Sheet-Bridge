@@ -984,3 +984,366 @@ export function splitAddressIntoTwoLines(
   const [line1, line2] = cleanPair(clean.slice(0, splitIdx), clean.slice(splitIdx));
   return line2 ? [line1, line2] : [clean, ""];
 }
+
+export const BARE_OCCUPATION_RE =
+  /^(labour|labor|salaried|salary|services?|business|self[\s-]*employed|farmer|agriculture|student|house\s*wife|housewife|unemployed|pensioner|retired|private|govt|government|employee|shopkeeper|driver|mason|tailor|mechanic|electrician|plumber|carpenter|guard|peon|clerk|teacher|doctor|engineer|none|nil|n\/?a)$/i;
+
+export const UNDERTAKING_BOILERPLATE_RE =
+  /\b(i\s*\/?\s*we\s+hereby\s+(undertake|declare|confirm|agree|solemnly)|hereby\s+undertake\s+that|terms\s+and\s+conditions)\b/i;
+
+const SHARED_SS_CARD_EXCLUSIVE_KEYS = new Set([
+  "ss_card_mechanism",
+  "ss_card_provided",
+]);
+
+const SHARED_FORBIDDEN_DESIGNATION_VALUES =
+  /^(single|joint|either\s*or\s*survivor|eos|married|divorced|widowed|current\s*account|saving\s*account|savings?\s*account|yes|no|male|female|muslim|christian|non-?muslim|placed\s+a\s+thumb.*|i\s+am\s+myself.*|n\/?a|none|nil|-+)$/i;
+
+const SHARED_FORBIDDEN_DESIGNATION_LABELS =
+  /(operating\s+instructions?|mode\s+of\s+operation|mandate|account\s+type|marital\s+status|ss\s+card|specimen\s+signature)/i;
+
+const SHARED_STRICT_EXPLICIT_LABEL_KEYS: Record<string, RegExp> = {
+  next_of_kin_name: /(next\s*of\s*kin|\bnok\b|nominee|waris|kin\s*name|emergency\s*contact|وارث)/i,
+  next_of_kin_cnic: /(next\s*of\s*kin|\bnok\b|nominee|waris|وارث)/i,
+  next_of_kin_relation: /\b(relat|relation|relationship|rishta)\b/i,
+  next_of_kin_contact: /(next\s*of\s*kin|\bnok\b|nominee|waris|emergency\s*contact|وارث)/i,
+  employer_name: /(employer|business|company|firm|shop|organization|organisation|office\s*name|آجر|ادارہ|کاروبار)/i,
+  country_of_birth: /\bcountry\b.*\bbirth\b|\bbirth\s*country\b/i,
+  country_of_residence: /\bcountry\b.*\b(residence|stay|residing)\b|\b(residence|residing)\s*country\b/i,
+  cnic_issue_date: /(issue|issued|issuance|\bdoi\b|\bd\.o\.i\.?\b|id\s*issue|تاریخ\s*اجراء|اجراء)/i,
+  cnic_expiry_date: /(expir|\bexp\b|valid\s*(?:till|upto|until)|validity|\bdoe\b|\bd\.o\.e\.?\b|id\s*exp|تاریخ\s*تنسیخ|میعاد)/i,
+  date_of_birth: /(date\s*of\s*birth|\bd\.?\s*o\.?\s*b\.?\b|birth\s*date|birthday|پیدائش)/i,
+  gender: /\b(gender|sex|jins)\b|جنس/i,
+  branch_code: /(branch|br\.?)\s*(code|cd|no\.?|number|#)|برانچ\s*کوڈ/i,
+  branch_name: /(branch|br\.?)\s*name|opening\s+branch|name\s+of\s+branch|برانچ\s*کا\s*نام/i,
+  alternate_mobile_no: /\b(other|alternate|alt|secondary|additional|2nd|second|extra)\b/i,
+  residence_phone: /\b(residence|res\.?|home|landline|ptcl)\b/i,
+  office_phone: /\b(office|work|off\.?|business)\b/i,
+  funds_from: /\bfunds?\s+from\b/i,
+  public_servant_bs_grade: /\b(bs|bps|grade|pay\s*scale|servant)\b/i,
+  employee_no: /\b(employee|cmc|service)\s*(no|num|number|#)?\b/i,
+  present_department: /\b(present\s+dept|posting|present\s+department)\b/i,
+};
+
+const SHARED_BANK_SUPPORT_EMAIL_RE =
+  /(?:complaints?|helpdesk|support|info|noreply|no-reply|customercare|feedback|careers?|service|hr|alert|nbp\.com\.pk|hbl\.com|ubldigital\.com|mcb\.com\.pk|abl\.com|meezanbank\.com|bankalfalah\.com)/i;
+
+export function isPairAllowedForRule(
+  ruleKey: string,
+  pairLabel: string,
+  pairValue: string,
+  pairSection: string,
+  ruleLabel = ""
+): boolean {
+  const fk = (ruleKey || "").toLowerCase();
+  const isSigCard = /SIGNATURE\s+CARD/i.test(pairSection || "");
+  const labelClean = (pairLabel || "").replace(/[:\s]+$/g, "").trim();
+  const labelLow = labelClean.toLowerCase();
+  const secLow = (pairSection || "").toLowerCase();
+  const ruleDescriptor = `${fk} ${ruleLabel}`.toLowerCase();
+
+  // Globally reject Undertakings / Declarations / Disclaimer boilerplate from every data field
+  if (
+    /\b(undertaking|undertakings|declaration|declarations|terms\s+and\s+conditions|disclaimer|specimen\s+signature)\b/i.test(
+      labelClean
+    ) &&
+    !/\b(undertaking|declaration)\b/i.test(ruleDescriptor)
+  ) {
+    return false;
+  }
+  if (pairValue && UNDERTAKING_BOILERPLATE_RE.test(pairValue)) {
+    return false;
+  }
+
+  // Strict Remitter / Remittance isolation (never mix with primary applicant Customer fields)
+  const isRemitterRule =
+    /^(remitter_|remittance_)/.test(fk) ||
+    /\b(remitter|remittance|e[\s-]*remit|sender)\b/.test(ruleDescriptor);
+  const pairIsRemitCtx =
+    /\b(remitter|remittance|e[\s-]*remit|sender)\b/i.test(labelLow) ||
+    /\b(remit|remittance|remitter|e[\s-]*remit|sender)\b/i.test(secLow);
+
+  if (isRemitterRule) {
+    if (!pairIsRemitCtx) return false;
+    if (/\b(relat|rishta)\b/.test(ruleDescriptor)) {
+      if (!/\b(relat|rishta)\b/i.test(labelLow) || /\b(name|cnic|address|country|mob|phone|contact)\b/i.test(labelLow)) {
+        return false;
+      }
+    } else if (/\bcountry\b/.test(ruleDescriptor)) {
+      if (!/\bcountry\b/i.test(labelLow) || /\b(nationality|citizenship)\b/i.test(labelLow)) {
+        return false;
+      }
+    } else if (/\b(cnic|nic|snic)\b/.test(ruleDescriptor) || fk === "excel_cnic") {
+      if (!/\b(cnic|nic|snic|id)\b/i.test(labelLow)) return false;
+    } else if (/\b(address|adress|addr)\b/.test(ruleDescriptor) || fk === "excel_address") {
+      if (!/\b(address|adress|addr)\b/i.test(labelLow)) return false;
+    } else if (/\b(contact|mobile|phone)\b/.test(ruleDescriptor)) {
+      if (!/\b(mob|phone|cell|contact|tel)\b/i.test(labelLow)) return false;
+    } else if (/\bname\b/.test(ruleDescriptor) || fk === "remitter_name") {
+      if (/\b(cnic|nic|address|adress|relat|rishta|country|mob|phone|contact)\b/i.test(labelLow)) {
+        return false;
+      }
+      if (!/\b(name|remitter|sender)\b/i.test(labelLow)) return false;
+    }
+  } else if (/\b(remitter|remittance|e[\s-]*remit|sender\s+name)\b/i.test(labelLow)) {
+    return false;
+  }
+
+  // Strict Funds Provider / Funds From isolation (never mix with Customer CNIC, Name, Father Name, or Source of Income)
+  const isProviderRule =
+    /^(funds_provider_|funds_from$)/.test(fk) ||
+    /\b(funds?\s*provider|in\s+capacity\s+of|funds?\s+from)\b/.test(ruleDescriptor);
+  const pairIsProviderCtx =
+    /\b(funds?\s*provider|provider|funds?\s+from|in\s+capacity\s+of|beneficial\s*owner|third\s*party|guardian)\b/i.test(
+      labelLow
+    ) ||
+    /\b(funds?\s*provider|provider|beneficial\s*owner|third\s*party|minor|dependent|guardian)\b/i.test(
+      secLow
+    );
+
+  if (isProviderRule) {
+    if (!pairIsProviderCtx) return false;
+    if (fk === "funds_from" || /\bfunds?\s+from\b/.test(ruleDescriptor)) {
+      if (!/\bfunds?\s+from\b/i.test(labelLow)) return false;
+    } else if (fk.includes("capacity") || /\bcapacity\b/.test(ruleDescriptor)) {
+      if (!/\b(capacity|relat|rishta)\b/i.test(labelLow)) return false;
+    } else if (fk === "funds_provider_relation") {
+      if (!/\b(relat|relation|relationship|rishta)\b/i.test(labelLow)) return false;
+      if (/\b(next\s*of\s*kin|nok|nominee|waris)\b/i.test(`${labelLow} ${secLow}`)) return false;
+    } else if (fk.includes("cnic")) {
+      if (!/\b(cnic|nic|snic|id)\b/i.test(labelLow)) return false;
+    } else if (fk.includes("father")) {
+      if (!/\b(father|husband|walid|shohar)\b/i.test(labelLow)) return false;
+    } else if (fk.includes("address")) {
+      if (!/\b(address|adress|addr)\b/i.test(labelLow)) return false;
+    } else if (fk.includes("mobile") || fk.includes("phone") || fk.includes("contact")) {
+      if (!/\b(mob|phone|cell|contact|tel)\b/i.test(labelLow)) return false;
+    } else if (fk.includes("name")) {
+      if (/\b(cnic|nic|father|husband|address|adress|capacity|funds?\s+from|mob|phone|contact)\b/i.test(labelLow)) {
+        return false;
+      }
+      if (!/\b(name|provider)\b/i.test(labelLow)) return false;
+    }
+  } else if (
+    /\b(funds?\s*provider|in\s+capacity\s+of|funds?\s+from)\b/i.test(`${labelLow} ${secLow}`)
+  ) {
+    return false;
+  }
+
+  // Never allow Designation to come from Specimen Signature Card or Operating Instructions / "Single"
+  if (fk === "designation") {
+    if (isSigCard) return false;
+    if (SHARED_FORBIDDEN_DESIGNATION_LABELS.test(pairLabel)) return false;
+    if (pairValue && SHARED_FORBIDDEN_DESIGNATION_VALUES.test(pairValue.trim())) return false;
+  }
+
+  // Strict explicit-label requirement for Next of Kin, Employer Name, CNIC dates, DOB, Gender, Phones, Branch Code/Name
+  const reqRe = SHARED_STRICT_EXPLICIT_LABEL_KEYS[fk];
+  if (reqRe && !reqRe.test(labelClean)) {
+    return false;
+  }
+  if (fk === "next_of_kin_name" && /\b(relat|relation|relationship|rishta|cnic|nic|contact|mob|phone|address)\b/i.test(labelLow)) {
+    return false;
+  }
+  if (fk === "next_of_kin_relation") {
+    if (/\b(name|cnic|nic|contact|mob|phone|address)\b/i.test(labelLow)) return false;
+    if (/\b(remit|remitter|sender|provider)\b/i.test(`${labelLow} ${secLow}`)) return false;
+  }
+  if (fk === "next_of_kin_cnic" && !/\b(cnic|nic|snic|id)\b/i.test(labelLow)) {
+    return false;
+  }
+  if (fk === "next_of_kin_contact" && (/\bname\b/i.test(labelLow) || !/\b(mob|phone|cell|contact|tel|no|number)\b/i.test(labelLow))) {
+    return false;
+  }
+  if (fk === "mobile_no" && /\b(other|alternate|alt|secondary|additional|2nd|second|extra|residence|res\.?|home|office|work|off\.?|nok|kin|nominee|provider|remitter|fax)\b/i.test(labelLow)) {
+    return false;
+  }
+  if (fk === "nationality" && (/\b(remit|remitter|sender|sending|residence|birth)\b/i.test(`${labelLow} ${secLow}`) || /^country$/i.test(labelLow))) {
+    return false;
+  }
+  if (fk === "place_of_birth" && /\bcountry\b/i.test(labelLow)) {
+    return false;
+  }
+  if (fk === "residence_status" && /\bcountry\b/i.test(labelLow)) {
+    return false;
+  }
+  if (fk === "source_of_income" && /\bfunds?\s+from\b/i.test(labelLow)) {
+    return false;
+  }
+  if (
+    /(employer|business|company|firm|enterprise|shop).*name|name.*(employer|business|company|firm|enterprise|shop)/i.test(fk) &&
+    !/(employer|business|company|firm|enterprise|organization|organisation|shop|office|work|proprietor|کاروبار|ادارہ)/i.test(labelClean)
+  ) {
+    return false;
+  }
+  if (fk === "employer_name" && /\b(address|adress|addr|nature|occupation|type)\b/i.test(labelClean)) {
+    return false;
+  }
+
+  // Hard Title of Account vs Opening Date / Account Number / Job Title / Customer Name separation
+  const isTitleLbl =
+    !/\bjob\s*title\b/i.test(labelClean) &&
+    /\b(title\s+of\s+(the\s+)?account|account\s+title|a\/?c\s+title|act\s+title|عنوان\s*کھاتہ|اکاؤنٹ\s*ٹائٹل)\b|^title$/i.test(labelClean);
+  const isOpeningDateLbl =
+    /\b(account\s+opening\s+date|opening\s+date|date\s+of\s+(account\s+)?opening|a\/?c\s+opening(\s+date)?|acct\s+opening(\s+date)?|date\s+op)\b/i.test(labelClean) ||
+    (/\b(account\s+)?opening\b/i.test(labelClean) && /\bdate\b/i.test(labelClean));
+  const isBareDateLbl = /^(date|dated|print\s*date|form\s*date|application\s*date|تاریخ)$/i.test(labelClean);
+
+  if (fk === "title_of_account") {
+    if (/^(name|customer\s*name|applicant\s*name|full\s*name)$/i.test(labelClean)) return false;
+    if (isOpeningDateLbl || isBareDateLbl) return false;
+    if (/\b(opening|opened|date|dated|birth|dob|issue|expiry|exp|valid|branch|code|job\s*title|cif|cnic|iban|account\s*(no|num|number|#))\b/i.test(labelClean)) {
+      return false;
+    }
+    if (pairValue && (parseFlexibleDate(pairValue) !== null || /^\d{5}-\d{7}-\d$/.test(pairValue.trim()))) {
+      return false;
+    }
+  }
+  if (fk === "opening_date") {
+    if (isTitleLbl) return false;
+    if (/\b(title|name|holder|applicant|customer|branch|officer|manager|account\s*(no|num|number|#)|cif|cnic|iban|type|purpose|currency|status|mode|mandate|birth|dob|issue|expiry|exp|valid|doi|doe|print|joining|incorporation|maturity)\b/i.test(labelClean)) {
+      return false;
+    }
+    // Allow bare "Date" ONLY inside HEADER section (never mid-form or near signatures)
+    if (isBareDateLbl) {
+      if (!/^HEADER$/i.test(pairSection || "") || /^print\s*date$/i.test(labelClean)) return false;
+    } else if (!isOpeningDateLbl) {
+      return false;
+    }
+    if (pairValue && parseFlexibleDate(pairValue) === null) {
+      return false;
+    }
+  }
+
+  // Strict Account Number vs IBAN / Date / CNIC / Title / Opening separation
+  if (fk === "account_number") {
+    if (/\b(opening|opened|date|dated|status|category|level|mode|mandate|instruction|operating|type|title|officer|branch|iban|swift|bic|ntn|tin|cif|cnic)\b/i.test(labelClean) && !/\b(account|acct|acc|a\/?c)\s*(no|num|number|#)\b/i.test(labelClean)) {
+      return false;
+    }
+    if (pairValue) {
+      const pv = pairValue.trim();
+      if (/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/i.test(pv.replace(/\s+/g, ""))) return false;
+      if (parseFlexibleDate(pv) !== null) return false;
+      if (/^\d{5}-\d{7}-\d$/.test(pv)) return false;
+    }
+  }
+
+  // Strict Branch Code vs Branch Name vs Branch Address separation
+  if (fk === "branch_code") {
+    if (/\b(name|address|adress|addr|title|officer|manager|date|iban|swift)\b/i.test(labelClean)) return false;
+    if (pairValue && !/\d/.test(pairValue)) return false;
+  }
+  if (fk === "branch_name") {
+    if (/\b(code|cd|no\.?|number|#|address|adress|addr|officer|manager|date|iban|swift)\b/i.test(labelClean)) return false;
+  }
+  if (fk === "branch") {
+    if (/\b(address|adress|addr|officer|manager|date|iban|swift|phone|contact|email|code|cd)\b/i.test(labelClean)) return false;
+    if (/\b(branch|br\.?)\s*name\b/i.test(labelClean)) return false;
+  }
+
+  // Strict Gender guard: only explicit gender values (NEVER guess)
+  if (fk === "gender" && pairValue && !/^(male|female|m|f|transgender|other|مرد|عورت)$/i.test(pairValue.trim())) {
+    return false;
+  }
+
+  // Never pull Next of Kin / Employer / Address / Dates / Family names from Signature Card summary page
+  if (
+    isSigCard &&
+    !SHARED_SS_CARD_EXCLUSIVE_KEYS.has(fk) &&
+    /(next_of_kin|employer|business_address|father|mother|city|address|issue|expiry|birth|dob|occupation|salary|income|religion|marital|nationality)/.test(fk)
+  ) {
+    return false;
+  }
+
+  // Never let bare "Date" / "Dated" / "Print Date" match CNIC Issue or Expiry Date
+  if (
+    isBareDateLbl &&
+    /(issue|expiry|birth|dob)/.test(fk)
+  ) {
+    return false;
+  }
+
+  // Strict CNIC Issue / Expiry / Validity vs Name, CNIC Number, and DOB separation
+  const isIssueLbl = /\b(issue|issued|issuance|doi|d\.o\.i\.?|اجراء)\b/i.test(labelClean) && !/\b(expir|exp|valid|doe|d\.o\.e)\b/i.test(labelClean);
+  const isExpiryLbl = /\b(expir\w*|exp|valid\s*(?:till|upto|until)|validity|doe|d\.o\.e\.?|تنسیخ|میعاد)\b/i.test(labelClean) && !/\b(issue|issued|issuance|doi|d\.o\.i)\b/i.test(labelClean);
+  const isDobLbl = /\b(date\s+of\s+birth|d\.?\s*o\.?\s*b\.?|birth\s*date|birthday|پیدائش)\b/i.test(labelClean) && !/\bplace\b/i.test(labelClean);
+  if ((isIssueLbl || isExpiryLbl) && (fk === "name_as_per_cnic" || fk === "title_of_account" || fk === "full_name" || fk === "identity_no" || fk === "next_of_kin_cnic" || fk === "date_of_birth")) {
+    return false;
+  }
+  if (isIssueLbl && fk === "cnic_expiry_date") return false;
+  if (isExpiryLbl && fk === "cnic_issue_date") return false;
+  if (isDobLbl && (fk === "cnic_issue_date" || fk === "cnic_expiry_date" || fk === "opening_date" || fk === "place_of_birth")) {
+    return false;
+  }
+
+  // Strict Address-kind separation: Present vs Permanent vs Business/Office/Employer/Workplace/Branch
+  const isWorkAddrLbl =
+    /\b(business|bus\.?|company|firm|shop|store|office|employer|work|workplace|factory|commercial|branch|bank)\b/i.test(labelClean) &&
+    /\b(address|adress|addr|پتہ)\b/i.test(labelClean);
+  const isBranchAddrLbl = /\b(branch|bank)\b/i.test(labelClean) && /\b(address|adress|addr|پتہ)\b/i.test(labelClean);
+  const isPermAddrLbl = /\b(permanent|perm\.?|native|مستقل)\b/i.test(labelClean);
+  const isPresentAddrLbl = /\b(present|residential|res\.?|current|mailing|correspondence|موجودہ)\b/i.test(labelClean);
+  const fkIsWorkAddr = /(business|bus|company|firm|shop|store|office|employer|work|workplace|factory|commercial).*address/i.test(fk);
+
+  const isEmailLbl = /\b(email|e-mail|web|url)\b/i.test(labelClean);
+  if (
+    (fk === "present_address" || fk === "present_address_1" || fk === "present_address_2") &&
+    (!/\b(address|adress|addr|پتہ)\b/i.test(labelClean) || isEmailLbl)
+  ) {
+    return false;
+  }
+  if (
+    isWorkAddrLbl &&
+    (fk === "present_address" ||
+      fk === "present_address_1" ||
+      fk === "present_address_2" ||
+      fk === "permanent_address" ||
+      fk === "present_city" ||
+      fk === "permanent_city" ||
+      fk === "email_address" ||
+      fk === "branch" ||
+      fk === "branch_code" ||
+      fk === "branch_name" ||
+      fk === "name_as_per_cnic" ||
+      fk === "title_of_account" ||
+      fk === "employer_name" ||
+      fk === "business_name" ||
+      fk === "name_of_business")
+  ) {
+    return false;
+  }
+  if (fkIsWorkAddr && (!isWorkAddrLbl || isBranchAddrLbl)) {
+    return false;
+  }
+  if (
+    (fk === "present_address" || fk === "present_address_1" || fk === "present_address_2") &&
+    isPermAddrLbl &&
+    !isPresentAddrLbl
+  ) {
+    return false;
+  }
+  if (fk === "permanent_address" && isPresentAddrLbl && !isPermAddrLbl) {
+    return false;
+  }
+
+  // Never keep occupation words (e.g. "LABOUR", "SERVICES") as an address value
+  if (
+    (fk.includes("address") || /\b(address|adress|addr)\b/.test(ruleDescriptor)) &&
+    pairValue &&
+    BARE_OCCUPATION_RE.test(pairValue.trim())
+  ) {
+    return false;
+  }
+
+  // Never extract bank complaint/helpdesk/support emails as the customer's email address
+  if (
+    (fk === "email_address" || fk.endsWith("_email")) &&
+    pairValue &&
+    SHARED_BANK_SUPPORT_EMAIL_RE.test(pairValue)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+

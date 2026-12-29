@@ -144,6 +144,9 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
   place_of_birth: [
     "place of birth", "pob", "birth place", "birthplace", "city of birth", "jagah paidaish", "جائے پیدائش",
   ],
+  country_of_birth: [
+    "country of birth", "birth country", "country birth",
+  ],
   cnic_issue_date: [
     "cnic issue date", "cnic issue", "issue date", "date of issue", "issued on", "issuance date",
     "doi", "id issue date", "id issue", "اجراء کی تاریخ",
@@ -156,10 +159,12 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
   mobile_no: [
     "mobile", "mobile no", "mobile number", "mob", "mob no", "cell", "cell no", "cell number",
     "phone", "phone no", "phone number", "contact", "contact no", "contact number",
+    "contact no pakistan", "contact no (pakistan)", "contact pakistan",
     "primary phone", "primary mobile", "tel", "telephone", "whatsapp", "whatsapp no", "rabta number", "موبائل", "فون نمبر",
   ],
   alternate_mobile_no: [
     "other phone", "other phone no", "other phone number", "other mobile", "other mobile no", "other number",
+    "contact no (other)", "contact no other", "other contact", "other contact no",
     "alternate phone", "alternate mobile", "alt phone", "alt mobile", "alt contact", "secondary phone",
     "secondary mobile", "additional phone", "additional mobile", "2nd phone", "2nd mobile", "phone 2", "mobile 2",
     "second phone", "second mobile", "extra phone", "دوسرا نمبر", "متبادل نمبر",
@@ -182,25 +187,32 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
   permanent_address: [
     "permanent address", "perm address", "home address", "native address", "mustaqil pata", "مستقل پتہ",
   ],
-  present_city: ["present city", "current city", "city", "town", "municipality", "district", "tehsil", "shehar", "شہر", "ضلع", "تحصیل"],
+  present_city: ["present city", "current city", "city / state", "city state", "city", "town", "municipality", "district", "tehsil", "shehar", "شہر", "ضلع", "تحصیل"],
   permanent_city: ["permanent city", "perm city", "home city"],
   gender: ["gender", "sex", "jins", "جنس"],
   religion: ["religion", "faith", "creed", "mazhab", "مذہب"],
   marital_status: ["marital status", "married", "civil status", "izdawaji haisiyat", "ازدواجی حیثیت"],
   nationality: ["nationality", "citizenship", "country of citizenship", "shehriyat", "شہریت"],
   residence_status: ["residence status", "residency", "resident status", "residential status", "رہائشی حیثیت"],
+  country_of_residence: ["country of residence", "residence country", "country of stay", "residing country"],
   occupation: [
     "occupation", "occ", "profession", "job", "employment type", "vocation",
     "nature of business", "nature of customer business", "nature of customer's business", "pesha", "پیشہ",
   ],
   employer_name: [
-    "employer name", "employer", "company name", "company", "organization", "org name", "workplace", "office name", "آجر کا نام",
+    "employer name", "employer", "name of customer's business", "name of customer business",
+    "customer business name", "business name", "name of business", "company name", "company",
+    "organization", "org name", "workplace", "office name", "آجر کا نام",
   ],
-  designation: ["designation", "desig", "rank", "post", "job title", "position", "grade", "role", "عہدہ"],
-  department: ["department", "dept", "division", "section", "محکمہ"],
+  designation: ["designation", "desig", "rank", "post", "job title", "position", "role", "عہدہ"],
+  department: ["department", "parent department", "dept", "division", "section", "محکمہ"],
+  present_department: ["present dept / posting", "present dept", "present department", "place of posting", "posting"],
+  employee_no: ["cmc / employee no", "employee no", "employee number", "cmc no", "cmc", "service no"],
+  public_servant_bs_grade: ["public servant bs grade", "bs grade", "bps grade", "bps", "pay scale"],
   monthly_income: [
     "monthly income", "income", "salary", "monthly salary", "gross income", "annual income",
-    "estimated income", "expected turnover", "remuneration", "emoluments", "earnings", "mahana amadni", "tankhwa", "آمدنی",
+    "estimated income", "expected monthly turnover", "expected turnover", "monthly turnover",
+    "remuneration", "emoluments", "earnings", "mahana amadni", "tankhwa", "آمدنی",
   ],
   business_address: [
     "business address", "bus address", "bus. address", "office address", "employer address",
@@ -208,7 +220,8 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
     "address of employer", "کاروباری پتہ", "دفتر کا پتہ",
   ],
   account_type: [
-    "account type", "type of account", "product", "product name", "scheme", "acc type", "a/c type",
+    "account type", "type of account", "account type / product choosen", "product choosen", "product chosen",
+    "product", "product name", "scheme", "acc type", "a/c type",
     "asaan account", "assan account", "current account", "saving account", "savings account", "اکاؤنٹ کی قسم",
   ],
   currency: ["currency", "ccy", "curr", "account currency", "کرنسی"],
@@ -235,6 +248,7 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
   funds_provider_address: ["address of funds provider", "adress of funds provider", "funds provider address", "provider address"],
   funds_provider_mobile: ["mobile of funds provider", "phone of funds provider", "funds provider mobile", "funds provider phone", "provider contact"],
   funds_provider_capacity: ["in capacity of", "capacity of funds provider", "provider capacity", "capacity"],
+  funds_provider_relation: ["relation with funds provider", "relationship with funds provider", "funds provider relation", "funds provider relationship"],
   funds_from: ["funds from", "fund from"],
   debit_card: ["debit card", "atm card", "atm", "card preference", "card type"],
   name_on_debit_card: ["name on debit card", "card name", "name on card"],
@@ -263,7 +277,7 @@ const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["mobile", "cell", "phone", "tel", "telephone", "fax", "contact"], ["email", "mail", "cnic", "nic", "passport", "iban", "ntn", "tin"]],
   [["swift", "bic"], ["iban", "account", "cnic", "mobile", "phone"]],
   [["ntn", "tin"], ["iban", "account", "mobile", "phone", "cnic", "passport"]],
-  [["residence", "residency", "resident", "residential"], ["country", "nationality", "citizenship"]],
+  [["residency", "resident", "residential"], ["country", "nationality", "citizenship"]],
   [["cnic", "nic", "snic", "nicop", "identity", "shanakhti"], ["gender", "sex", "jins", "marital", "religion"]],
   [["signature", "sign", "thumb", "stamp", "witness"], ["account", "title", "name", "type", "branch", "iban", "cnic"]],
   [["business", "company", "firm", "shop", "employer", "organization", "org"], ["title", "father", "mother", "kin", "nominee"]],
@@ -300,6 +314,7 @@ const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["doi"], ["dob", "doe", "pob", "birth", "expiry", "exp", "expired", "expiration", "valid", "validity", "upto", "till", "until"]],
   [["doe", "exp", "expiry", "expired", "expiration", "valid", "validity", "upto", "till", "until"], ["dob", "doi", "pob", "birth", "issue", "issued", "issuance"]],
   [["business", "bus", "company", "firm", "shop", "employer", "office", "work", "workplace", "factory", "commercial", "branch"], ["present", "permanent", "perm", "home", "residential", "res", "mailing", "current", "correspondence"]],
+  [["undertaking", "undertakings", "declaration", "declarations", "disclaimer", "terms"], ["address", "adress", "addr", "provider", "funds", "remitter", "name", "father", "mother", "cnic", "mobile", "phone", "branch", "account"]],
 ];
 
 const GENERIC_HEAD_TOKENS = new Set([

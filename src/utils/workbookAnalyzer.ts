@@ -17,27 +17,72 @@ import { columnIndexToLetter } from "./excelEngine";
 import { analyzeFormSheetContext, extractCellSentenceContext } from "./formContextReader";
 import { explainFieldToLabel } from "./semanticBrain";
 import { normalizeForMatching } from "./urduText";
-import { isAccountTitleLabel, isOpeningDateLabel } from "./validation";
+import {
+  isAccountTitleLabel,
+  isOpeningDateLabel,
+  isPresentAddressLine1Label,
+  isPresentAddressLine2Label,
+} from "./validation";
 
-export const CURRENT_WORKBOOK_ANALYZER_VERSION = 8;
+export const CURRENT_WORKBOOK_ANALYZER_VERSION = 10;
 
 export const FIELD_SECTION_ORDER: readonly string[] = [
-  "Account Details",
-  "Personal Information",
-  "Identity & CNIC",
-  "Contact & Address",
-  "Employment & Income",
-  "Next of Kin / Nominee",
-  "Funds Provider Info",
-  "Remittance Info",
-  "Branch & Officer",
-  "Other Info",
+  "Customer & Personal Info",
+  "Account & Bank Details",
+  "Remittance & Funds Provider Info",
 ];
 
 /**
- * Returns which sections should be auto-selected & expanded by default
- * for a given Account Packet Type, keeping secondary entity sections
- * (Funds Provider Info & Remittance Info) strictly optional/locked on single accounts.
+ * Consolidates fine-grained internal labels/tags into 2–3 broad, scannable UI sections
+ * (Customer & Personal Info, Account & Bank Details, Remittance & Funds Provider Info)
+ * so tables never fragment into tiny 2–3 row blocks.
+ */
+export function consolidateUiSection(
+  rawSection: string,
+  fieldKey: string,
+  header = ""
+): string {
+  const rawLow = (rawSection || "").toLowerCase();
+  const fk = (fieldKey || "").toLowerCase();
+  const h = (header || "").toLowerCase();
+
+  if (
+    rawLow.includes("remit") ||
+    rawLow.includes("funds provider") ||
+    rawLow.includes("provider") ||
+    /^(remitter_|remittance_|funds_provider_|funds_from$)/.test(fk) ||
+    /\b(remitter|remittance|e[\s-]*remit|sender\s+name|funds?\s*provider|in\s+capacity\s+of|funds?\s+from)\b/.test(
+      h
+    )
+  ) {
+    if (/\bsource\s+of\s+funds?\b/.test(h) && !/\bprovider\b/.test(h)) {
+      return "Customer & Personal Info";
+    }
+    return "Remittance & Funds Provider Info";
+  }
+
+  if (
+    rawLow.includes("account") ||
+    rawLow.includes("branch") ||
+    rawLow.includes("bank") ||
+    rawLow.includes("other") ||
+    /(account_type|account_number|title_of_account|mandate|operating_instruction|mode_of_operation|currency|opening_date|cif_no|iban|cheque_book|debit_card|name_on_debit_card|sms_alert|e_statement|purpose_of_account|product|zakat|fatca|pep|crs|branch|opening_officer|verifier|checker|maker|approv)/.test(
+      fk
+    ) ||
+    /\b(account\s*type|assan|asaan|asan|product|scheme|mandate|mode\s*of\s*operation|operating\s*instruction|title\s*of\s*account|account\s*title|account\s*no|a\/?c\s*no|iban|cif|currency|opening\s*date|cheque|debit\s*card|atm|zakat|fatca|pep|purpose|branch|br\.?\s*code|br\.?\s*name|opening\s*officer|bank\s*name)\b/.test(
+      h
+    )
+  ) {
+    return "Account & Bank Details";
+  }
+
+  return "Customer & Personal Info";
+}
+
+/**
+ * Returns which consolidated sections should be auto-selected & expanded by default
+ * for a given Account Packet Type, keeping secondary entity fields
+ * (Remittance & Funds Provider Info) strictly optional/locked on single accounts.
  */
 export function getAccountSectionPolicy(
   packetType: string,
@@ -47,32 +92,20 @@ export function getAccountSectionPolicy(
   const isRemittance = packetType === "remittance";
   const isJointMinor = packetType === "joint-minor-eos";
   const required = new Set<string>([
-    "Account Details",
-    "Personal Information",
-    "Identity & CNIC",
-    "Contact & Address",
-    "Next of Kin / Nominee",
-    "Branch & Officer",
+    "Customer & Personal Info",
+    "Account & Bank Details",
   ]);
-  const optional = new Set<string>(["Other Info"]);
+  const optional = new Set<string>();
 
   if (
-    packetType === "business" ||
-    packetType === "salaried" ||
-    packetType === "joint-minor-eos" ||
-    packetType === "asaan"
+    isRemittance ||
+    isJointMinor ||
+    hasRemittanceDataInPdf ||
+    hasFundsProviderDataInPdf
   ) {
-    required.add("Employment & Income");
-  }
-  if (isJointMinor || hasFundsProviderDataInPdf) {
-    required.add("Funds Provider Info");
+    required.add("Remittance & Funds Provider Info");
   } else {
-    optional.add("Funds Provider Info");
-  }
-  if (isRemittance || hasRemittanceDataInPdf) {
-    required.add("Remittance Info");
-  } else {
-    optional.add("Remittance Info");
+    optional.add("Remittance & Funds Provider Info");
   }
   return { required, optional };
 }
@@ -136,14 +169,20 @@ export function classifyFieldSection(
     return "Identity & CNIC";
   }
   if (
+    /(country_of_birth|country_of_residence|nationality|residence_status)/.test(fk) ||
+    /\b(country\s+of\s+(birth|residence)|nationality|residence\s+status)\b/.test(h)
+  ) {
+    return "Personal Information";
+  }
+  if (
     /(mobile|phone|cell|tel|fax|email|address|city|tehsil|district|province|country|postal|zip)/.test(fk) ||
-    /\b(mobile|phone|cell|contact|email|e-mail|address|adress|city|tehsil|district|province|postal|zip)\b/.test(h)
+    /\b(mobile|phone|cell|contact|email|e-mail|address|adress|city|state|tehsil|district|province|postal|zip)\b/.test(h)
   ) {
     return "Contact & Address";
   }
   if (
-    /(occupation|employer|business|designation|department|income|salary|turnover|source_of|work_|office_|employment|nature_of_business)/.test(fk) ||
-    /\b(occupation|profession|employer|business|company|shop|firm|designation|department|salary|income|turnover|source\s+of\s+(income|funds?)|employment)\b/.test(h)
+    /(occupation|employer|business|designation|department|present_department|employee_no|public_servant|income|salary|turnover|source_of|work_|office_|employment|nature_of_business)/.test(fk) ||
+    /\b(occupation|profession|employer|business|company|shop|firm|designation|department|dept|posting|employee|cmc|servant|grade|salary|income|turnover|source\s+of\s+(income|funds?)|employment)\b/.test(h)
   ) {
     return "Employment & Income";
   }
@@ -437,17 +476,53 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
     /\b(funds?\s*provider|provider|beneficial\s*owner|third\s*party|mandate\s*holder|authorized\s*person|guarantor|introducer|in\s+capacity\s+of|funds?\s+from)\b/.test(low);
   const fkIsProvider = /(provider|beneficial|funds_provider|funds_from|guardian)/.test(fk);
   if (isFundsProvider && !fkIsProvider) {
-    score -= 85;
+    score -= 95;
   }
   if (!isFundsProvider && fkIsProvider) {
-    score -= 75;
+    if (/^(relation|relationship|rishta)$/.test(low) && fk === "funds_provider_relation") {
+      score -= 8;
+    } else {
+      score -= 90;
+    }
+  }
+  // Never match "funds from" <-> "source of income" / "occupation", nor "undertakings" <-> any data field
+  if (/\bfunds?\s+from\b/.test(low) && (fk === "source_of_income" || fk === "occupation")) {
+    score -= 95;
+  }
+  if (/\bsource\s+of\s+(income|funds?)\b/.test(low) && fk === "funds_from") {
+    score -= 95;
+  }
+  if (/\b(undertaking|undertakings|declaration|terms\s+and\s+conditions|disclaimer)\b/.test(low) && !fk.includes("undertaking") && !fk.includes("declaration")) {
+    score -= 100;
   }
   // "source of fund" vs "nature of business" / "occupation"
   if (/\bsource\s+of\s+funds?\b/.test(low) && fk === "occupation") {
     score -= 10; // Softly prefer source_of_income / source_of_funds if present
   }
-  if (/\bnature\s+of\s+(customer'?s?\s+)?business\b/.test(low) && (fk === "name_as_per_cnic" || fk === "title_of_account" || fk === "full_name")) {
-    score -= 90;
+  // "Name of Customer's business" / "Business Name" -> employer_name (NOT occupation / nature of business!)
+  const isCustBusinessName =
+    /\bname\s+of\s+(the\s+)?(customer'?s?\s+)?(business|company|firm|employer|enterprise|organization)\b|\b(business|company|employer)\s+name\b/.test(low) &&
+    !/\bnature\b/.test(low) &&
+    !/\baddress|adress|addr\b/.test(low);
+  if (isCustBusinessName) {
+    if (fk === "employer_name" || fk === "business_name") score += 32;
+    if (fk === "occupation" || fk === "business_address" || fk === "employer_address" || fk === "name_as_per_cnic" || fk === "title_of_account") {
+      score -= 95;
+    }
+  }
+  // "Nature of Customer's Business" / "Profession / Occupation" -> occupation
+  if (/\bnature\s+of\s+(customer'?s?\s+)?business\b/.test(low) || /\bprofession\b.*\boccupation\b|\boccupation\b.*\bprofession\b/.test(low)) {
+    if (fk === "occupation") score += 28;
+    if (fk === "employer_name" || fk === "business_name" || fk === "name_as_per_cnic" || fk === "title_of_account" || fk === "full_name") {
+      score -= 90;
+    }
+  }
+  // Address line 1 / Address line 2 -> present_address_1 / present_address_2
+  if (/\baddress\s*line\s*1\b/.test(low) && !/\b(business|permanent|office|employer|branch)\b/.test(low)) {
+    if (fk === "present_address_1") score += 28;
+  }
+  if (/\baddress\s*line\s*2\b/.test(low) && !/\b(business|permanent|office|employer|branch)\b/.test(low)) {
+    if (fk === "present_address_2") score += 28;
   }
   // Address line 1 / Address line 2 / Business address / Mailing address vs City / Tehsil / District
   const isFullAddressLabel =
@@ -555,6 +630,9 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
       score -= 95;
     }
   }
+  if (isKin && /\bname\b/.test(low) && (fk === "next_of_kin_relation" || fk === "remitter_relationship")) {
+    score -= 95;
+  }
   if (isKin && !fkIsKin) score -= 75;
   if (!isKin && fkIsKin && !(isBareRelationship && fk === "next_of_kin_relation")) score -= 75;
   // Mandate of Account / Mode of Operation / Operating Instructions MUST NEVER map to Title of Account, Name, Date, or Account No
@@ -581,6 +659,12 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   // Remittance / e-Remittance must NOT hijack email_address, purpose_of_account, occupation, or customer names
   if (/(e[\s-]*remit|remittance|remitter)/i.test(low) && !/(remit|remittance|remitter)/.test(fk)) {
     score -= 95;
+  }
+  if (/(nationality|citizenship)/i.test(low) && /(remitter|country)/.test(fk) && fk !== "nationality") {
+    score -= 95;
+  }
+  if (/^(country|sending\s*country)$/i.test(low) && fk === "nationality") {
+    score -= 80;
   }
   if (/\bremitter(\s*name)?\b/.test(low) && (fk === "remitter_name" || fk === "excel_remitter_name")) {
     score += 28;
@@ -625,12 +709,31 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
     score -= 95;
   }
 
-  // Place of Birth vs Date of Birth vs Present City vs CNIC
-  const isPobLabel = /\b(place\s+of\s+birth|birth\s*place|birth\s*city|pob|city\s+of\s+birth)\b/.test(low);
-  if (isPobLabel && (fk === "date_of_birth" || fk === "present_city" || fk === "permanent_city" || fk === "identity_no" || fk === "present_address")) {
-    score -= 90;
+  // Country of Birth vs Place of Birth vs Country of Residence vs Nationality vs Residence Status
+  const isCountryOfBirthLbl = /\b(country\s+of\s+birth|birth\s*country|country\s+birth)\b/.test(low);
+  if (isCountryOfBirthLbl) {
+    if (fk === "country_of_birth") score += 32;
+    if (fk === "place_of_birth" || fk === "country_of_residence" || fk === "nationality" || fk === "remitter_country" || fk === "present_city") {
+      score -= 95;
+    }
   }
-  if (isPobLabel && fk === "place_of_birth") score += 20;
+  const isCountryOfResidenceLbl = /\b(country\s+of\s+residence|residence\s+country|country\s+of\s+stay|residing\s+country)\b/.test(low);
+  if (isCountryOfResidenceLbl) {
+    if (fk === "country_of_residence") score += 32;
+    if (fk === "residence_status" || fk === "nationality" || fk === "country_of_birth" || fk === "remitter_country" || fk === "present_address") {
+      score -= 95;
+    }
+  }
+  if (/\bresidence\s+status\b|\bresidential\s+status\b|\bresident\s+status\b/.test(low) && fk === "country_of_residence") {
+    score -= 95;
+  }
+
+  // Place of Birth vs Date of Birth vs Present City vs CNIC vs Country of Birth
+  const isPobLabel = /\b(place\s+of\s+birth|birth\s*place|birth\s*city|pob|city\s+of\s+birth)\b/.test(low);
+  if (isPobLabel && (fk === "date_of_birth" || fk === "present_city" || fk === "permanent_city" || fk === "identity_no" || fk === "present_address" || fk === "country_of_birth")) {
+    score -= 95;
+  }
+  if (isPobLabel && fk === "place_of_birth") score += 24;
 
   // CNIC / Identity No (without issue/expiry/date/name) vs City / Place / Dates / Account# / CIF
   const isBareCnic =
@@ -641,6 +744,7 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
     (fk === "present_city" ||
       fk === "permanent_city" ||
       fk === "place_of_birth" ||
+      fk === "country_of_birth" ||
       fk === "cnic_issue_date" ||
       fk === "cnic_expiry_date" ||
       fk === "date_of_birth" ||
@@ -656,24 +760,30 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   }
   if (isBareCnic && fk === "identity_no") score += 20;
 
-  // City / District / Tehsil / Town vs CNIC / Address / Name / Title / POB
+  // City / State / District / Tehsil / Town vs Permanent City / CNIC / Address / Name / Title / POB
   const isCityOnlyLabel =
-    /\b(city|district|tehsil|town|shehar|distt)\b/.test(low) &&
+    /\b(city|state|district|tehsil|town|shehar|distt)\b/.test(low) &&
     !/(address|adress|birth|pob|place\s+of\s+birth|street|house|mohallah|plot|road|sector|branch|bank)/.test(low);
-  if (
-    isCityOnlyLabel &&
-    (fk === "identity_no" ||
+  if (isCityOnlyLabel) {
+    if (!/\b(permanent|perm\.?|native)\b/.test(low)) {
+      if (fk === "present_city") score += 22;
+      if (fk === "permanent_city") score -= 45;
+    }
+    if (
+      fk === "identity_no" ||
       fk === "present_address" ||
       fk === "permanent_address" ||
       fk === "business_address" ||
       fk === "name_as_per_cnic" ||
       fk === "title_of_account" ||
       fk === "place_of_birth" ||
+      fk === "country_of_birth" ||
       fk === "account_number" ||
       fk === "mobile_no" ||
-      fk === "email_address")
-  ) {
-    score -= 95;
+      fk === "email_address"
+    ) {
+      score -= 95;
+    }
   }
 
   // Account Number vs CIF vs CNIC vs Mobile
@@ -682,12 +792,38 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
     score -= 85;
   }
 
-  // Income / Salary / Turnover vs Source of Income / Name / Address
-  if (/\b(monthly\s*income|annual\s*income|salary|gross\s*income|turnover)\b/.test(low) && !/source/.test(low) && (fk === "source_of_income" || fk === "occupation" || fk === "name_as_per_cnic" || fk === "title_of_account")) {
-    score -= 80;
+  // Govt Service fields: Public Servant BS Grade, CMC / Employee No., Parent Department, Present Dept / Posting
+  if (/\b(public\s*servant|bs\s*grade|bps)\b/.test(low)) {
+    if (fk === "public_servant_bs_grade") score += 32;
+    else score -= 85;
+  }
+  if (/\b(cmc|employee\s*(no|num|number|#))\b/.test(low)) {
+    if (fk === "employee_no") score += 32;
+    if (fk === "account_number" || fk === "identity_no" || fk === "cif_no" || fk === "employer_name") score -= 95;
+  }
+  if (/\bparent\s+department\b/.test(low)) {
+    if (fk === "department") score += 28;
+    if (fk === "present_department") score -= 75;
+  }
+  if (/\b(present\s+dept|posting|place\s+of\s+posting)\b/.test(low)) {
+    if (fk === "present_department") score += 32;
+    if (fk === "department" || fk === "present_address" || fk === "present_city") score -= 85;
+  }
+
+  // Income / Salary / Expected Monthly Turnover vs Source of Income / Name / Address
+  if (/\b(monthly\s*income|annual\s*income|salary|gross\s*income|turnover)\b/.test(low) && !/source/.test(low)) {
+    if (fk === "monthly_income") score += 24;
+    if (fk === "source_of_income" || fk === "occupation" || fk === "name_as_per_cnic" || fk === "title_of_account") {
+      score -= 85;
+    }
   }
   if (/\bsource\s+of\s+(income|funds?)\b/.test(low) && (fk === "monthly_income" || fk === "name_as_per_cnic" || fk === "title_of_account")) {
     score -= 85;
+  }
+
+  // Account Type / Product Choosen
+  if (/\b(account\s*type|product\s*choosen|product\s*chosen|type\s*of\s*account)\b/.test(low)) {
+    if (fk === "account_type") score += 26;
   }
 
   // Marital Status / Gender / Religion / Nationality / Zakat / FATCA / PEP isolated from Names, Titles, CNIC, Address
@@ -855,8 +991,11 @@ export function applyAntiSwapPenalty(rawLabel: string, fieldKey: string, baseSco
   // Phone number disambiguation: keep Other/Alternate, Residence/Landline, and Office phones separate from primary mobile_no
   const isPhoneWord = /\b(phone|mobile|mob|cell|tel|telephone|contact|number|no)\b/.test(low);
   if (isPhoneWord && /\b(other|alternate|alt|secondary|additional|2nd|second|extra|backup)\b/.test(low)) {
-    if (fk === "alternate_mobile_no") score += 28;
+    if (fk === "alternate_mobile_no") score += 30;
     if (fk === "mobile_no" || fk === "residence_phone" || fk === "office_phone") score -= 95;
+  } else if (/\bcontact\s*no\.?\s*\(?pakistan\)?/i.test(low)) {
+    if (fk === "mobile_no") score += 30;
+    if (fk === "alternate_mobile_no" || fk === "country_of_residence" || fk === "nationality") score -= 95;
   }
   if (/\b(residence|residential|res|home|landline|ptcl)\b/.test(low) && /\b(phone|tel|telephone|no|number|contact|landline|ptcl)\b/.test(low)) {
     if (fk === "residence_phone") score += 28;
@@ -1110,6 +1249,29 @@ function detectVerticalKeyValueSheet(
   }
   const colStats = new Map<number, CandidateColStats>();
 
+  const HINT_WORD_RE =
+    /\b(name|cnic|nic|account|title|address|adress|father|mother|husband|business|bus\.?|workplace|office|source|fund|funds|provider|relation|capacity|branch|mobile|phone|contact|email|dob|d\.o\.b|doi|doe|valid|validity|expir|exp|issue|birth|gender|city|state|district|tehsil|cif|occupation|profession|salary|income|turnover|expected|designation|employer|nominee|kin|religion|marital|nationality|passport|ntn|grade|servant|bs|bps|employee|cmc|posting|dept|department|parent|present|mandate|choosen|chosen|residence|country|product|type)\b/i;
+
+  const isCellLabelLike = (txt: string, suggConf?: number): boolean => {
+    if (!txt || txt.length < 2 || txt.length > 64) return false;
+    if (/^[\d.,/\-:+\s]+$/.test(txt)) return false;
+    if (isSectionDividerText(txt)) return false;
+    if (/[:：]\s*$/.test(txt) || HINT_WORD_RE.test(txt)) return true;
+    const conf = suggConf ?? suggestFieldKeyForLabel(txt, template, customSynonyms).confidence;
+    return conf >= 64;
+  };
+
+  interface RawLabelCandidate {
+    addr: string;
+    r: number;
+    c: number;
+    endCol: number;
+    rawText: string;
+    suggestion: { fieldKey: string; confidence: number };
+  }
+  const rawLabelCandidates: RawLabelCandidate[] = [];
+  const labelCountsByCol = new Map<number, Set<string>>();
+
   for (const addr of Object.keys(ws)) {
     if (addr.startsWith("!")) continue;
     const cell = ws[addr] as XLSX.CellObject | undefined;
@@ -1125,6 +1287,29 @@ function detectVerticalKeyValueSheet(
     // Skip full-width merged title banner rows (allow labels merged across 2-3 narrow columns)
     if (endCol - c >= 4) continue;
 
+    const suggestion = suggestFieldKeyForLabel(rawText, template, customSynonyms);
+    if (!isCellLabelLike(rawText, suggestion.confidence)) continue;
+
+    rawLabelCandidates.push({ addr, r, c, endCol, rawText, suggestion });
+    let set = labelCountsByCol.get(c);
+    if (!set) {
+      set = new Set<string>();
+      labelCountsByCol.set(c, set);
+    }
+    set.add(rawText.replace(/[:：]\s*$/, "").trim().toLowerCase());
+  }
+
+  // Columns with >= 3 distinct stacked labels are independent label blocks (e.g. Col D and Col G on side-by-side sheets).
+  // Never let a left label column's blank-row scan jump across empty columns into another label block!
+  const stackedLabelCols = new Set<number>();
+  for (const [colIdx, lblSet] of labelCountsByCol.entries()) {
+    if (lblSet.size >= 3) {
+      stackedLabelCols.add(colIdx);
+    }
+  }
+
+  for (const cand of rawLabelCandidates) {
+    const { addr, r, c, endCol, rawText, suggestion } = cand;
     let valueCol = endCol + 1;
     if (valueCol > maxC + 4) continue;
     let valueAddr = XLSX.utils.encode_cell({ r, c: valueCol });
@@ -1135,11 +1320,15 @@ function detectVerticalKeyValueSheet(
         : "";
 
     // Scan right across pure separator cells (":", "=", "-") or blank spacer columns (up to +5 cols)
-    // to find the actual value slot for wide/formatted vertical Data sheets (e.g. A1:C1 merged, D1 blank, E1 value)
+    // to find the actual value slot for wide/formatted vertical Data sheets (e.g. A1:C1 merged, D1 blank, E1 value),
+    // while strictly stopping BEFORE entering any independent stacked label column (such as Col D -> E -> blank F -> Col G).
     if (!valCell?.f && (valText === "" || isSeparatorOnlyText(valText))) {
       for (let step = 1; step <= 5; step++) {
         const candCol = endCol + step;
         if (candCol > maxC + 4) break;
+        if (step > 1 && stackedLabelCols.has(candCol)) {
+          break;
+        }
         const candAddr = XLSX.utils.encode_cell({ r, c: candCol });
         const candCell = ws[candAddr] as XLSX.CellObject | undefined;
         const candTxt =
@@ -1149,7 +1338,6 @@ function detectVerticalKeyValueSheet(
         if (!candCell?.f && (candTxt === "" || isSeparatorOnlyText(candTxt))) {
           continue;
         }
-        // After a separator cell, accept any non-separator cell; after blank spacer columns, ensure it's not another form's label block
         const afterSeparator = step > 1 && isSeparatorOnlyText(valText);
         const rightNeighbor = ws[XLSX.utils.encode_cell({ r, c: candCol + 1 })] as XLSX.CellObject | undefined;
         const rightNeighborHasVal = Boolean(
@@ -1162,7 +1350,9 @@ function detectVerticalKeyValueSheet(
         const candLooksLikeSeparateLabel =
           !afterSeparator &&
           Boolean(candTxt) &&
-          (/[:：]\s*$/.test(candTxt) ||
+          (isSectionDividerText(candTxt) ||
+            /[:：]\s*$/.test(candTxt) ||
+            (step > 1 && isCellLabelLike(candTxt)) ||
             (rightNeighborHasVal &&
               suggestFieldKeyForLabel(candTxt, template, customSynonyms).confidence >= 84));
         if (!candLooksLikeSeparateLabel) {
@@ -1177,18 +1367,8 @@ function detectVerticalKeyValueSheet(
 
     const isFormulaVal = Boolean(valCell?.f);
 
-    // Value cell should NOT look like a trailing-colon label, separator, OR another banking label
-    // (prevents e.g. "Place of Birth | CNIC" from picking the "CNIC" label cell as a value slot!)
+    // Value cell should NOT look like a trailing-colon label or separator
     if (valText && (/[:：]\s*$/.test(valText) || isSeparatorOnlyText(valText))) continue;
-
-    const hasColon = /[:：]\s*$/.test(rawText);
-    const hasHintWord =
-      /\b(name|cnic|nic|account|title|address|adress|father|mother|husband|business|bus\.?|workplace|office|source|fund|funds|provider|relation|capacity|branch|mobile|phone|email|dob|d\.o\.b|doi|doe|valid|validity|expir|exp|issue|birth|gender|city|district|tehsil|cif|occupation|salary|income|designation|employer|nominee|kin|religion|marital|nationality|passport|ntn)\b/i.test(
-        rawText
-      );
-    const suggestion = suggestFieldKeyForLabel(rawText, template, customSynonyms);
-    const looksLikeLabel = suggestion.confidence >= 64 || hasColon || hasHintWord;
-    if (!looksLikeLabel) continue;
 
     if (!isFormulaVal && valText && valText.length >= 2 && valText.length <= 42) {
       const valAsLabel = suggestFieldKeyForLabel(valText, template, customSynonyms);
@@ -1319,7 +1499,7 @@ function detectVerticalKeyValueSheet(
   let ctxBlock: "" | "remitter" | "funds_provider" | "nok" = "";
   for (const col of columns) {
     const r = col.rowNumber ?? 0;
-    if (col.index !== activeCol || (prevRow > 0 && r - prevRow >= 2)) {
+    if (col.index !== activeCol || (prevRow > 0 && r - prevRow >= 4)) {
       ctxBlock = "";
       activeCol = col.index;
     }
@@ -1397,7 +1577,7 @@ function detectVerticalKeyValueSheet(
     }
     // Reset secondary block context on clear primary/account/branch headers
     if (
-      /\b(account\s*type|assan|asaan|current\s*account|saving\s*account|product|mandate|title\s*of|customer\s*name|applicant\s*name|branch|cnic\s*issue|cnic\s*expiry|opening\s*date|email|date\s*of\s*birth|occupation|employer)\b/.test(hLow)
+      /\b(account\s*type|assan|asaan|asan|current\s*account|saving\s*account|product|mandate|title\s*of|customer\s*name|applicant\s*name|branch|cnic\s*issue|cnic\s*expiry|opening\s*date|email|date\s*of\s*birth|occupation|employer|iban|cif|source\s*of\s*(fund|income)|undertaking)\b/.test(hLow)
     ) {
       ctxBlock = "";
     }
@@ -1443,6 +1623,9 @@ function detectVerticalKeyValueSheet(
       } else if (/^(in\s+capacity\s+of|capacity)$/.test(hLow)) {
         col.mappedFieldKey = "funds_provider_capacity";
         col.confidence = Math.max(col.confidence, 92);
+      } else if (/^(relationship|relation|rishta)$/.test(hLow)) {
+        col.mappedFieldKey = "funds_provider_relation";
+        col.confidence = Math.max(col.confidence, 92);
       } else if (/^funds?\s+from$/.test(hLow)) {
         col.mappedFieldKey = "funds_from";
         col.confidence = Math.max(col.confidence, 92);
@@ -1487,12 +1670,20 @@ function detectVerticalKeyValueSheet(
           col.confidence = Math.max(col.confidence, 90);
         }
       }
+      // Keep Present Address Line 1 and Address Line 2 cleanly separated even before dynamic template sync
+      if (isPresentAddressLine1Label(col.header)) {
+        col.mappedFieldKey = "present_address_1";
+        col.confidence = 99;
+      } else if (isPresentAddressLine2Label(col.header)) {
+        col.mappedFieldKey = "present_address_2";
+        col.confidence = 99;
+      }
       col.section = classifyFieldSection(col.mappedFieldKey, col.header);
     }
   }
 
-  // Re-sort by row order then column order for clean display
-  columns.sort((a, b) => (a.rowNumber ?? 0) - (b.rowNumber ?? 0) || a.index - b.index);
+  // Keep each vertical label block top-to-bottom (Col D top-to-bottom, then Col G top-to-bottom)
+  columns.sort((a, b) => a.index - b.index || (a.rowNumber ?? 0) - (b.rowNumber ?? 0));
 
   const distinctAll = new Set<string>();
   const distinctMappedAll = new Set<string>();
@@ -2192,11 +2383,12 @@ export async function analyzeExcelWorkbook(
           else if (/^(address|adress|addr)$/.test(hLowRef) || (slotHint === "address" && !mappedFieldKey)) { mappedFieldKey = "funds_provider_address"; aiFormCorrected = true; }
           else if (/^(mobile|phone|cell|contact|tel)(\s*no|\s*number)?$/.test(hLowRef) || (slotHint === "mobile" && !mappedFieldKey)) { mappedFieldKey = "funds_provider_mobile"; aiFormCorrected = true; }
           else if (/^(in\s+capacity\s+of|capacity)$/.test(hLowRef) || (slotHint === "capacity" && !mappedFieldKey)) { mappedFieldKey = "funds_provider_capacity"; aiFormCorrected = true; }
+          else if (/^(relationship|relation|rishta)$/.test(hLowRef) || (slotHint === "relationship" && !mappedFieldKey)) { mappedFieldKey = "funds_provider_relation"; aiFormCorrected = true; }
           else if (/^funds?\s+from$/.test(hLowRef) || (slotHint === "funds_from" && !mappedFieldKey)) { mappedFieldKey = "funds_from"; aiFormCorrected = true; }
         } else if (allNok && !mappedFieldKey) {
           if (/^(name|full\s*name)$/.test(hLowRef) || slotHint === "name") { mappedFieldKey = "next_of_kin_name"; aiFormCorrected = true; }
           else if (/^(cnic|snic|nic|id(\s*no|\s*number|\s*card)?)$/.test(hLowRef) || slotHint === "cnic") { mappedFieldKey = "next_of_kin_cnic"; aiFormCorrected = true; }
-          else if (/^(relationship|relation|rishta)$/.test(hLowRef) || slotHint === "relationship") { mappedFieldKey = "next_of_kin_relationship"; aiFormCorrected = true; }
+          else if (/^(relationship|relation|rishta)$/.test(hLowRef) || slotHint === "relationship") { mappedFieldKey = "next_of_kin_relation"; aiFormCorrected = true; }
           else if (/^(mobile|phone|cell|contact|tel)(\s*no|\s*number)?$/.test(hLowRef) || slotHint === "mobile") { mappedFieldKey = "next_of_kin_contact"; aiFormCorrected = true; }
         }
       }

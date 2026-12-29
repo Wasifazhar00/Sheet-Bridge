@@ -284,38 +284,23 @@ export async function clearAllSavedWorkspaceData(existingProfileIds: string[] = 
 }
 
 /**
- * Runs once on upgrade so stale/cached workbooks from earlier versions are purged
- * and the app opens clean with no pre-loaded Excel sheets or example rows.
- * Subsequent fresh uploads persist normally.
+ * Guarantees the application always launches clean and clear with zero saved customer
+ * data from prior sessions, ready for fresh PDF and Excel uploads.
  */
-export function runOneTimeCleanStartIfNeeded(): boolean {
+export function runPrivacyCleanWorkspaceOnBoot(): void {
   try {
-    if (localStorage.getItem(CLEAN_START_FLAG_KEY) === "1") return false;
-    const rawProfiles = localStorage.getItem(PROFILES_KEY);
-    const ids: string[] = [];
-    if (rawProfiles) {
-      try {
-        const parsed = JSON.parse(rawProfiles);
-        if (Array.isArray(parsed)) {
-          for (const p of parsed) {
-            if (p && typeof p.id === "string") ids.push(p.id);
-          }
-        }
-      } catch {
-        // Ignore
-      }
-    }
     for (const key of WORKSPACE_STORAGE_KEYS) {
       localStorage.removeItem(key);
     }
-    localStorage.setItem(CLEAN_START_FLAG_KEY, "1");
     void wipeIndexedDbWorkbooks();
-    const desktop = getDesktopVaultApi();
-    if (desktop?.isElectron && typeof desktop.deleteWorkingCopy === "function") {
-      for (const id of ids) {
-        void desktop.deleteWorkingCopy(id).catch(() => {});
-      }
-    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function runOneTimeCleanStartIfNeeded(): boolean {
+  try {
+    runPrivacyCleanWorkspaceOnBoot();
     return true;
   } catch {
     return false;

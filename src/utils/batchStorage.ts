@@ -16,23 +16,13 @@ export function dehydrateBatchItems(items: BatchQueueItem[]): BatchQueueItem[] {
 }
 
 export function loadBatchItems(): BatchQueueItem[] {
+  // Always start with empty batch queue on application launch for customer privacy
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (x): x is BatchQueueItem =>
-        x &&
-        typeof x === "object" &&
-        typeof x.id === "string" &&
-        typeof x.fileName === "string" &&
-        x.extractedValues &&
-        typeof x.extractedValues === "object"
-    );
+    localStorage.removeItem(STORAGE_KEY);
   } catch {
-    return [];
+    // Ignore storage errors
   }
+  return [];
 }
 
 export function saveBatchItems(items: BatchQueueItem[]): void {
