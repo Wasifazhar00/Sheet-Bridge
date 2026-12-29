@@ -8,6 +8,7 @@ import {
   Upload,
 } from "lucide-react";
 import { usePWAInstall } from "../hooks/usePWAInstall";
+import { APP_VERSION, PORTABLE_EXE_NAME } from "../utils/appVersion";
 
 interface PortableWindowsViewProps {
   templateCount: number;
@@ -65,7 +66,7 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
   }, [isElectron]);
 
   return (
-    <div className="space-y-5 max-w-4xl">
+    <div className="space-y-5 w-full">
       {/* Install as Windows Desktop App */}
       <div className="bg-white border border-[#E2E8F0] rounded-lg p-5">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
@@ -271,7 +272,7 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
         <ol className="text-xs text-[#475569] space-y-1 list-decimal list-inside leading-relaxed">
           <li>Push this project to your GitHub repository using the GitHub panel.</li>
           <li>Open <strong>Actions → Build Portable Windows App</strong> (runs automatically on push to <code className="font-mono">main</code> or manually).</li>
-          <li>Download the <strong>SheetBridge-Windows-Portable</strong> artifact to get <code className="font-mono">SheetBridge-Portable-2.0.0-x64.exe</code>.</li>
+          <li>Download the <strong>SheetBridge-Windows-Portable</strong> artifact to get <code className="font-mono">{PORTABLE_EXE_NAME}</code>.</li>
         </ol>
         <p className="text-[11px] text-[#0C6B41] font-medium pt-1">
           Self-contained privacy: all saved workbooks, learned rules, browser cache, temp print files, and exports are stored strictly inside <code className="font-mono bg-[#EFF7F3] px-1 py-0.5 rounded">SheetBridge-Data</code> right next to the app executable (nothing is saved to <code className="font-mono">C:\Users\...\AppData</code>).
@@ -288,6 +289,8 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
             { keys: "Ctrl + 1 – 8", desc: "Switch between workspace screens" },
             { keys: "Ctrl + S", desc: "Export Master Sheet to Excel (.xlsx)" },
             { keys: "Ctrl + Enter", desc: "Approve current form in Extract view" },
+            { keys: "Ctrl + Z", desc: "Undo last field edit or AI Check fix" },
+            { keys: "Ctrl + F / Esc", desc: "Jump to or clear Pairs/Lines filter" },
             { keys: "Alt + ← / →", desc: "Previous / next PDF in batch queue" },
           ].map((item) => (
             <div key={item.keys} className="flex items-center justify-between gap-3 py-1.5 border-b border-[#F1F5F9]">
@@ -295,6 +298,54 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
               <kbd className="px-2 py-0.5 text-[11px] font-mono font-medium text-[#0F172A] bg-[#F1F5F9] border border-[#E2E8F0] rounded whitespace-nowrap">
                 {item.keys}
               </kbd>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Release History */}
+      <div className="bg-white border border-[#E2E8F0] rounded-lg p-5">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold text-[#0F172A]">
+            Release history
+          </h3>
+          <span className="px-2 py-0.5 text-[11px] font-mono font-medium text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] rounded">
+            Current: v{APP_VERSION}
+          </span>
+        </div>
+        <div className="mt-3 divide-y divide-[#F1F5F9] text-xs">
+          {[
+            {
+              version: "v2.1.4",
+              notes:
+                "Added Ctrl+Z Undo edit shortcut, Ctrl+F / Esc filter shortcuts, saved PDF and Forms Preview zoom preferences, clickable pre-fill warning badge for blank core fields or issues, and automatic core tests in the Windows build workflow.",
+            },
+            {
+              version: "v2.1.3",
+              notes:
+                "Removed panel height caps so Extract PDF and Forms Preview grow smoothly with resizing, added bottom height drag handle to Forms Preview, one-click left-panel collapse/expand, floating toast confirmations, field-edit Undo, clearer spinners, and quick search clear buttons.",
+            },
+            {
+              version: "v2.1.2",
+              notes:
+                "Cleaned up internal preview and Offline AI Check components for easier maintenance, removed duplicate lockfile, and added this release history panel.",
+            },
+            {
+              version: "v2.1.1",
+              notes:
+                "Always-visible Mini Brain Audit status card, automatic version injection across UI and portable installer, stricter security headers, core regression test suite, and optional Windows code signing in CI.",
+            },
+            {
+              version: "v2.1.0",
+              notes:
+                "Fixed CNIC issue/expiry date checks and funds-provider mapping logic, improved dependent vs. self-funded reasoning, added full-width resizable and lockable panels, faster cached Excel form previews, export loading overlays, and strict session-only privacy for customer data.",
+            },
+          ].map((entry) => (
+            <div key={entry.version} className="py-2.5 flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-4">
+              <span className="font-mono font-semibold text-[#0F172A] shrink-0 w-16">
+                {entry.version}
+              </span>
+              <p className="text-[#475569] leading-relaxed">{entry.notes}</p>
             </div>
           ))}
         </div>

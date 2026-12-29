@@ -12,6 +12,7 @@ import {
   FileSpreadsheet,
   FileText,
   GitCompare,
+  Loader2,
   MousePointerClick,
   Plus,
   Scissors,
@@ -19,6 +20,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Undo2,
   Upload,
   Wand2,
   X,
@@ -63,6 +65,7 @@ import {
 } from "../utils/valueComparison";
 import { AiOptionsDrawer } from "./AiOptionsDrawer";
 import { CompareUpdatePanel } from "./CompareUpdatePanel";
+import { OfflineAiCheckPanel } from "./OfflineAiCheckPanel";
 import {
   BottomResizeHandle,
   LayoutLockControls,
@@ -149,6 +152,8 @@ interface ExtractViewProps {
   onDeleteCustomSynonym: (id: string) => void;
   onUndoLastLearn?: () => void;
   canUndoLearn?: boolean;
+  onUndoLastFieldEdit?: () => void;
+  canUndoFieldEdit?: boolean;
   excelSyncedColCount?: number;
   excelMappedKeys?: Set<string>;
   autoSelectExcelOnly?: boolean;
@@ -1056,6 +1061,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   onDeleteCustomSynonym,
   onUndoLastLearn,
   canUndoLearn,
+  onUndoLastFieldEdit,
+  canUndoFieldEdit,
   excelSyncedColCount,
   excelMappedKeys,
   autoSelectExcelOnly = true,
@@ -1080,10 +1087,28 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const highlightBoxRef = useRef<HTMLDivElement>(null);
   const renderSeqRef = useRef(0);
+  const textFilterRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [leftTab, setLeftTab] = useState<"pairs" | "preview" | "text">("pairs");
   const [pageNumber, setPageNumber] = useState(1);
-  const [pdfZoom, setPdfZoom] = useState<"fit" | 100 | 125 | 150>("fit");
+  const [pdfZoom, setPdfZoom] = useState<"fit" | 100 | 125 | 150>(() => {
+    try {
+      const saved = localStorage.getItem("sb_pref_pdf_zoom_v1");
+      if (saved === "100") return 100;
+      if (saved === "125") return 125;
+      if (saved === "150") return 150;
+    } catch {
+      // Ignore storage errors
+    }
+    return "fit";
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("sb_pref_pdf_zoom_v1", String(pdfZoom));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [pdfZoom]);
   const [textFilter, setTextFilter] = useState("");
   const [columnFilter, setColumnFilter] = useState<"all" | "left" | "right">("all");
   const [fieldFilter, setFieldFilter] = useState<"excel" | "all" | "core" | "filled" | "blank" | "issues">(
@@ -1127,6 +1152,23 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     panelHeight: 680,
     locked: false,
   });
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  useEffect(() => {
+    if (!currentPdf) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setLeftCollapsed(false);
+        setLeftTab((prev) => (prev === "preview" ? "pairs" : prev));
+        window.setTimeout(() => {
+          textFilterRef.current?.focus();
+          textFilterRef.current?.select();
+        }, 40);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [currentPdf]);
   const [boxSelectMode, setBoxSelectMode] = useState(false);
   const [dragBoxStart, setDragBoxStart] = useState<{ x: number; y: number } | null>(null);
   const [dragBoxCurr, setDragBoxCurr] = useState<{ x: number; y: number } | null>(null);
@@ -2532,6 +2574,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
           style={isSplitDesktop ? { height: `${splitLayout.panelHeight}px` } : undefined}
         >
           {/* Left Panel: Structured Form Pairs / Page View / Raw Lines */}
+          {!(leftCollapsed && isSplitDesktop) && (
           <div
             className="bg-white border border-[#E2E8F0] rounded-xl flex flex-col min-w-0 min-h-0 overflow-hidden shrink-0"
             style={isSplitDesktop ? { width: `${splitLayout.leftPct}%` } : undefined}
@@ -2827,7 +2870,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
 
                 <div
                   ref={previewScrollRef}
-                  className="flex-1 overflow-auto bg-[#F1F5F9] p-4 flex items-start justify-center min-h-[460px] max-h-[650px]"
+                  className="flex-1 overflow-auto bg-[#F1F5F9] p-4 flex items-start justify-center min-h-[320px]"
                 >
                   {renderError ? (
                     <div className="p-6 text-xs text-[#64748B] text-center">{renderError}</div>
@@ -2874,7 +2917,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       )}
                       {isRenderingPage && (
                         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                          <span className="px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white/95 border border-[#E2E8F0] rounded-md shadow-sm tabular-nums">
+                          <span className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-[#0F172A] bg-white/95 border border-[#E2E8F0] rounded-md shadow-sm tabular-nums">
+                            <Loader2 className="w-3.5 h-3.5 text-[#0C6B41] animate-spin" aria-hidden="true" />
                             Rendering page {pageNumber}...
                           </span>
                         </div>
@@ -3000,18 +3044,36 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 )}
               </div>
             ) : (
-              <div className="flex-1 flex flex-col min-h-[460px] max-h-[650px]">
+              <div className="flex-1 flex flex-col min-h-[320px] min-w-0 overflow-hidden">
                 <div className="px-4 py-2.5 border-b border-[#ECEFF4] flex flex-wrap items-center gap-2">
                   <div className="relative flex-1 min-w-[140px]">
                     <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
                     <input
+                      ref={textFilterRef}
                       type="text"
                       dir="auto"
                       value={textFilter}
                       onChange={(e) => setTextFilter(e.target.value)}
-                      placeholder={leftTab === "pairs" ? "Filter labels or values..." : "Filter lines..."}
-                      className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && textFilter) {
+                          e.preventDefault();
+                          setTextFilter("");
+                        }
+                      }}
+                      placeholder={leftTab === "pairs" ? "Filter labels or values... (Ctrl+F)" : "Filter lines... (Ctrl+F)"}
+                      className="w-full pl-8 pr-7 py-1.5 text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/30"
                     />
+                    {textFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setTextFilter("")}
+                        aria-label="Clear filter"
+                        title="Clear search filter"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#0F172A] p-0.5 rounded"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                   {leftTab === "text" && currentPdf.hasSideBySideColumns && (
                     <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-md shrink-0">
@@ -3113,14 +3175,17 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               </div>
             )}
           </div>
+          )}
 
-          <VerticalSplitHandle
-            containerRef={splitContainerRef}
-            locked={splitLayout.locked}
-            onResizePct={setSplitLeftPct}
-            minPct={20}
-            maxPct={68}
-          />
+          {!(leftCollapsed && isSplitDesktop) && (
+            <VerticalSplitHandle
+              containerRef={splitContainerRef}
+              locked={splitLayout.locked}
+              onResizePct={setSplitLeftPct}
+              minPct={20}
+              maxPct={68}
+            />
+          )}
 
           {/* Right Panel: Clean Extracted Fields with Inline Teach & Remember */}
           <div className="flex-1 sb-surface flex flex-col min-w-0 min-h-0 overflow-hidden">
@@ -3176,6 +3241,9 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     onReset={resetSplitLayout}
                     leftPct={splitLayout.leftPct}
                     panelHeight={splitLayout.panelHeight}
+                    leftCollapsed={leftCollapsed}
+                    onToggleLeftCollapsed={() => setLeftCollapsed((v) => !v)}
+                    collapseLabel="PDF panel"
                   />
                   <div className="sb-seg shrink-0">
                   {((activeWorkbook
@@ -3507,130 +3575,13 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
 
             {/* AI Second-Opinion Audit Findings Panel */}
             {aiAuditResult && (
-              <div className="mx-3 mt-2.5 p-3 bg-[#FAFBFD] border border-[#CBD5E1] rounded-md space-y-2 shrink-0 relative z-[1] max-h-[240px] overflow-y-auto">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2 min-w-0">
-                    <Sparkles className="w-3.5 h-3.5 text-[#0C6B41] mt-0.5 shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <span className="text-xs font-semibold text-[#0F172A] block">
-                        Offline AI Check
-                        <span className="ml-2 font-normal text-[#64748B] tabular-nums">
-                          {aiAuditResult.findings.length}{" "}
-                          {aiAuditResult.findings.length === 1 ? "item" : "items"} · local only
-                        </span>
-                      </span>
-                      <p className="text-[11px] text-[#475569] leading-snug">
-                        {aiAuditResult.verdict}
-                      </p>
-                      {aiAuditResult.humanNarrative && (
-                        <p className="mt-1 text-[11px] font-medium text-[#0C6B41] bg-[#EFF7F3] border border-[#CBE7D8] rounded px-2 py-1 leading-snug">
-                          {aiAuditResult.humanNarrative}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {aiAuditResult.findings.filter(
-                      (f) => f.fieldKey && (f.suggestedValue || f.action === "clear")
-                    ).length > 1 && (
-                      <button
-                        type="button"
-                        onClick={onApplyAllAiSuggestions}
-                        title="Apply every recommended fix and clear action listed below in one click."
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-[#0C6B41] rounded hover:bg-[#095534] transition-colors whitespace-nowrap"
-                      >
-                        <Check className="w-3 h-3" aria-hidden="true" />
-                        Fix all
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={onDismissAiAudit}
-                      title="Hide this Offline AI Check panel. You can run AI Check again anytime."
-                      aria-label="Dismiss AI Check findings"
-                      className="p-1 text-[#64748B] hover:text-[#0F172A] rounded"
-                    >
-                      <X className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-
-                {aiAuditResult.findings.length > 0 && (
-                  <div className="divide-y divide-[#E2E8F0] border-t border-[#E2E8F0] pt-1.5 max-h-[200px] overflow-auto">
-                    {aiAuditResult.findings.map((finding, idx) => {
-                      const fieldLabel =
-                        activeTemplate.fields.find((f) => f.key === finding.fieldKey)?.label ||
-                        finding.fieldKey;
-                      const severityTag =
-                        finding.severity === "error"
-                          ? { label: "Error", cls: "text-[#B91C1C]" }
-                          : finding.severity === "warning"
-                          ? { label: "Review", cls: "text-[#B45309]" }
-                          : { label: "Info", cls: "text-[#0C6B41]" };
-                      return (
-                        <div
-                          key={`${finding.fieldKey}-${idx}`}
-                          className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-1.5">
-                              <span className={`font-semibold uppercase tracking-wide text-[10px] shrink-0 ${severityTag.cls}`}>
-                                [{severityTag.label}]
-                              </span>
-                              <span className="font-semibold text-[#0F172A]">
-                                {finding.title}
-                              </span>
-                              <span className="text-[#64748B] truncate">
-                                · {fieldLabel}
-                              </span>
-                            </div>
-                            <p className="text-[#475569] leading-snug">
-                              {finding.detail}
-                            </p>
-                            {finding.action === "clear" ? (
-                              <p className="text-[#B45309] font-medium pl-3">
-                                Action: Clear this field (keep blank)
-                              </p>
-                            ) : finding.suggestedValue ? (
-                              <p className="text-[#0C6B41] font-mono pl-3 truncate">
-                                Suggest: {finding.suggestedValue}
-                              </p>
-                            ) : null}
-                          </div>
-                          {finding.fieldKey && (finding.action === "clear" || finding.suggestedValue) && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onApplyAiSuggestion(
-                                  finding.fieldKey,
-                                  finding.action === "clear" ? "" : finding.suggestedValue
-                                )
-                              }
-                              title={
-                                finding.action === "clear"
-                                  ? "Blank out this suspicious value so it does not pollute Excel."
-                                  : "Replace this field with the suggested corrected value."
-                              }
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 self-start sm:self-center border ${
-                                finding.action === "clear"
-                                  ? "text-[#9A3412] bg-[#FFF7ED] border-[#FED7AA] hover:bg-[#FFEDD5]"
-                                  : "text-[#0C6B41] bg-[#EDF7F2] border-[#CBEAD9] hover:bg-[#D1FAE5]"
-                              }`}
-                            >
-                              {finding.action === "clear" ? (
-                                <X className="w-3 h-3" aria-hidden="true" />
-                              ) : (
-                                <Check className="w-3 h-3" aria-hidden="true" />
-                              )}
-                              {finding.action === "clear" ? "Clear" : "Apply"}
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              <OfflineAiCheckPanel
+                aiAuditResult={aiAuditResult}
+                activeTemplate={activeTemplate}
+                onApplyAllAiSuggestions={onApplyAllAiSuggestions}
+                onApplyAiSuggestion={onApplyAiSuggestion}
+                onDismissAiAudit={onDismissAiAudit}
+              />
             )}
 
             <div className="flex-1 min-h-[240px] overflow-auto">
@@ -3954,6 +3905,17 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {canUndoFieldEdit && onUndoLastFieldEdit && (
+                  <button
+                    type="button"
+                    onClick={onUndoLastFieldEdit}
+                    title="Revert your last field edit or AI Check suggestion."
+                    className="sb-btn-secondary sb-btn-compact"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Undo edit</span>
+                  </button>
+                )}
                 <div className="sb-btn-group">
                   <button
                     type="button"
@@ -3962,7 +3924,11 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                     title="Run the offline Mini Brain checker to catch swapped Name/Account Title/Business fields, CNIC/date errors, mixed addresses, and blank-safety issues."
                     data-accent="true"
                   >
-                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                    {isAiAuditing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
                     <span>{isAiAuditing ? "Checking..." : "AI Check"}</span>
                   </button>
                   <button
@@ -3993,15 +3959,53 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
 
                 <span className="sb-divider hidden sm:inline-block" aria-hidden="true" />
 
+                {(() => {
+                  const keyBlankCount = currentExtraction
+                    ? currentExtraction.fields.filter(
+                        (f) =>
+                          (f.key === "title_of_account" ||
+                            f.key === "identity_no" ||
+                            f.key === "date_of_birth" ||
+                            f.key === "branch" ||
+                            f.key === "account_type") &&
+                          !f.value.trim()
+                      ).length
+                    : 0;
+                  const issueCount = issueFieldKeys.size;
+                  if (issueCount === 0 && keyBlankCount === 0) return null;
+                  const targetMode = issueCount > 0 ? "issues" : "blank";
+                  const msg =
+                    issueCount > 0 && keyBlankCount > 0
+                      ? `${issueCount} ${issueCount === 1 ? "issue" : "issues"}, ${keyBlankCount} key blank`
+                      : issueCount > 0
+                      ? `${issueCount} ${issueCount === 1 ? "issue" : "issues"}`
+                      : `${keyBlankCount} key blank`;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setFieldFilter(targetMode)}
+                      title="Pre-fill check: click to review flagged issues or blank core banking fields (Title, CNIC, DOB, Branch, Account Type) before filling Excel."
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-md hover:bg-[#FEF3C7] transition-colors whitespace-nowrap"
+                    >
+                      <AlertTriangle className="w-3 h-3 text-[#D97706]" aria-hidden="true" />
+                      <span>{msg}</span>
+                    </button>
+                  );
+                })()}
+
                 {activeWorkbookName && onFillActiveWorkbook ? (
-                  <button
+                    <button
                     type="button"
                     onClick={() => onFillActiveWorkbook()}
                     disabled={isFillingWorkbook || selectedFieldKeys.size === 0}
                     title={`Fill only checked labels into ${activeWorkbookName}'s Data sheet (unchecked Excel cells stay untouched, no .xlsx file download) and open Forms Preview`}
                     className="sb-btn-primary sb-btn-compact"
                   >
-                    <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                    {isFillingWorkbook ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
                     <span>{isFillingWorkbook ? "Filling Sheet..." : "Fill Sheet → Preview"}</span>
                   </button>
                 ) : onOpenWorkbook ? (

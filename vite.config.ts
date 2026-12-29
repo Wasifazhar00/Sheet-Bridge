@@ -7,8 +7,18 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   const isElectron = process.env.ELECTRON_BUILD === 'true';
+  let appVersion = '2.1.1';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf8'));
+    if (pkg && typeof pkg.version === 'string') appVersion = pkg.version;
+  } catch {
+    // Fallback to default version
+  }
   return {
     base: isElectron ? './' : '/',
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),

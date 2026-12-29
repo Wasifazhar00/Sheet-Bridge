@@ -636,6 +636,28 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
             </div>
           </div>
 
+          {!workbookAuditResult && onAuditWorkbook && (
+            <div className="bg-white border border-[#E2E8F0] rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-[#475569] min-w-0">
+                <Sparkles className="w-3.5 h-3.5 text-[#0C6B41] shrink-0" aria-hidden="true" />
+                <span className="font-semibold text-[#0F172A]">Mini Brain Excel &amp; Form Audit</span>
+                <span className="text-[#64748B]">
+                  {currentExtraction
+                    ? "· Not audited yet — click Audit Fill to check mapped cells & form roles."
+                    : "· Upload and extract a PDF to run Audit Fill."}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onAuditWorkbook}
+                disabled={isStudying || isAiMapping || !currentExtraction}
+                className="px-2.5 py-1 text-[11px] font-medium text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] rounded hover:bg-[#D1FAE5] disabled:opacity-45 whitespace-nowrap"
+              >
+                Audit Fill
+              </button>
+            </div>
+          )}
+
           {workbookAuditResult && (
             <div className="bg-white border border-[#CBD5E1] rounded-lg p-4 space-y-2.5">
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -679,6 +701,12 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                   </button>
                 )}
               </div>
+
+              {workbookAuditResult.findings.length === 0 && (
+                <div className="border-t border-[#ECEFF4] pt-2 text-xs text-[#0C6B41] font-medium">
+                  Audit passed — 0 issues found across checked fields.
+                </div>
+              )}
 
               {workbookAuditResult.findings.length > 0 && (
                 <div className="divide-y divide-[#ECEFF4] border-t border-[#ECEFF4] pt-1 max-h-[240px] overflow-auto">
@@ -867,7 +895,7 @@ export const WorkbookView: React.FC<WorkbookViewProps> = ({
                 </div>
               </div>
 
-              <div className="overflow-x-auto max-h-[540px]">
+              <div className="overflow-x-auto max-h-[70vh]">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-[#FAFBFD] border-b border-[#ECEFF4] sticky top-0 z-10">
                     <tr>

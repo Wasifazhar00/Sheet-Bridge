@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Lock, RotateCcw, Unlock } from "lucide-react";
+import { Lock, PanelLeftClose, PanelLeftOpen, RotateCcw, Unlock } from "lucide-react";
 
 export interface PanelLayoutPrefs {
   leftPct: number;
@@ -85,6 +85,9 @@ interface LayoutLockControlsProps {
   onReset: () => void;
   leftPct: number;
   panelHeight?: number;
+  leftCollapsed?: boolean;
+  onToggleLeftCollapsed?: () => void;
+  collapseLabel?: string;
 }
 
 export const LayoutLockControls: React.FC<LayoutLockControlsProps> = ({
@@ -93,8 +96,35 @@ export const LayoutLockControls: React.FC<LayoutLockControlsProps> = ({
   onReset,
   leftPct,
   panelHeight,
+  leftCollapsed = false,
+  onToggleLeftCollapsed,
+  collapseLabel = "left panel",
 }) => (
   <div className="inline-flex items-center gap-1 text-[11px] shrink-0">
+    {onToggleLeftCollapsed && (
+      <button
+        type="button"
+        onClick={onToggleLeftCollapsed}
+        aria-pressed={leftCollapsed}
+        title={
+          leftCollapsed
+            ? `Show ${collapseLabel} side-by-side`
+            : `Hide ${collapseLabel} for full-width view`
+        }
+        className={`hidden lg:inline-flex items-center gap-1 px-2 py-1 rounded-md border font-medium transition-colors whitespace-nowrap ${
+          leftCollapsed
+            ? "bg-[#EFF7F3] border-[#CBE7D8] text-[#0C6B41]"
+            : "bg-white border-[#CBD5E1] text-[#334155] hover:bg-[#F8FAFC]"
+        }`}
+      >
+        {leftCollapsed ? (
+          <PanelLeftOpen className="w-3 h-3" aria-hidden="true" />
+        ) : (
+          <PanelLeftClose className="w-3 h-3" aria-hidden="true" />
+        )}
+        <span>{leftCollapsed ? `Show panel` : `Full width`}</span>
+      </button>
+    )}
     <button
       type="button"
       onClick={onToggleLock}

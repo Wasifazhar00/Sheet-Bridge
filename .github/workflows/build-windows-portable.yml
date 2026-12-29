@@ -108,10 +108,11 @@ jobs:
           }
           node --input-type=commonjs -e "require('lightningcss'); require('@tailwindcss/oxide'); console.log('Native CSS/Tailwind binaries verified.');"
 
-      - name: Type-check TypeScript and validate Electron scripts
+      - name: Type-check, test core rules, and validate Electron scripts
         shell: pwsh
         run: |
           npm run lint
+          npm test
           node --check electron/main.cjs
           node --check electron/preload.cjs
 
@@ -147,7 +148,7 @@ jobs:
           Write-Host "Offline bundle verified successfully."
 
       - name: Install Electron packager tooling
-        run: npm install --no-save --no-audit --no-fund --legacy-peer-deps electron electron-builder
+        run: npm install --no-save --no-audit --no-fund --legacy-peer-deps "electron@^35" "electron-builder@^26"
 
       - name: Package portable Windows executable
         shell: pwsh

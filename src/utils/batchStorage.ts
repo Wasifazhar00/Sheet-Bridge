@@ -25,10 +25,11 @@ export function loadBatchItems(): BatchQueueItem[] {
   return [];
 }
 
-export function saveBatchItems(items: BatchQueueItem[]): void {
+export function saveBatchItems(_items: BatchQueueItem[]): void {
+  // Keep batch customer history strictly in memory for privacy
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(dehydrateBatchItems(items)));
+    localStorage.removeItem(STORAGE_KEY);
   } catch {
-    // Ignore quota errors gracefully
+    // Ignore storage errors gracefully
   }
 }

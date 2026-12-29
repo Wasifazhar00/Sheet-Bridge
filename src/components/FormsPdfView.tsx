@@ -40,7 +40,6 @@ import type {
 import {
   buildPrintableDocumentHtml,
   exportSelectedPagesAsXlsx,
-  getPaperDimensionsPx,
   getSuggestedPdfFilename,
   parsePageRange,
   printHtmlViaHiddenFrame,
@@ -79,7 +78,9 @@ import {
   getOutputWorkbookFileName,
 } from "../utils/workbookSurgicalFill";
 import { extractWorkbookVisuals } from "../utils/xlsxStyleReader";
+import { PreviewPageFrame } from "./PreviewPageFrame";
 import {
+  BottomResizeHandle,
   LayoutLockControls,
   usePanelLayout,
   VerticalSplitHandle,
@@ -187,123 +188,6 @@ const DEFAULT_CONFIG: FormPrintConfig = {
   useExcelPrintSetup: true,
 };
 
-interface PreviewPageFrameProps {
-  page: RenderedFormPage;
-  config: FormPrintConfig;
-  workbookName: string;
-  zoom: number;
-}
-
-const PreviewPageFrame: React.FC<PreviewPageFrameProps> = React.memo(
-  ({ page, config, workbookName, zoom }) => {
-    const containerRef = useRef<HTMLDivElement>(null);
-    const iframeRef = useRef<HTMLIFrameElement>(null);
-    const ps = config.useExcelPrintSetup !== false ? page.printSetup : undefined;
-    const effectivePaper = ps?.paperSize || config.paperSize;
-    const effectiveOrientation = ps?.orientation || config.orientation;
-    const paperDims = useMemo(
-      () => getPaperDimensionsPx(effectivePaper, effectiveOrientation),
-      [effectivePaper, effectiveOrientation]
-    );
-    const [contentHeightPx, setContentHeightPx] = useState<number>(
-      paperDims.minHeightPx + 32
-    );
-    const [isNearViewport, setIsNearViewport] = useState<boolean>(
-      () => typeof IntersectionObserver === "undefined"
-    );
-
-    useEffect(() => {
-      const el = containerRef.current;
-      if (!el || typeof IntersectionObserver === "undefined") {
-        setIsNearViewport(true);
-        return;
-      }
-      const observer = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) {
-            if (entry.isIntersecting) {
-              setIsNearViewport(true);
-            } else {
-              setIsNearViewport(false);
-            }
-          }
-        },
-        { rootMargin: "600px 0px" }
-      );
-      observer.observe(el);
-      return () => observer.disconnect();
-    }, [page.id]);
-
-    const previewHtml = useMemo(() => {
-      if (!isNearViewport) return "";
-      return buildPrintableDocumentHtml([page], config, workbookName, {
-        previewMode: true,
-      });
-    }, [isNearViewport, page, config, workbookName]);
-
-    const measureHeight = () => {
-      try {
-        const doc = iframeRef.current?.contentDocument;
-        if (!doc) return;
-        const bodyH = doc.body?.scrollHeight || 0;
-        const docH = doc.documentElement?.scrollHeight || 0;
-        const measured = Math.max(paperDims.minHeightPx + 24, bodyH, docH);
-        setContentHeightPx(measured);
-      } catch {
-        setContentHeightPx(paperDims.minHeightPx + 32);
-      }
-    };
-
-    useEffect(() => {
-      setContentHeightPx(paperDims.minHeightPx + 32);
-    }, [paperDims.minHeightPx]);
-
-    const scale = zoom / 100;
-    const naturalFrameW = paperDims.widthPx + 32;
-
-    return (
-      <div
-        ref={containerRef}
-        className="mx-auto relative"
-        style={{
-          width: `${Math.round(naturalFrameW * scale)}px`,
-          height: `${Math.round(contentHeightPx * scale)}px`,
-        }}
-      >
-        {isNearViewport ? (
-          <iframe
-            ref={iframeRef}
-            title={`Preview page ${page.pageNumber} — ${page.sheetName}`}
-            srcDoc={previewHtml}
-            sandbox="allow-same-origin"
-            onLoad={measureHeight}
-            scrolling="no"
-            className="border-0 bg-transparent block origin-top-left"
-            style={{
-              width: `${naturalFrameW}px`,
-              height: `${contentHeightPx}px`,
-              transform: scale === 1 ? undefined : `scale(${scale})`,
-              transformOrigin: "top left",
-            }}
-          />
-        ) : (
-          <div
-            className="bg-white border border-[#E2E8F0] rounded-sm shadow-sm flex items-center justify-center text-xs text-[#94A3B8] origin-top-left"
-            style={{
-              width: `${naturalFrameW}px`,
-              height: `${contentHeightPx}px`,
-              transform: scale === 1 ? undefined : `scale(${scale})`,
-              transformOrigin: "top left",
-            }}
-          >
-            Page {page.pageNumber} · {page.sheetName}
-          </div>
-        )}
-      </div>
-    );
-  }
-);
-
 export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   profiles,
   activeProfile,
@@ -354,6 +238,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     layout: formsLayout,
     isDesktop: isFormsDesktop,
     setLeftPct: setFormsLeftPct,
+    setPanelHeight: setFormsPanelHeight,
     toggleLock: toggleFormsLock,
     resetLayout: resetFormsLayout,
   } = usePanelLayout("sb_layout_forms_v1", {
@@ -361,6 +246,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     panelHeight: 760,
     locked: false,
   });
+  const [formsLeftCollapsed, setFormsLeftCollapsed] = useState(false);
 
   const [selectedSheets, setSelectedSheets] = useState<Set<string>>(new Set());
   const [selectedRecordIds, setSelectedRecordIds] = useState<Set<string>>(new Set());
@@ -378,7 +264,22 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const [excludedPageIds, setExcludedPageIds] = useState<Set<string>>(new Set());
   const [excludedFieldsBySheet, setExcludedFieldsBySheet] = useState<Record<string, Set<string>>>({});
   const [expandedFieldSheet, setExpandedFieldSheet] = useState<string | null>(null);
-  const [zoom, setZoom] = useState<number>(100);
+  const [zoom, setZoom] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("sb_pref_forms_zoom_v1"));
+      if ([50, 75, 100, 125].includes(saved)) return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 100;
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("sb_pref_forms_zoom_v1", String(zoom));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [zoom]);
   const [isDraggingXlsx, setIsDraggingXlsx] = useState(false);
   const [hasNativeExcel, setHasNativeExcel] = useState(false);
   const [pdfEngine, setPdfEngine] = useState<"builtin" | "excel">("builtin");
@@ -841,30 +742,124 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const renderCfgAutoFillSlots = config.autoFillFormSlots;
   const renderCfgIncludeEmpty = config.includeEmptyRows;
 
+  const sheetCacheRef = useRef<{
+    wb: ArrayBuffer | null;
+    profileId: string;
+    recordsRef: PrintableApplicantRecord[];
+    combine: boolean;
+    printSetup: boolean;
+    autoFill: boolean;
+    includeEmpty: boolean;
+    visualsRef: Record<string, WorkbookSheetVisuals>;
+    targetRow?: number;
+    selectedKeysRef?: Set<string>;
+    lockedRefsRef?: Set<string>;
+    bySheet: Map<string, RenderedFormPage[]>;
+  }>({
+    wb: null,
+    profileId: "",
+    recordsRef: [],
+    combine: false,
+    printSetup: true,
+    autoFill: true,
+    includeEmpty: false,
+    visualsRef: {},
+    bySheet: new Map(),
+  });
+
   const rawPreviewPages = useMemo(() => {
     if (!activeProfile || !workbookBuffer || selectedSheets.size === 0) return [];
     const orderedNames = activeProfile.sheets
       .map((s) => s.name)
       .filter((name) => selectedSheets.has(name));
+    const renderConfig = {
+      ...config,
+      useExcelPrintSetup: renderCfgUsePrintSetup,
+      autoFillFormSlots: renderCfgAutoFillSlots,
+      includeEmptyRows: renderCfgIncludeEmpty,
+    };
     try {
-      return renderWorkbookFormsPreview({
-        profile: activeProfile,
-        sourceBuffer: workbookBuffer,
-        selectedSheetNames: orderedNames,
-        sheetNamesByRecordId,
-        records: activeRecords,
-        combineJointRecords,
-        config: {
-          ...config,
-          useExcelPrintSetup: renderCfgUsePrintSetup,
-          autoFillFormSlots: renderCfgAutoFillSlots,
-          includeEmptyRows: renderCfgIncludeEmpty,
-        },
-        visualsBySheet,
-        targetRowOverride: effectiveTargetRow,
-        selectedFieldKeys,
-        lockedExcelCellRefs,
-      });
+      // Preserve exact joint per-record routing uncached when multi-holder sheet routing is active
+      if (sheetNamesByRecordId) {
+        return renderWorkbookFormsPreview({
+          profile: activeProfile,
+          sourceBuffer: workbookBuffer,
+          selectedSheetNames: orderedNames,
+          sheetNamesByRecordId,
+          records: activeRecords,
+          combineJointRecords,
+          config: renderConfig,
+          visualsBySheet,
+          targetRowOverride: effectiveTargetRow,
+          selectedFieldKeys,
+          lockedExcelCellRefs,
+        });
+      }
+
+      const c = sheetCacheRef.current;
+      const cacheValid =
+        c.wb === workbookBuffer &&
+        c.profileId === activeProfile.id &&
+        c.recordsRef === activeRecords &&
+        c.combine === combineJointRecords &&
+        c.printSetup === renderCfgUsePrintSetup &&
+        c.autoFill === renderCfgAutoFillSlots &&
+        c.includeEmpty === renderCfgIncludeEmpty &&
+        c.visualsRef === visualsBySheet &&
+        c.targetRow === effectiveTargetRow &&
+        c.selectedKeysRef === selectedFieldKeys &&
+        c.lockedRefsRef === lockedExcelCellRefs;
+
+      if (!cacheValid) {
+        c.wb = workbookBuffer;
+        c.profileId = activeProfile.id;
+        c.recordsRef = activeRecords;
+        c.combine = combineJointRecords;
+        c.printSetup = renderCfgUsePrintSetup;
+        c.autoFill = renderCfgAutoFillSlots;
+        c.includeEmpty = renderCfgIncludeEmpty;
+        c.visualsRef = visualsBySheet;
+        c.targetRow = effectiveTargetRow;
+        c.selectedKeysRef = selectedFieldKeys;
+        c.lockedRefsRef = lockedExcelCellRefs;
+        c.bySheet = new Map();
+      }
+
+      const missingSheets = orderedNames.filter((name) => !c.bySheet.has(name));
+      if (missingSheets.length > 0) {
+        const rendered = renderWorkbookFormsPreview({
+          profile: activeProfile,
+          sourceBuffer: workbookBuffer,
+          selectedSheetNames: missingSheets,
+          records: activeRecords,
+          combineJointRecords,
+          config: renderConfig,
+          visualsBySheet,
+          targetRowOverride: effectiveTargetRow,
+          selectedFieldKeys,
+          lockedExcelCellRefs,
+        });
+        for (const name of missingSheets) {
+          c.bySheet.set(name, []);
+        }
+        for (const page of rendered) {
+          const list = c.bySheet.get(page.sheetName) ?? [];
+          list.push(page);
+          c.bySheet.set(page.sheetName, list);
+        }
+      }
+
+      const merged: RenderedFormPage[] = [];
+      let pageNum = 1;
+      for (const name of orderedNames) {
+        const list = c.bySheet.get(name);
+        if (!list) continue;
+        for (const p of list) {
+          merged.push(p.pageNumber === pageNum ? p : { ...p, pageNumber: pageNum });
+          pageNum += 1;
+        }
+      }
+      return merged;
     } catch {
       return [];
     }
@@ -1716,6 +1711,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
           </div>
         </div>
       ) : (
+        <>
         <div
           ref={formsSplitRef}
           className="relative flex flex-col lg:flex-row gap-3 lg:gap-0 items-start w-full"
@@ -1727,21 +1723,30 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
               role="status"
               aria-live="polite"
             >
-              <div className="w-full max-w-[400px] bg-white border border-[#CBD5E1] rounded-xl px-6 py-5 shadow-[0_20px_50px_-20px_rgba(15,23,42,0.35)] flex items-start gap-3.5">
-                <Loader2 className="w-5 h-5 text-[#0C6B41] animate-spin shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="min-w-0 space-y-1">
-                  <p className="text-sm font-semibold text-[#0F172A]">
-                    {exportOverlayTitle}
-                  </p>
-                  <p className="text-xs text-[#64748B] leading-snug">
-                    {exportOverlayDetail || statusNotice || "Please wait — working offline on this device."}
-                  </p>
+              <div className="w-full max-w-[400px] bg-white border border-[#CBD5E1] rounded-xl px-6 py-5 shadow-[0_20px_50px_-20px_rgba(15,23,42,0.35)] space-y-3">
+                <div className="flex items-start gap-3.5">
+                  <Loader2 className="w-5 h-5 text-[#0C6B41] animate-spin shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-sm font-semibold text-[#0F172A]">
+                      {exportOverlayTitle}
+                    </p>
+                    <p className="text-xs text-[#64748B] leading-snug">
+                      {exportOverlayDetail || statusNotice || "Please wait — working offline on this device."}
+                    </p>
+                  </div>
                 </div>
+                <div className="h-1.5 w-full bg-[#E2E8F0] rounded-full overflow-hidden">
+                  <div className="h-full w-2/3 bg-[#0C6B41] rounded-full animate-pulse" />
+                </div>
+                <p className="text-[11px] text-[#94A3B8]">
+                  Working offline on this device · Please keep this window open
+                </p>
               </div>
             </div>
           )}
 
           {/* Left Tabbed Inspector Card */}
+          {!(formsLeftCollapsed && isFormsDesktop) && (
           <div
             className="w-full bg-white border border-[#E2E8F0] rounded-xl overflow-hidden shrink-0"
             style={isFormsDesktop ? { width: `${formsLayout.leftPct}%` } : undefined}
@@ -2790,14 +2795,17 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
               </div>
             )}
           </div>
+          )}
 
-          <VerticalSplitHandle
-            containerRef={formsSplitRef}
-            locked={formsLayout.locked}
-            onResizePct={setFormsLeftPct}
-            minPct={18}
-            maxPct={52}
-          />
+          {!(formsLeftCollapsed && isFormsDesktop) && (
+            <VerticalSplitHandle
+              containerRef={formsSplitRef}
+              locked={formsLayout.locked}
+              onResizePct={setFormsLeftPct}
+              minPct={18}
+              maxPct={52}
+            />
+          )}
 
           {/* Right Live Paginated Print Preview */}
           <div className="flex-1 space-y-3 min-w-0 w-full">
@@ -2832,6 +2840,10 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                   onToggleLock={toggleFormsLock}
                   onReset={resetFormsLayout}
                   leftPct={formsLayout.leftPct}
+                  panelHeight={formsLayout.panelHeight}
+                  leftCollapsed={formsLeftCollapsed}
+                  onToggleLeftCollapsed={() => setFormsLeftCollapsed((v) => !v)}
+                  collapseLabel="Forms panel"
                 />
                 {desktopApi?.isElectron &&
                   hasNativeExcel &&
@@ -2962,11 +2974,15 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 <iframe
                   title="Microsoft Excel Native Print Preview"
                   src={nativePreviewUrl}
-                  className="w-full h-[760px] bg-white border border-[#CBD5E1] rounded-xl"
+                  style={isFormsDesktop ? { height: `${formsLayout.panelHeight}px` } : undefined}
+                  className="w-full h-[680px] bg-white border border-[#CBD5E1] rounded-xl"
                 />
               </div>
             ) : (
-              <div className={`space-y-4 max-h-[760px] overflow-auto pr-1 pb-2 transition-opacity ${isPreviewUpdating ? "opacity-75" : ""}`}>
+              <div
+                style={isFormsDesktop ? { maxHeight: `${formsLayout.panelHeight}px` } : undefined}
+                className={`space-y-4 overflow-auto pr-1 pb-2 transition-opacity ${isPreviewUpdating ? "opacity-75" : ""}`}
+              >
                 {isPreviewUpdating && (
                   <div className="sticky top-0 z-10 flex items-center gap-2 px-3 py-1.5 bg-[#EFF7F3] border border-[#CBE7D8] rounded-lg text-[11px] font-medium text-[#0C6B41]">
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
@@ -3038,6 +3054,14 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             )}
           </div>
         </div>
+        <BottomResizeHandle
+          currentHeight={formsLayout.panelHeight}
+          locked={formsLayout.locked}
+          onResizeHeight={setFormsPanelHeight}
+          minHeight={460}
+          maxHeight={1400}
+        />
+        </>
       )}
     </div>
   );

@@ -13,11 +13,12 @@ export function loadActivityLog(): ActivityLogEntry[] {
   return [];
 }
 
-export function saveActivityLog(entries: ActivityLogEntry[]): void {
+export function saveActivityLog(_entries: ActivityLogEntry[]): void {
+  // Keep activity log strictly in memory for privacy
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.slice(0, MAX_ENTRIES)));
+    localStorage.removeItem(STORAGE_KEY);
   } catch {
-    // Ignore storage quota issues
+    // Ignore storage errors gracefully
   }
 }
 

@@ -17,6 +17,7 @@ import { classifyApplicantStatus } from "./formContextReader";
 import { reasonLikeHumanBankOfficer } from "./humanReasoningMind";
 import {
   classifyValueEntity,
+  CONFLICTING_TOKEN_PAIRS,
   DEFAULT_AI_TOOLS_CONFIG,
   explainFieldToLabel,
   suggestOcrDigitRepair,
@@ -156,29 +157,6 @@ function jaroWinkler(a: string, b: string): number {
   }
   return jaro + prefix * 0.1 * (1 - jaro);
 }
-
-const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
-  [["title", "titl"], ["no", "num", "number", "nmbr"]],
-  [["name"], ["cnic", "nic", "no", "number"]],
-  [["present", "current"], ["permanent", "perm"]],
-  [["city"], ["identity", "cnic", "address"]],
-  [["issue", "issued"], ["expiry", "expired", "exp"]],
-  [["debit"], ["credit"]],
-  [["father", "husband"], ["mother"]],
-  [["applicant", "customer", "holder"], ["kin", "nominee", "nok"]],
-  [["opening"], ["birth", "dob"]],
-  [["email"], ["address", "residential", "permanent"]],
-  [["residency", "resident", "residential"], ["country", "nationality", "citizenship"]],
-  [["cnic", "nic", "snic", "nicop", "identity"], ["gender", "sex", "marital", "religion"]],
-  [["signature", "sign", "thumb", "stamp", "witness"], ["account", "title", "name", "type", "branch", "iban", "cnic"]],
-  [["valid", "validity", "upto", "till", "until", "exp", "expir", "expiry", "issue", "issued", "issuance", "doi", "doe"], ["name", "title"]],
-  [["title", "titl"], ["opening", "opened", "date", "dated", "branch", "br", "code", "cd", "cif", "cnic", "nic", "iban", "mobile", "phone", "email", "address", "type", "currency", "ccy", "status", "purpose"]],
-  [["opening", "opened"], ["title", "titl", "name", "holder", "applicant", "customer", "city", "cnic", "nic", "iban", "number", "no", "num", "type", "purpose", "currency", "ccy"]],
-  [["code", "cd"], ["name", "title", "address", "adress", "addr"]],
-  [["doi"], ["dob", "doe", "pob", "birth", "expiry", "exp", "valid", "validity"]],
-  [["doe", "exp", "expiry", "valid", "validity"], ["dob", "doi", "pob", "birth", "issue", "issued"]],
-  [["business", "bus", "company", "firm", "shop", "employer", "office", "work", "workplace", "factory", "commercial", "branch"], ["present", "permanent", "perm", "home", "residential", "res", "mailing", "current"]],
-];
 
 function hasConflictingTokens(aWords: string[], bWords: string[]): boolean {
   const aSet = new Set(aWords);

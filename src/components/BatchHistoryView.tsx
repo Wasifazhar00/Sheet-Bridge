@@ -644,7 +644,7 @@ export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
               No matching activity logged yet.
             </p>
           ) : (
-            <div className="overflow-x-auto max-h-[540px]">
+            <div className="overflow-x-auto max-h-[70vh]">
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] sticky top-0 z-10">
                   <tr>

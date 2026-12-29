@@ -186,11 +186,12 @@ export function loadRows(): MasterRow[] {
   return [];
 }
 
-export function saveRows(rows: MasterRow[]): void {
+export function saveRows(_rows: MasterRow[]): void {
+  // Keep extracted customer rows strictly in memory for privacy (never persist PII to disk/localStorage)
   try {
-    localStorage.setItem(KEYS.rows, JSON.stringify(rows));
+    localStorage.removeItem(KEYS.rows);
   } catch {
-    // Ignore quota errors gracefully
+    // Ignore storage errors gracefully
   }
 }
 
@@ -204,12 +205,12 @@ export function loadRawLogs(): RawTextLogEntry[] {
   return [];
 }
 
-export function saveRawLogs(logs: RawTextLogEntry[]): void {
+export function saveRawLogs(_logs: RawTextLogEntry[]): void {
+  // Keep raw PDF text logs strictly in memory for privacy (never persist PII to disk/localStorage)
   try {
-    const trimmed = logs.slice(0, 150);
-    localStorage.setItem(KEYS.rawLogs, JSON.stringify(trimmed));
+    localStorage.removeItem(KEYS.rawLogs);
   } catch {
-    // Ignore quota errors gracefully
+    // Ignore storage errors gracefully
   }
 }
 

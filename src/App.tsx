@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowRight,
   BookOpen,
   CheckCircle2,
@@ -19,10 +20,12 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Undo2,
   Wand2,
   X,
 } from "lucide-react";
 import { DEFAULT_TEMPLATES } from "./data/templates";
+import { APP_VERSION } from "./utils/appVersion";
 import type {
   ActivityLogEntry,
   AiAuditResult,
@@ -279,6 +282,10 @@ export default function App() {
     previousSynonyms: CustomSynonymEntry[];
     previousTemplates: SheetTemplate[];
     description: string;
+  } | null>(null);
+  const [lastFieldUndo, setLastFieldUndo] = useState<{
+    extraction: ExtractionResult;
+    label: string;
   } | null>(null);
   const [autoDetectTemplate, setAutoDetectTemplate] = useState(true);
   const [autoAppendRows, setAutoAppendRows] = useState<boolean>(() => loadAutoAppend());
@@ -1095,6 +1102,12 @@ export default function App() {
     }
   ) => {
     if (!currentExtraction) return;
+    const prevFieldVal = currentExtraction.rowValues[fieldKey] ?? "";
+    if (prevFieldVal !== value) {
+      const prevLabel =
+        currentExtraction.fields.find((f) => f.key === fieldKey)?.label || fieldKey;
+      setLastFieldUndo({ extraction: currentExtraction, label: prevLabel });
+    }
     const nextRowValues = { ...currentExtraction.rowValues, [fieldKey]: value };
     const nextFields = currentExtraction.fields.map((f) =>
       f.key === fieldKey
@@ -1523,6 +1536,33 @@ export default function App() {
     setLastLearnedUndo(null);
   };
 
+  const handleUndoLastFieldEdit = () => {
+    if (!lastFieldUndo) return;
+    setCurrentExtraction(lastFieldUndo.extraction);
+    syncActiveBatchItem(lastFieldUndo.extraction);
+    setSelectedFieldKeys(
+      new Set(
+        lastFieldUndo.extraction.fields
+          .filter((f) => f.value.trim() !== "")
+          .map((f) => f.key)
+      )
+    );
+    setBatchNotice(`Reverted change to "${lastFieldUndo.label}".`);
+    setLastFieldUndo(null);
+  };
+
+  useEffect(() => {
+    if (!batchNotice) return;
+    const t = window.setTimeout(() => setBatchNotice(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [batchNotice]);
+
+  useEffect(() => {
+    if (!workbookNotice) return;
+    const t = window.setTimeout(() => setWorkbookNotice(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [workbookNotice]);
+
   const handleAiAuditRecord = () => {
     if (!currentPdf || !currentExtraction) return;
     setIsAiAuditing(true);
@@ -1579,6 +1619,10 @@ export default function App() {
       (f) => f.fieldKey && (f.suggestedValue || f.action === "clear")
     );
     if (fixes.length === 0) return;
+    setLastFieldUndo({
+      extraction: currentExtraction,
+      label: `${fixes.length} AI ${fixes.length === 1 ? "fix" : "fixes"}`,
+    });
     const fixMap = new Map<string, string>();
     for (const f of fixes) {
       if (!fixMap.has(f.fieldKey)) {
@@ -2613,6 +2657,7 @@ export default function App() {
     setActiveTemplateId(DEFAULT_TEMPLATES[0].id);
     setAiAuditResult(null);
     setLastLearnedUndo(null);
+    setLastFieldUndo(null);
     if (currentPdf) {
       const syncedDefault = buildExcelAwareTemplate(
         DEFAULT_TEMPLATES[0],
@@ -3161,6 +3206,11 @@ export default function App() {
       setPaletteOpen((prev) => !prev);
       return;
     }
+    if (!isEditing && !e.shiftKey && e.key.toLowerCase() === "z" && view === "extract" && lastFieldUndo) {
+      e.preventDefault();
+      handleUndoLastFieldEdit();
+      return;
+    }
     if (e.key.toLowerCase() === "s") {
       e.preventDefault();
       handleExportExcel();
@@ -3372,7 +3422,7 @@ export default function App() {
               }`}
             >
               <span>SheetBridge</span>
-              <span className="text-[10px] font-semibold font-mono text-[#64748B]">v2.0.0</span>
+              <span className="text-[10px] font-semibold font-mono text-[#64748B]">v{APP_VERSION}</span>
             </span>
           </button>
           <button
@@ -3831,6 +3881,8 @@ export default function App() {
               onDeleteCustomSynonym={handleDeleteCustomSynonym}
               onUndoLastLearn={handleUndoLastLearn}
               canUndoLearn={Boolean(lastLearnedUndo)}
+              onUndoLastFieldEdit={handleUndoLastFieldEdit}
+              canUndoFieldEdit={Boolean(lastFieldUndo)}
               excelSyncedColCount={excelSyncedColCount}
               excelMappedKeys={getActiveExcelMappedKeys(effectiveWorkbook, activePacketFormSheetNames)}
               autoSelectExcelOnly={autoSelectExcelOnly}
@@ -4015,6 +4067,50 @@ export default function App() {
         actions={commandActions}
       />
       <HoverTooltip />
+      {/* Floating bottom-right toast so confirmations & errors stay visible while scrolled */}
+      {(lastError || workbookError || batchNotice || workbookNotice) && (
+        <div
+          role={lastError || workbookError ? "alert" : "status"}
+          aria-live="polite"
+          className={`fixed bottom-4 right-4 z-50 max-w-md flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg border shadow-lg text-xs animate-fade-in ${
+            lastError || workbookError
+              ? "bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]"
+              : "bg-[#F0FDF4] border-[#BBF7D0] text-[#14532D]"
+          }`}
+        >
+          {lastError || workbookError ? (
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#0C6B41]" aria-hidden="true" />
+          )}
+          <span className="leading-snug break-words flex-1 min-w-0">
+            {lastError || workbookError || batchNotice || workbookNotice}
+          </span>
+          {!lastError && !workbookError && lastFieldUndo && batchNotice && (
+            <button
+              type="button"
+              onClick={handleUndoLastFieldEdit}
+              className="inline-flex items-center gap-1 font-semibold text-[#0C6B41] hover:underline whitespace-nowrap shrink-0"
+            >
+              <Undo2 className="w-3 h-3" aria-hidden="true" />
+              Undo
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (lastError) setLastError(null);
+              else if (workbookError) setWorkbookError(null);
+              else if (batchNotice) setBatchNotice(null);
+              else if (workbookNotice) setWorkbookNotice(null);
+            }}
+            aria-label="Dismiss notification"
+            className="p-0.5 opacity-70 hover:opacity-100 rounded shrink-0"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

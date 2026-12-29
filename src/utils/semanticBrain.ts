@@ -258,7 +258,7 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
   ntn: ["ntn", "national tax number", "tax number", "filer status", "tax status", "tin"],
 };
 
-const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
+export const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["title", "titl"], ["no", "num", "number", "nmbr"]],
   [["name"], ["cnic", "nic", "no", "number"]],
   [["present", "current", "mailing", "correspondence"], ["permanent", "perm"]],

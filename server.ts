@@ -8,6 +8,12 @@ const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === "production";
 
 app.use(express.json({ limit: "64kb" }));
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  next();
+});
 
 // Local health check only (SheetBridge runs 100% offline with zero external API calls)
 app.get("/api/health", (_req, res) => {

@@ -913,6 +913,23 @@ export function auditWorkbookFillWithMiniBrain(params: {
         canSkipMapping: true,
       });
     } else if (
+      /\b(father|husband|s\s*\/\s*o|w\s*\/\s*o|d\s*\/\s*o)\b/i.test(hn) &&
+      /\b(funds?\s*provider|provider)\b/i.test(hn) &&
+      fieldKey === "funds_provider_name"
+    ) {
+      add({
+        id: `map-fp-father-${hn}`,
+        severity: "error",
+        category: "mapping",
+        title: `Funds Provider name mapped to father-name column`,
+        detail: `Excel header "${col.header}" expects the Funds Provider's Father/Husband name, but is mapped to "funds_provider_name". Remap it to "funds_provider_father_name".`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canSkipMapping: true,
+      });
+    } else if (
       isHeaderPersonName(hn) &&
       (fieldKey === "business_name" || fieldKey === "employer_name" || fieldKey === "present_city")
     ) {
@@ -1092,23 +1109,41 @@ export function auditWorkbookFillWithMiniBrain(params: {
       });
     }
 
-    if (
-      isHeaderCnicDate(hn) &&
-      (/^\d{5}-\d{7}-\d$/.test(value.trim()) ||
-        (value.replace(/\D/g, "").length === 13 && parseFlexibleDate(value) === null))
-    ) {
-      add({
-        id: `val-bad-cnic-date-${hn}`,
-        severity: "error",
-        category: "value-role",
-        title: `CNIC number in "${col.header}"`,
-        detail: `"${value}" looks like a 13-digit CNIC number instead of a valid Issue/Expiry date.`,
-        cellRef,
-        colHeader: col.header,
-        fieldKey,
-        writtenValue: value,
-        canClearField: true,
-      });
+    if (isHeaderCnicDate(hn) && value) {
+      const valTrim = value.trim();
+      const isLifetimeExpiry =
+        /\b(expir\w*|exp|valid\w*|doe)\b/i.test(hn) &&
+        /^(life\s*time|lifetime|permanent|n\/?a|none|nil|-+)$/i.test(valTrim);
+      if (
+        /^\d{5}-\d{7}-\d$/.test(valTrim) ||
+        (valTrim.replace(/\D/g, "").length === 13 && parseFlexibleDate(valTrim) === null)
+      ) {
+        add({
+          id: `val-bad-cnic-date-${hn}`,
+          severity: "error",
+          category: "value-role",
+          title: `CNIC number in "${col.header}"`,
+          detail: `"${valTrim}" looks like a 13-digit CNIC number instead of a valid Issue/Expiry date.`,
+          cellRef,
+          colHeader: col.header,
+          fieldKey,
+          writtenValue: valTrim,
+          canClearField: true,
+        });
+      } else if (!isLifetimeExpiry && parseFlexibleDate(valTrim) === null) {
+        add({
+          id: `val-invalid-cnic-date-${hn}`,
+          severity: "warning",
+          category: "value-role",
+          title: `Unrecognized date in "${col.header}"`,
+          detail: `"${valTrim}" does not look like a valid Issue/Expiry date (expected DD-MM-YYYY or YYYY-MM-DD).`,
+          cellRef,
+          colHeader: col.header,
+          fieldKey,
+          writtenValue: valTrim,
+          canClearField: true,
+        });
+      }
     }
 
     if (
