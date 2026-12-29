@@ -351,8 +351,12 @@ function inferEntityRoleFromContext(
       /\b(remitter\s*(name|cnic|address|adress|phone|mobile|country|relation))\b/.test(sen)) {
     return { role: "remitter", dependentCue };
   }
-  if (/\b(funds?\s*provider|provided\s+by|providing\s+funds?|financier|in\s+capacity\s+of|funds?\s+from|guardian)\b/.test(pre) ||
-      /\b(funds?\s*provider\s*(name|cnic|father|husband|address|adress|phone|mobile|capacity)|funds?\s+are\s+(being\s+)?provided\s+by)\b/.test(sen)) {
+  if (
+    /\b(funds?\s*provider|provided\s+by|providing\s+funds?|financier|in\s+capacity\s+of|funds?\s+from|guardian)\b/.test(pre) ||
+    /\b(funds?\s*provider\s*(name|cnic|father|husband|address|adress|phone|mobile|capacity)|funds?\s+are\s+(being\s+)?provided\s+by)\b/.test(sen) ||
+    /\b(who\s+supports?\s+me|supports?\s+me\s+financially|financially\s+supports?\s+me|funds?\s+to\s+be\s+received|funds?\s+(?:will\s+)?come\s+from|will\s+come\s+from\s+my|received\s+in\s+this\s+account\s+will\s+come\s+from|source\s+of\s+funds?\s+of|beneficial\s+owner|his\s+name\s+is|her\s+name\s+is|his\/?\s*her\s+name\s+is|his\/?\s*her\s+father|he\s+is\s+my|she\s+is\s+my|whose\s+name\s+is)\b/.test(sen) ||
+    (/\b(funds?|financ\w*|support\w*)\b/.test(sen) && /\b(from\s+my|come\s+from|provided\s+by|sender|third\s*party|relative|parent|father|husband|mother|brother|guardian)\b/.test(sen))
+  ) {
     return { role: "funds-provider", dependentCue };
   }
   if (/\b(next\s+of\s+kin|nominee|beneficiary\s+in\s+case\s+of\s+death|nomination)\b/.test(`${pre} ${sen}`)) {
@@ -364,7 +368,7 @@ function inferEntityRoleFromContext(
   if (/\b(minor\s*(name|cnic|b-?form|child|son|daughter)|name\s+of\s+minor)\b/.test(`${pre} ${sen}`)) {
     return { role: "minor", dependentCue: true };
   }
-  if (/\b(my\s+name\s+is|customer\s+name|account\s+holder\s+name|applicant\s+name|i\s+am\s+providing\s+my\s+services|applicant'?s?\s+own)\b/.test(`${pre} ${sen}`)) {
+  if (/\b(my\s+name\s+is|customer\s+name|account\s+holder\s+name|applicant\s+name|i\s+am\s+providing\s+my\s+services|applicant'?s?\s+own|for\s+my\s+family|supporting\s+my\s+family)\b/.test(`${pre} ${sen}`)) {
     return { role: "customer", dependentCue };
   }
 

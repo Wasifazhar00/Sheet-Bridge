@@ -3632,8 +3632,8 @@ export default function App() {
           )}
         </header>
 
-        <main className="flex-1 lg:overflow-y-auto p-4 lg:p-6">
-          <div key={view} className="max-w-[1440px] w-full mx-auto animate-view-in space-y-4">
+        <main className="flex-1 lg:overflow-y-auto p-2.5 lg:p-3.5">
+          <div key={view} className="w-full animate-view-in space-y-3">
           {(view === "extract" || view === "workbook" || view === "forms" || view === "sheet") && (
             <div className="sb-surface px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 min-w-0">

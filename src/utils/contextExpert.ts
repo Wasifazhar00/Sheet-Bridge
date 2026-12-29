@@ -776,7 +776,17 @@ function isHeaderDesignation(normH: string): boolean {
 }
 
 function isHeaderCnic(normH: string): boolean {
-  return /\b(cnic|nic|snic|nicop|identity\s*no|identity\s*number)\b/i.test(normH);
+  return (
+    /\b(cnic|nic|snic|nicop|identity\s*no|identity\s*number)\b/i.test(normH) &&
+    !/\b(date|dt|issue|issued|issuance|expiry|expired|exp|valid|validity|doi|doe|copy|type|status|front|back|image|photo)\b/i.test(normH)
+  );
+}
+
+function isHeaderCnicDate(normH: string): boolean {
+  return (
+    /\b(cnic|nic|snic|nicop|id|identity)\b/i.test(normH) &&
+    /\b(date|dt|issue|issued|issuance|expiry|expired|exp|valid|validity|doi|doe)\b/i.test(normH)
+  );
 }
 
 function isHeaderAccountNumber(normH: string): boolean {
@@ -1083,6 +1093,25 @@ export function auditWorkbookFillWithMiniBrain(params: {
     }
 
     if (
+      isHeaderCnicDate(hn) &&
+      (/^\d{5}-\d{7}-\d$/.test(value.trim()) ||
+        (value.replace(/\D/g, "").length === 13 && parseFlexibleDate(value) === null))
+    ) {
+      add({
+        id: `val-bad-cnic-date-${hn}`,
+        severity: "error",
+        category: "value-role",
+        title: `CNIC number in "${col.header}"`,
+        detail: `"${value}" looks like a 13-digit CNIC number instead of a valid Issue/Expiry date.`,
+        cellRef,
+        colHeader: col.header,
+        fieldKey,
+        writtenValue: value,
+        canClearField: true,
+      });
+    }
+
+    if (
       isHeaderOpeningDate(hn) &&
       (fieldKey === "account_number" || fieldKey === "title_of_account" || parseFlexibleDate(value) === null)
     ) {
@@ -1293,18 +1322,31 @@ export function auditWorkbookFillWithMiniBrain(params: {
         }
       }
     } else if (role === "customer" && (isFpKey || isRemitKey)) {
-      add({
-        id: `ctx-role-cust-map-${cellRef}`,
-        severity: "error",
-        category: "form-study",
-        title: `Secondary person mapped into Customer form line`,
-        detail: `Excel "${col.header}" (${cellRef}) is mapped to "${fieldKey}", but Form line reads: ${snippet}. Customer lines should receive the customer's own info.`,
-        cellRef,
-        colHeader: col.header,
-        fieldKey,
-        writtenValue: value,
-        canSkipMapping: true,
-      });
+      const senLow = sampleCtx.sentence.toLowerCase();
+      const hdrLow = (col.header || "").toLowerCase();
+      const isReceivingFundsLine =
+        isFpKey &&
+        (/\b(funds?\s*provider|funds?\s+from|source\s+of\s+fund|in\s+capacity\s+of|provider)\b/i.test(hdrLow) ||
+          /\b(who\s+supports?\s+me|supports?\s+me\s+financially|funds?\s+to\s+be\s+received|come\s+from\s+my|will\s+come\s+from|his\s+name\s+is|her\s+name\s+is|s\/o\s+w\/o\s+d\/o|provided\s+by|financially)\b/i.test(senLow));
+      const isSendingRemitLine =
+        isRemitKey &&
+        (/\b(remitter|remittance|sender)\b/i.test(hdrLow) ||
+          /\b(remitter|remittance|sender|sending\s+from)\b/i.test(senLow));
+
+      if (!isReceivingFundsLine && !isSendingRemitLine) {
+        add({
+          id: `ctx-role-cust-map-${cellRef}`,
+          severity: "error",
+          category: "form-study",
+          title: `Secondary person mapped into Customer form line`,
+          detail: `Excel "${col.header}" (${cellRef}) is mapped to "${fieldKey}", but Form line reads: ${snippet}. Customer lines should receive the customer's own info.`,
+          cellRef,
+          colHeader: col.header,
+          fieldKey,
+          writtenValue: value,
+          canSkipMapping: true,
+        });
+      }
     }
   }
 

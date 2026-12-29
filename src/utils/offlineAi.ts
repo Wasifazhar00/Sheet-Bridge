@@ -1100,6 +1100,17 @@ export function offlineAuditRecord(
         });
       }
     }
+  } else if (statusProfile.isIndependentEarner) {
+    const fpFrom = val("funds_from");
+    if (fpFrom && /\b(father|husband|mother|brother|guardian|family|spouse)\b/i.test(fpFrom)) {
+      findings.push({
+        fieldKey: "funds_from",
+        severity: "info",
+        title: "Verify Funds Source (Employed Applicant)",
+        detail: `Applicant appears employed/earning (${val("occupation") || val("source_of_income")}), while "Funds From" reads "${fpFrom}". Confirm if funds are from customer self or an external provider.`,
+        suggestedValue: "",
+      });
+    }
   }
 
   // I. PEP / Zakat compliance hint

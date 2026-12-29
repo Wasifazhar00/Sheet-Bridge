@@ -1229,15 +1229,16 @@ export function isPairAllowedForRule(
   }
 
   // Strict Branch Code vs Branch Name vs Branch Address separation
+  const isFormTitleBanner = /\b(account\s+opening\s+form|customer\s+information\s+form|opening\s+application|asaan\s+account\s+opening)\b/i.test(labelClean);
   if (fk === "branch_code") {
-    if (/\b(name|address|adress|addr|title|officer|manager|date|iban|swift)\b/i.test(labelClean)) return false;
+    if (isFormTitleBanner || /\b(name|address|adress|addr|title|officer|manager|date|iban|swift)\b/i.test(labelClean)) return false;
     if (pairValue && !/\d/.test(pairValue)) return false;
   }
   if (fk === "branch_name") {
-    if (/\b(code|cd|no\.?|number|#|address|adress|addr|officer|manager|date|iban|swift)\b/i.test(labelClean)) return false;
+    if (isFormTitleBanner || /\b(code|cd|no\.?|number|#|address|adress|addr|officer|manager|date|iban|swift|form)\b/i.test(labelClean)) return false;
   }
   if (fk === "branch") {
-    if (/\b(address|adress|addr|officer|manager|date|iban|swift|phone|contact|email|code|cd)\b/i.test(labelClean)) return false;
+    if (isFormTitleBanner || /\b(address|adress|addr|officer|manager|date|iban|swift|phone|contact|email|code|cd|form)\b/i.test(labelClean)) return false;
     if (/\b(branch|br\.?)\s*name\b/i.test(labelClean)) return false;
   }
 

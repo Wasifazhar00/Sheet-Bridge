@@ -13,6 +13,9 @@ asar: true
 win:
   icon: public/pwa-512x512.png
   executableName: SheetBridge
+  signtoolOptions:
+    signingHashAlgorithms:
+      - sha256
   target:
     - target: portable
       arch:

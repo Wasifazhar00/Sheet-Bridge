@@ -247,7 +247,7 @@ export function extractStructuredFormPairs(
     pageWidth: number,
     pageHeight: number
   ) => {
-    const label = stripCorruptedGlyphs(normalizeUrduText(rawLabel))
+    let label = stripCorruptedGlyphs(normalizeUrduText(rawLabel))
       .replace(/[:?]+$/, "")
       .trim();
     const value = stripCorruptedGlyphs(normalizeUrduText(rawValue)).trim();
@@ -255,6 +255,14 @@ export function extractStructuredFormPairs(
     if (isUnderscoreLine(label) || IGNORE_EXACT.has(label)) return;
     // Skip legal numbered paragraphs on declaration pages
     if (/^\d+\.\s*I\/?\s*We\b/i.test(label) || value.length > 600) return;
+    // Handle top-of-page form title banners (e.g. "ASAAN ACCOUNT OPENING FORM (")
+    if (/\b(?:asaan\s+|assan\s+|asan\s+)?(?:account\s+opening\s+form|customer\s+information\s+form|account\s+opening\s+application)\b/i.test(label)) {
+      if (/^\d{3,5}\s*[-:/]\s*[A-Za-z]{3,}/.test(value)) {
+        label = "Branch";
+      } else {
+        return;
+      }
+    }
 
     const norm = normalizeForMatching(label);
     const nextOcc = (labelOccurrences.get(norm) ?? 0) + 1;

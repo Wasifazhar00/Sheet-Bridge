@@ -908,6 +908,12 @@ export function extractFieldsFromDocument(
     if (!cleanName && sp.name) cleanName = sp.name;
   }
 
+  const cleanBranchSourceLabel = (lbl?: string): string => {
+    const t = (lbl || "").trim();
+    if (!t || /\b(account\s+opening\s+form|customer\s+information\s+form)\b/i.test(t)) return "Branch";
+    return t;
+  };
+
   if (cleanCode && cleanCode !== rawCodeVal) {
     rowValues.branch_code = cleanCode;
     if (codeField) {
@@ -917,7 +923,7 @@ export function extractFieldsFromDocument(
               ...f,
               value: cleanCode,
               source: f.value ? f.source : (combinedField?.source || nameField?.source || "heuristic"),
-              sourceLabel: f.sourceLabel || combinedField?.sourceLabel || nameField?.sourceLabel,
+              sourceLabel: cleanBranchSourceLabel(f.sourceLabel || combinedField?.sourceLabel || nameField?.sourceLabel),
               page: f.page ?? combinedField?.page ?? nameField?.page,
               confidence: f.confidence || combinedField?.confidence || nameField?.confidence || 88,
               aiReason: `Separated Branch Code from "${rawCodeVal || rawBranchVal || rawNameVal}"`,
@@ -936,7 +942,7 @@ export function extractFieldsFromDocument(
               ...f,
               value: cleanName,
               source: f.value ? f.source : (combinedField?.source || codeField?.source || "heuristic"),
-              sourceLabel: f.sourceLabel || combinedField?.sourceLabel || codeField?.sourceLabel,
+              sourceLabel: cleanBranchSourceLabel(f.sourceLabel || combinedField?.sourceLabel || codeField?.sourceLabel),
               page: f.page ?? combinedField?.page ?? codeField?.page,
               confidence: f.confidence || combinedField?.confidence || codeField?.confidence || 88,
               aiReason: `Separated Branch Name from "${rawNameVal || rawBranchVal || rawCodeVal}"`,

@@ -3,7 +3,7 @@
   "description": "Offline-first portable PDF-to-Excel master sheet extractor supporting English, Urdu, and side-by-side bilingual flat PDFs.",
   "author": "SheetBridge",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -11,6 +11,7 @@
     "build": "vite build",
     "build:electron": "node -e \"import('node:child_process').then(m => m.execSync('npx vite build', { stdio: 'inherit', env: { ...process.env, ELECTRON_BUILD: 'true' } }))\"",
     "package:win": "npx electron-builder --win portable --x64 --publish never",
+    "package:win:signed": "npx electron-builder --win portable --x64 --publish never -c.win.forceCodeSigning=true",
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js release",

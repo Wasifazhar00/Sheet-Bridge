@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   FileText,
   FolderDown,
+  Loader2,
   Lock,
   Pencil,
   Printer,
@@ -78,6 +79,11 @@ import {
   getOutputWorkbookFileName,
 } from "../utils/workbookSurgicalFill";
 import { extractWorkbookVisuals } from "../utils/xlsxStyleReader";
+import {
+  LayoutLockControls,
+  usePanelLayout,
+  VerticalSplitHandle,
+} from "./ResizableSplit";
 
 interface FormsPdfViewProps {
   profiles: WorkbookProfile[];
@@ -341,6 +347,20 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+  const [exportOverlayTitle, setExportOverlayTitle] = useState<string>("Working...");
+  const [exportOverlayDetail, setExportOverlayDetail] = useState<string>("");
+  const formsSplitRef = useRef<HTMLDivElement>(null);
+  const {
+    layout: formsLayout,
+    isDesktop: isFormsDesktop,
+    setLeftPct: setFormsLeftPct,
+    toggleLock: toggleFormsLock,
+    resetLayout: resetFormsLayout,
+  } = usePanelLayout("sb_layout_forms_v1", {
+    leftPct: 28,
+    panelHeight: 760,
+    locked: false,
+  });
 
   const [selectedSheets, setSelectedSheets] = useState<Set<string>>(new Set());
   const [selectedRecordIds, setSelectedRecordIds] = useState<Set<string>>(new Set());
@@ -815,7 +835,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     return Object.keys(map).length > 0 ? map : undefined;
   }, [usePacketRules, packetType, resolvedPacket, activeRecords, selectedSheets]);
 
-  // Compute unfiltered preview pages once so we can inspect EVERY field inside each selected form sheet
+  // Compute unfiltered preview pages only when structural/data inputs change
+  // (display-only print options like margins/paperSize/orientation/header/footer no longer force a workbook re-render!)
+  const renderCfgUsePrintSetup = config.useExcelPrintSetup !== false;
+  const renderCfgAutoFillSlots = config.autoFillFormSlots;
+  const renderCfgIncludeEmpty = config.includeEmptyRows;
+
   const rawPreviewPages = useMemo(() => {
     if (!activeProfile || !workbookBuffer || selectedSheets.size === 0) return [];
     const orderedNames = activeProfile.sheets
@@ -829,7 +854,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         sheetNamesByRecordId,
         records: activeRecords,
         combineJointRecords,
-        config,
+        config: {
+          ...config,
+          useExcelPrintSetup: renderCfgUsePrintSetup,
+          autoFillFormSlots: renderCfgAutoFillSlots,
+          includeEmptyRows: renderCfgIncludeEmpty,
+        },
         visualsBySheet,
         targetRowOverride: effectiveTargetRow,
         selectedFieldKeys,
@@ -838,7 +868,21 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     } catch {
       return [];
     }
-  }, [activeProfile, workbookBuffer, selectedSheets, sheetNamesByRecordId, activeRecords, combineJointRecords, config, visualsBySheet, effectiveTargetRow, selectedFieldKeys, lockedExcelCellRefs]);
+  }, [
+    activeProfile,
+    workbookBuffer,
+    selectedSheets,
+    sheetNamesByRecordId,
+    activeRecords,
+    combineJointRecords,
+    renderCfgUsePrintSetup,
+    renderCfgAutoFillSlots,
+    renderCfgIncludeEmpty,
+    visualsBySheet,
+    effectiveTargetRow,
+    selectedFieldKeys,
+    lockedExcelCellRefs,
+  ]);
 
   // Extract unique inspectable fields per sheet from the first rendered page of that sheet
   const sheetFieldsMap = useMemo(() => {
@@ -942,6 +986,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     () => parsePageRange(config.pageRange, allPages.length),
     [config.pageRange, allPages.length]
   );
+  const deferredPages = useDeferredValue(allPages);
+  const isPreviewUpdating = deferredPages !== allPages;
 
   const pagesToExport = useMemo(
     () =>
@@ -1013,6 +1059,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const handleExportPdf = async () => {
     if (!activeProfile || pagesToExport.length === 0) return;
     setIsExporting(true);
+    setExportOverlayTitle(`Exporting ${pagesToExport.length}-page PDF`);
+    setExportOverlayDetail("Formatting print layout and embedded Urdu/English fonts...");
     setLoadError(null);
     setStatusNotice(null);
     try {
@@ -1069,6 +1117,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const handleExportSelectedXlsx = async () => {
     if (!activeProfile || !workbookBuffer) return;
     setIsExporting(true);
+    setExportOverlayTitle("Exporting filled Excel workbook");
+    setExportOverlayDetail("Updating only checked Data sheet cells while keeping all form styles...");
     setLoadError(null);
     setStatusNotice(null);
     try {
@@ -1137,6 +1187,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     if (!activeProfile || !workbookBuffer || pagesToExport.length === 0) return;
     if (!desktopApi?.exportPdfNativeExcel) return;
     setIsExporting(true);
+    setExportOverlayTitle("Exporting PDF via Microsoft Excel");
+    setExportOverlayDetail("Rendering exact Excel Print Areas, margins, and page breaks...");
     setLoadError(null);
     setStatusNotice("Preparing filled copy and exporting via Microsoft Excel...");
     try {
@@ -1175,6 +1227,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     if (!activeProfile || !workbookBuffer || pagesToExport.length === 0) return;
     if (!desktopApi?.previewPdfNativeExcel) return;
     setIsGeneratingNativePreview(true);
+    setExportOverlayTitle("Rendering Excel print preview");
+    setExportOverlayDetail("Asking Microsoft Excel to generate an exact PDF preview...");
     setLoadError(null);
     setStatusNotice("Rendering exact Microsoft Excel print preview...");
     try {
@@ -1213,6 +1267,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     if (!activeProfile || !workbookBuffer || activeRecords.length < 2 || pagesToExport.length === 0) return;
     if (!desktopApi?.exportBatchPdfsNativeExcel) return;
     setIsExporting(true);
+    setExportOverlayTitle(`Batch exporting ${activeRecords.length} PDF packets`);
+    setExportOverlayDetail("Building filled Excel copies and rendering PDFs offline...");
     setLoadError(null);
     setStatusNotice(`Preparing ${activeRecords.length} separate form packets for Microsoft Excel...`);
     try {
@@ -1267,6 +1323,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   const handleExportFullPacketFolder = async () => {
     if (!activeProfile || !workbookBuffer || pagesToExport.length === 0) return;
     setIsExporting(true);
+    setExportOverlayTitle("Building Full Packet folder");
+    setExportOverlayDetail("Packaging filled .xlsx workbook and printable form PDFs...");
     setLoadError(null);
     setStatusNotice("Building organized Full Packet folder...");
     try {
@@ -1658,9 +1716,36 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <div
+          ref={formsSplitRef}
+          className="relative flex flex-col lg:flex-row gap-3 lg:gap-0 items-start w-full"
+        >
+          {/* Full-panel crisp loader overlay during PDF / Batch / Excel export or native preview rendering */}
+          {(isExporting || isGeneratingNativePreview) && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/25 backdrop-blur-[1.5px] p-4 animate-fade-in"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="w-full max-w-[400px] bg-white border border-[#CBD5E1] rounded-xl px-6 py-5 shadow-[0_20px_50px_-20px_rgba(15,23,42,0.35)] flex items-start gap-3.5">
+                <Loader2 className="w-5 h-5 text-[#0C6B41] animate-spin shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="min-w-0 space-y-1">
+                  <p className="text-sm font-semibold text-[#0F172A]">
+                    {exportOverlayTitle}
+                  </p>
+                  <p className="text-xs text-[#64748B] leading-snug">
+                    {exportOverlayDetail || statusNotice || "Please wait — working offline on this device."}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Left Tabbed Inspector Card */}
-          <div className="xl:col-span-4 bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+          <div
+            className="w-full bg-white border border-[#E2E8F0] rounded-xl overflow-hidden shrink-0"
+            style={isFormsDesktop ? { width: `${formsLayout.leftPct}%` } : undefined}
+          >
             {/* 3-Tab Switcher */}
             <div className="p-2 border-b border-[#E2E8F0] bg-[#F8FAFC]">
               <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#E2E8F0]/60 rounded-lg" role="tablist" aria-label="PDF setup panels">
@@ -2706,8 +2791,16 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
             )}
           </div>
 
+          <VerticalSplitHandle
+            containerRef={formsSplitRef}
+            locked={formsLayout.locked}
+            onResizePct={setFormsLeftPct}
+            minPct={18}
+            maxPct={52}
+          />
+
           {/* Right Live Paginated Print Preview */}
-          <div className="xl:col-span-8 space-y-3 min-w-0">
+          <div className="flex-1 space-y-3 min-w-0 w-full">
             <div className="bg-white border border-[#E2E8F0] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5 min-w-0">
                 <div className="text-xs text-[#475569] tabular-nums">
@@ -2734,6 +2827,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs shrink-0">
+                <LayoutLockControls
+                  locked={formsLayout.locked}
+                  onToggleLock={toggleFormsLock}
+                  onReset={resetFormsLayout}
+                  leftPct={formsLayout.leftPct}
+                />
                 {desktopApi?.isElectron &&
                   hasNativeExcel &&
                   typeof desktopApi.previewPdfNativeExcel === "function" && (
@@ -2867,8 +2966,14 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 />
               </div>
             ) : (
-              <div className="space-y-4 max-h-[760px] overflow-auto pr-1 pb-2">
-                {allPages.map((page) => {
+              <div className={`space-y-4 max-h-[760px] overflow-auto pr-1 pb-2 transition-opacity ${isPreviewUpdating ? "opacity-75" : ""}`}>
+                {isPreviewUpdating && (
+                  <div className="sticky top-0 z-10 flex items-center gap-2 px-3 py-1.5 bg-[#EFF7F3] border border-[#CBE7D8] rounded-lg text-[11px] font-medium text-[#0C6B41]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                    <span>Updating form preview...</span>
+                  </div>
+                )}
+                {deferredPages.map((page) => {
                   const inRange = allowedByRange.has(page.pageNumber);
                   const included = inRange && !excludedPageIds.has(page.id);
                   return (

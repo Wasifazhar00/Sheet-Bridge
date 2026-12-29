@@ -298,10 +298,12 @@ export function reasonLikeHumanBankOfficer(
   let story = `Human-AI reads: ${who}${traitText} — best fit is ${recLabel}.`;
   if (status.needsFundsProvider) {
     if (fpName) {
-      story += ` Funds Provider: ${fpName}${inferredProviderRelation ? ` [${inferredProviderRelation}]` : ""}.`;
+      story += ` Receiving funds from: ${fpName}${inferredProviderRelation ? ` [${inferredProviderRelation}]` : ""} (dependent/unemployed applicant).`;
     } else {
-      story += ` Needs a major earning Funds Provider.`;
+      story += ` Dependent/unemployed — funds must come from an employed person or business (Funds Provider).`;
     }
+  } else if (status.isIndependentEarner) {
+    story += ` Self-funded (${occ || sourceInc || "employed/business"}) — funds source for self/family is Customer.`;
   } else if (hasRemitData && remName) {
     story += ` Remitter: ${remName}${remCountry ? ` (${remCountry})` : ""}.`;
   }

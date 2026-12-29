@@ -63,6 +63,12 @@ import {
 } from "../utils/valueComparison";
 import { AiOptionsDrawer } from "./AiOptionsDrawer";
 import { CompareUpdatePanel } from "./CompareUpdatePanel";
+import {
+  BottomResizeHandle,
+  LayoutLockControls,
+  usePanelLayout,
+  VerticalSplitHandle,
+} from "./ResizableSplit";
 
 interface ExtractViewProps {
   templates: SheetTemplate[];
@@ -1108,6 +1114,19 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   const [showExtraPdfFields, setShowExtraPdfFields] = useState(false);
   const [showAiDrawer, setShowAiDrawer] = useState(false);
   const pageWrapRef = useRef<HTMLDivElement>(null);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const {
+    layout: splitLayout,
+    isDesktop: isSplitDesktop,
+    setLeftPct: setSplitLeftPct,
+    setPanelHeight: setSplitPanelHeight,
+    toggleLock: toggleSplitLock,
+    resetLayout: resetSplitLayout,
+  } = usePanelLayout("sb_layout_extract_v1", {
+    leftPct: 34,
+    panelHeight: 680,
+    locked: false,
+  });
   const [boxSelectMode, setBoxSelectMode] = useState(false);
   const [dragBoxStart, setDragBoxStart] = useState<{ x: number; y: number } | null>(null);
   const [dragBoxCurr, setDragBoxCurr] = useState<{ x: number; y: number } | null>(null);
@@ -2504,11 +2523,19 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
         </div>
       )}
 
-      {/* Main Clean Split Workspace */}
+      {/* Main Full-Width Freestyle Resizable Split Workspace */}
       {currentPdf && currentExtraction && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+        <div>
+        <div
+          ref={splitContainerRef}
+          className="flex flex-col lg:flex-row gap-3 lg:gap-0 items-stretch w-full"
+          style={isSplitDesktop ? { height: `${splitLayout.panelHeight}px` } : undefined}
+        >
           {/* Left Panel: Structured Form Pairs / Page View / Raw Lines */}
-          <div className="xl:col-span-5 bg-white border border-[#E2E8F0] rounded-xl flex flex-col min-w-0 overflow-hidden">
+          <div
+            className="bg-white border border-[#E2E8F0] rounded-xl flex flex-col min-w-0 min-h-0 overflow-hidden shrink-0"
+            style={isSplitDesktop ? { width: `${splitLayout.leftPct}%` } : undefined}
+          >
             <div className="px-4 py-3 border-b border-[#ECEFF4] flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-[#0F172A] truncate">
@@ -3087,9 +3114,17 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             )}
           </div>
 
+          <VerticalSplitHandle
+            containerRef={splitContainerRef}
+            locked={splitLayout.locked}
+            onResizePct={setSplitLeftPct}
+            minPct={20}
+            maxPct={68}
+          />
+
           {/* Right Panel: Clean Extracted Fields with Inline Teach & Remember */}
-          <div className="xl:col-span-7 sb-surface flex flex-col min-w-0 overflow-hidden">
-            <div className="border-b border-[#EBF0F5]">
+          <div className="flex-1 sb-surface flex flex-col min-w-0 min-h-0 overflow-hidden">
+            <div className="border-b border-[#EBF0F5] shrink-0">
               {/* Row 1: Title, counts, batch stepper, and view filter tabs */}
               <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex items-center gap-3 min-w-0">
@@ -3134,7 +3169,15 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   )}
                 </div>
 
-                <div className="sb-seg shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <LayoutLockControls
+                    locked={splitLayout.locked}
+                    onToggleLock={toggleSplitLock}
+                    onReset={resetSplitLayout}
+                    leftPct={splitLayout.leftPct}
+                    panelHeight={splitLayout.panelHeight}
+                  />
+                  <div className="sb-seg shrink-0">
                   {((activeWorkbook
                     ? ["excel", "all", "core", "filled", "blank", "issues"]
                     : ["all", "core", "filled", "blank", "issues"]) as ("excel" | "all" | "core" | "filled" | "blank" | "issues")[]
@@ -3176,6 +3219,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                         : `Issues${issueFieldKeys.size > 0 ? ` (${issueFieldKeys.size})` : ""}`}
                     </button>
                   ))}
+                  </div>
                 </div>
               </div>
 
@@ -3463,7 +3507,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
 
             {/* AI Second-Opinion Audit Findings Panel */}
             {aiAuditResult && (
-              <div className="mx-4 mt-3 p-3 bg-[#FAFBFD] border border-[#CBD5E1] rounded-md space-y-2">
+              <div className="mx-3 mt-2.5 p-3 bg-[#FAFBFD] border border-[#CBD5E1] rounded-md space-y-2 shrink-0 relative z-[1] max-h-[240px] overflow-y-auto">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2 min-w-0">
                     <Sparkles className="w-3.5 h-3.5 text-[#0C6B41] mt-0.5 shrink-0" aria-hidden="true" />
@@ -3589,7 +3633,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               </div>
             )}
 
-            <div className="flex-1 overflow-auto max-h-[600px]">
+            <div className="flex-1 min-h-[240px] overflow-auto">
               {fieldFilter === "excel" && excelComparisonRows.length > 0 ? (
                 <>
                   {/* Compact Account-Type Control Bar (Flat Excel Sequence, No Grouping) */}
@@ -3885,7 +3929,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             </div>
 
             {/* Clean 3-Zone Footer Actions: Status | Review | Output */}
-            <div className="px-4 py-3 border-t border-[#EBF0F5] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-2.5">
+            <div className="px-4 py-3 border-t border-[#EBF0F5] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
               <div className="text-xs text-[#64748B] min-w-0 truncate flex items-center gap-2 tabular-nums">
                 {errCount > 0 ? (
                   <span className="text-[#B42318] font-semibold">
@@ -4007,6 +4051,14 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               </div>
             </div>
           </div>
+        </div>
+        <BottomResizeHandle
+          currentHeight={splitLayout.panelHeight}
+          locked={splitLayout.locked}
+          onResizeHeight={setSplitPanelHeight}
+          minHeight={420}
+          maxHeight={1400}
+        />
         </div>
       )}
 

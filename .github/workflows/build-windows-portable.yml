@@ -150,9 +150,19 @@ jobs:
         run: npm install --no-save --no-audit --no-fund --legacy-peer-deps electron electron-builder
 
       - name: Package portable Windows executable
+        shell: pwsh
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: npx electron-builder --win portable --x64 --publish never
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if ($env:CSC_LINK) {
+            Write-Host "Code-signing certificate detected — building signed portable Windows executable."
+            npx electron-builder --win portable --x64 --publish never -c.win.forceCodeSigning=true
+          } else {
+            Write-Host "No WIN_CSC_LINK secret configured — building unsigned portable Windows test executable."
+            $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+            npx electron-builder --win portable --x64 --publish never
+          }
 
       - name: Verify portable executable output
         shell: pwsh
