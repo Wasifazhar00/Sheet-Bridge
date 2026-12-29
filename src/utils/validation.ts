@@ -1275,6 +1275,9 @@ export function isPairAllowedForRule(
   if (isDobLbl && (fk === "cnic_issue_date" || fk === "cnic_expiry_date" || fk === "opening_date" || fk === "place_of_birth")) {
     return false;
   }
+  if ((fk === "cnic_issue_date" || fk === "cnic_expiry_date") && pairValue && /^\d{5}-\d{7}-\d$/.test(pairValue.trim())) {
+    return false;
+  }
 
   // Strict Address-kind separation: Present vs Permanent vs Business/Office/Employer/Workplace/Branch
   const isWorkAddrLbl =
