@@ -99,6 +99,34 @@ export default defineConfig(() => {
           }
         },
       },
+      // Always ship Mozilla's compatible legacy PDF.js worker (with ES2024/ES2025 shims) so older Edge/Chrome/Electron never fail with "a.toHex is not a function"
+      {
+        name: 'sync-pdfjs-legacy-worker',
+        buildStart(): void {
+          const rootDir = process.cwd();
+          const legacySrc = path.join(rootDir, 'node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs');
+          const pubDest = path.join(rootDir, 'public/pdf.worker.min.mjs');
+          if (fs.existsSync(legacySrc)) {
+            const banner = `/*sb-pdfjs-compat-v1*/if(typeof Promise.withResolvers!=="function"){Promise.withResolvers=function(){let r,j;return{promise:new Promise((a,b)=>{r=a;j=b}),resolve:r,reject:j}};}if(typeof Uint8Array.prototype.toHex!=="function"){const h=Array.from({length:256},(_,i)=>i.toString(16).padStart(2,"0"));Object.defineProperty(Uint8Array.prototype,"toHex",{value:function(){let s="";for(let i=0;i<this.length;i++)s+=h[this[i]];return s},configurable:true,writable:true});}\n`;
+            const body = fs.readFileSync(legacySrc, 'utf8');
+            const out = banner + body;
+            const prev = fs.existsSync(pubDest) ? fs.readFileSync(pubDest, 'utf8') : '';
+            if (prev !== out) {
+              fs.mkdirSync(path.dirname(pubDest), {recursive: true});
+              fs.writeFileSync(pubDest, out, 'utf8');
+            }
+          }
+        },
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const rootDir = process.cwd();
+          const pubSrc = path.join(rootDir, 'public/pdf.worker.min.mjs');
+          const distDest = path.join(rootDir, 'dist/pdf.worker.min.mjs');
+          if (fs.existsSync(pubSrc) && fs.existsSync(path.dirname(distDest))) {
+            fs.copyFileSync(pubSrc, distDest);
+          }
+        },
+      },
       // Serves & bundles lightweight offline OCR worker, LSTM WASM cores, and EN+UR traineddata locally
       {
         name: 'bundle-offline-ocr',

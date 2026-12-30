@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { ensurePdfRuntimeCompat } from "../src/utils/pdfCompat";
 import { auditWorkbookFillWithMiniBrain } from "../src/utils/contextExpert";
 import { reasonLikeHumanBankOfficer } from "../src/utils/humanReasoningMind";
 import { extractStructuredFormPairs } from "../src/utils/tableParser";
@@ -166,4 +169,41 @@ saveRawLogs([]);
 saveBatchItems([]);
 saveActivityLog([]);
 
-console.log("ALL_CORE_TESTS_PASSED (5 suites)");
+// 6. PDF.js ES2024/ES2025 compatibility regression guard (fixes "a.toHex is not a function")
+const u8Proto = Uint8Array.prototype as unknown as Record<string, unknown>;
+const u8Ctor = Uint8Array as unknown as Record<string, unknown>;
+const promiseCtor = Promise as unknown as Record<string, unknown>;
+const mathObj = Math as unknown as Record<string, unknown>;
+const savedToHex = u8Proto.toHex;
+const savedToBase64 = u8Proto.toBase64;
+const savedFromBase64 = u8Ctor.fromBase64;
+const savedWithResolvers = promiseCtor.withResolvers;
+const savedSumPrecise = mathObj.sumPrecise;
+delete u8Proto.toHex;
+delete u8Proto.toBase64;
+delete u8Ctor.fromBase64;
+delete promiseCtor.withResolvers;
+delete mathObj.sumPrecise;
+try {
+  ensurePdfRuntimeCompat();
+  assert.equal((new Uint8Array([0x00, 0x0f, 0xab, 0xff]) as unknown as { toHex: () => string }).toHex(), "000fabff");
+  const encoded = (new Uint8Array([72, 105]) as unknown as { toBase64: () => string }).toBase64();
+  assert.equal(encoded, "SGk=");
+  assert.deepEqual(Array.from((u8Ctor.fromBase64 as (s: string) => Uint8Array)("SGk=")), [72, 105]);
+  const pr = (promiseCtor.withResolvers as () => { promise: Promise<string>; resolve: (v: string) => void })();
+  pr.resolve("ok");
+  assert.equal((mathObj.sumPrecise as (vals: number[]) => number)([0.1, 0.2, 0.3]), 0.6);
+} finally {
+  if (savedToHex) u8Proto.toHex = savedToHex;
+  if (savedToBase64) u8Proto.toBase64 = savedToBase64;
+  if (savedFromBase64) u8Ctor.fromBase64 = savedFromBase64;
+  if (savedWithResolvers) promiseCtor.withResolvers = savedWithResolvers;
+  if (savedSumPrecise) mathObj.sumPrecise = savedSumPrecise;
+}
+const workerFile = path.resolve(process.cwd(), "public/pdf.worker.min.mjs");
+assert.ok(fs.existsSync(workerFile), "public/pdf.worker.min.mjs must exist");
+const workerHead = fs.readFileSync(workerFile, "utf8").slice(0, 600);
+assert.ok(workerHead.includes("sb-pdfjs-compat-v1"), "public/pdf.worker.min.mjs must include legacy compat banner");
+assert.ok(workerHead.includes("toHex"), "public/pdf.worker.min.mjs must include toHex guard");
+
+console.log("ALL_CORE_TESTS_PASSED (6 suites)");

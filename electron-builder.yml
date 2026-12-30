@@ -1,7 +1,7 @@
 appId: com.sheetbridge.desktop
 productName: SheetBridge
 npmRebuild: false
-compression: normal
+compression: maximum
 directories:
   output: release
 files:

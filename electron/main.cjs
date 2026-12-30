@@ -187,11 +187,12 @@ function registerLocalDistProtocol() {
       const ext = path.extname(filePath).toLowerCase();
       const contentType = MIME_TYPES[ext] || "application/octet-stream";
 
+      const isHashedAsset = /[\\/]assets[\\/]/.test(filePath);
       return new Response(data, {
         status: 200,
         headers: {
           "Content-Type": contentType,
-          "Cache-Control": ext === ".html" ? "no-cache" : "public, max-age=31536000, immutable",
+          "Cache-Control": isHashedAsset ? "public, max-age=31536000, immutable" : "no-cache",
         },
       });
     } catch {

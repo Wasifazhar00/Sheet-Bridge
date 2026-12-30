@@ -1,4 +1,5 @@
-import * as pdfjsLib from "pdfjs-dist";
+import "./pdfCompat";
+import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { ColumnSide, ParsedPdfDocument, PdfLine, PdfTextToken, ProgressCallback } from "../types";
 
 import { extractStructuredFormPairs } from "./tableParser";

@@ -316,6 +316,16 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
         <div className="mt-3 divide-y divide-[#F1F5F9] text-xs">
           {[
             {
+              version: "v2.1.6",
+              notes:
+                "Fixed Electron caching bug so upgrades always load the latest PDF worker immediately, switched portable Windows .exe packaging to maximum compression, and verified dual native-first + polyfill fallback support for PDF.js without bloating the build.",
+            },
+            {
+              version: "v2.1.5",
+              notes:
+                "Fixed PDF read failure ('a.toHex is not a function') by switching to the compatible legacy PDF.js engine and worker with built-in ES2024/ES2025 polyfills for Edge, Chrome, Safari, and portable Windows Electron builds.",
+            },
+            {
               version: "v2.1.4",
               notes:
                 "Added Ctrl+Z Undo edit shortcut, Ctrl+F / Esc filter shortcuts, saved PDF and Forms Preview zoom preferences, clickable pre-fill warning badge for blank core fields or issues, and automatic core tests in the Windows build workflow.",
