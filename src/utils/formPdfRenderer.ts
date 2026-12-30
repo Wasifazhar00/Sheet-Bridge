@@ -2147,10 +2147,11 @@ export function exportSelectedPagesAsXlsx(pages: RenderedFormPage[], fileName: s
   const a = document.createElement("a");
   a.href = url;
   a.download = fileName.toLowerCase().endsWith(".xlsx") ? fileName : `${fileName}.xlsx`;
+  a.style.display = "none";
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 15000);
 }
 
 export function getSuggestedPdfFilename(workbookName: string, recordLabel?: string): string {

@@ -34,6 +34,9 @@ import {
 
 function escapeXml(value: string): string {
   return value
+    // Strip invalid XML 1.0 control chars (common in PDF text streams) so Excel never rejects the .xlsx zip
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, "")
+    .replace(/\r\n?/g, "\n")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -361,7 +364,7 @@ function enableFullCalcOnLoad(workbookXml: string): string {
   } else if (/<calcPr\b[^>]*\/?>/i.test(out)) {
     out = out.replace(/<calcPr\b([^>]*?)(\/?)>/i, '<calcPr$1 fullCalcOnLoad="1"$2>');
   } else {
-    return out.replace(/<\/workbook>/i, '<calcPr fullCalcOnLoad="1" forceFullCalc="1"/></workbook>');
+    return out.replace(/<\/((?:[a-z0-9_]+:)?workbook)>/i, '<calcPr fullCalcOnLoad="1" forceFullCalc="1"/></$1>');
   }
   if (/<calcPr\b[^>]*\bforceFullCalc=/i.test(out)) {
     out = out.replace(/forceFullCalc="[^"]*"/i, 'forceFullCalc="1"');
@@ -406,12 +409,12 @@ function clearStaleMasterFormulaCaches(
   // First pass: collect shared formula group IDs (si="...") whose master formula references a dirty sheet
   const dirtySharedIds = new Set<string>();
   if (!clearAllFormulas && refRe) {
-    const fTagRe = /<f\b([^>]*)>([\s\S]*?)<\/f>/gi;
+    const fTagRe = /<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/gi;
     let fm: RegExpExecArray | null;
     while ((fm = fTagRe.exec(sheetXml)) !== null) {
       const fAttrs = fm[1] || "";
       const decodedExpr = decodeXmlEntities(fm[2] || "");
-      if (!refRe.test(decodedExpr)) continue;
+      if (!decodedExpr || !refRe.test(decodedExpr)) continue;
       if (/\bt="shared"/i.test(fAttrs)) {
         const siMatch = /\bsi="([^"]+)"/i.exec(fAttrs);
         if (siMatch) dirtySharedIds.add(siMatch[1]);
@@ -420,23 +423,27 @@ function clearStaleMasterFormulaCaches(
   }
 
   let cleared = 0;
-  const xml = sheetXml.replace(/<c\b([^>]*)>([\s\S]*?)<\/c>/gi, (full, attrs: string, inner: string) => {
-    const fOpenMatch = /<f\b([^>]*)(?:\/>|>([\s\S]*?)<\/f>)/i.exec(inner);
-    if (!fOpenMatch) return full;
-    if (!clearAllFormulas && refRe) {
-      const fAttrs = fOpenMatch[1] || "";
-      const fBody = fOpenMatch[2] || "";
-      const isDirectHit = Boolean(fBody && refRe.test(decodeXmlEntities(fBody)));
-      const siMatch = /\bsi="([^"]+)"/i.exec(fAttrs);
-      const isSharedHit = Boolean(siMatch && /\bt="shared"/i.test(fAttrs) && dirtySharedIds.has(siMatch[1]));
-      if (!isDirectHit && !isSharedHit) return full;
+  const xml = sheetXml.replace(
+    /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gi,
+    (full, attrs: string, inner?: string) => {
+      if (!inner) return full;
+      const fOpenMatch = /<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/i.exec(inner);
+      if (!fOpenMatch) return full;
+      if (!clearAllFormulas && refRe) {
+        const fAttrs = fOpenMatch[1] || "";
+        const fBody = fOpenMatch[2] || "";
+        const isDirectHit = Boolean(fBody && refRe.test(decodeXmlEntities(fBody)));
+        const siMatch = /\bsi="([^"]+)"/i.exec(fAttrs);
+        const isSharedHit = Boolean(siMatch && /\bt="shared"/i.test(fAttrs) && dirtySharedIds.has(siMatch[1]));
+        if (!isDirectHit && !isSharedHit) return full;
+      }
+      if (!/<v\b/i.test(inner)) return full;
+      const nextInner = inner.replace(/<v\b[^>]*>[\s\S]*?<\/v>|<v\b[^>]*\/>/gi, "");
+      const nextAttrs = attrs.replace(/\s+t="(?:str|inlineStr|s|b|e)"/gi, "");
+      cleared += 1;
+      return `<c${nextAttrs}>${nextInner}</c>`;
     }
-    if (!/<v\b/i.test(inner)) return full;
-    const nextInner = inner.replace(/<v\b[^>]*>[\s\S]*?<\/v>|<v\b[^>]*\/>/gi, "");
-    const nextAttrs = attrs.replace(/\s+t="(?:str|inlineStr|s|b|e)"/gi, "");
-    cleared += 1;
-    return `<c${nextAttrs}>${nextInner}</c>`;
-  });
+  );
 
   return { xml, cleared };
 }
@@ -484,20 +491,24 @@ async function readSharedStrings(zip: JSZip): Promise<string[]> {
 }
 
 function findLastDataRow(sheetXml: string, headerRow: number, allowedCols?: Set<number>): number {
-  const rowRe = /<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/gi;
+  const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/gi;
   let lastData = headerRow;
   let m: RegExpExecArray | null;
   while ((m = rowRe.exec(sheetXml)) !== null) {
-    const rNum = parseInt(m[1], 10);
+    if (!m[2]) continue;
+    const rMatch = m[1].match(/\br="(\d+)"/i);
+    if (!rMatch) continue;
+    const rNum = parseInt(rMatch[1], 10);
     if (rNum <= headerRow) continue;
     const inner = m[2];
     if (!inner.includes("<v>") && !inner.includes("<t")) continue;
-    const cellRe = /<c\b([^>]*)>([\s\S]*?)<\/c>/gi;
+    const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gi;
     let cm: RegExpExecArray | null;
     let hasValue = false;
     while ((cm = cellRe.exec(inner)) !== null) {
       const attrs = cm[1];
       const body = cm[2];
+      if (!body) continue;
       const rMatch = attrs.match(/\br="([A-Z]+)\d+"/i);
       if (!rMatch) continue;
       const cIdx = colLettersToIndex(rMatch[1].toUpperCase());
@@ -673,11 +684,14 @@ function findMatchingRowByColumnValue(
   const needle = needleValue.trim().toLowerCase();
   if (!needle || needle.length < 3) return null;
   const colLetter = columnIndexToLetter(colIndex);
-  const rowRe = /<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/gi;
+  const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/gi;
   const cellPrefix = new RegExp(`<c\\b[^>]*\\br="${colLetter}\\d+"[^>]*(?:\\/>|>[\\s\\S]*?<\\/c>)`, "i");
   let m: RegExpExecArray | null;
   while ((m = rowRe.exec(sheetXml)) !== null) {
-    const rNum = parseInt(m[1], 10);
+    if (!m[2]) continue;
+    const rMatch = m[1].match(/\br="(\d+)"/i);
+    if (!rMatch) continue;
+    const rNum = parseInt(rMatch[1], 10);
     if (rNum <= headerRow) continue;
     const cm = cellPrefix.exec(m[2]);
     if (!cm || /<f\b/i.test(cm[0])) continue;
@@ -793,10 +807,11 @@ export async function detectPrimaryFormulaSourceRow(
       for (const sh of formSheets) {
         const xml = await zip.file(sh.xmlPath)?.async("string");
         if (!xml || !xml.includes("<f")) continue;
-        const formulaRe = /<f\b[^>]*>([\s\S]*?)<\/f>/gi;
+        const formulaRe = /<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/gi;
         let fm: RegExpExecArray | null;
         while ((fm = formulaRe.exec(xml)) !== null) {
-          const expr = decodeXmlEntities(fm[1]);
+          if (!fm[2]) continue;
+          const expr = decodeXmlEntities(fm[2]);
           if (!expr.includes("!")) continue;
           let m: RegExpExecArray | null;
           directRe.lastIndex = 0;
@@ -2046,7 +2061,7 @@ export async function fillWorkbookSurgically(
   // 2) Intelligent inline "Label: Value" cells & multiple horizontal "Label | Value" pairs per row inside Data sheet
   if (enableLabelValueCells && template) {
     onProgress?.({ percent: 58, detail: `Checking "${masterSheet.name}" for Label:Value cells...` });
-    const rowRe = /<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/gi;
+    const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/gi;
     interface ScannedCell {
       row: number;
       col: number;
@@ -2058,7 +2073,10 @@ export async function fillWorkbookSurgically(
     let rm: RegExpExecArray | null;
     const isHorizTable = !isVerticalKv && masterSheet.columns.length >= 3;
     while ((rm = rowRe.exec(masterXml)) !== null) {
-      const rNum = parseInt(rm[1], 10);
+      if (!rm[2]) continue;
+      const rMatch = rm[1].match(/\br="(\d+)"/i);
+      if (!rMatch) continue;
+      const rNum = parseInt(rMatch[1], 10);
       const inner = rm[2];
       // Fast-skip empty formatting-only rows without regex scanning cells
       if (!inner.includes("<v") && !inner.includes("<t") && !inner.includes("<f")) continue;
@@ -2572,7 +2590,12 @@ export async function fillWorkbookSurgically(
   await yieldUi();
 
   const outBuffer = await zip.generateAsync(
-    { type: "arraybuffer", compression: "DEFLATE" },
+    {
+      type: "arraybuffer",
+      compression: "DEFLATE",
+      compressionOptions: { level: 6 },
+      platform: "DOS",
+    },
     (meta) => {
       onProgress?.({
         percent: 74 + Math.round((meta.percent / 100) * 24),
@@ -2580,6 +2603,10 @@ export async function fillWorkbookSurgically(
       });
     }
   );
+  const sigView = new Uint8Array(outBuffer);
+  if (sigView.byteLength < 22 || sigView[0] !== 0x50 || sigView[1] !== 0x4b) {
+    throw new Error(`Generated workbook "${profile.fileName}" failed ZIP/XLSX integrity check.`);
+  }
   onProgress?.({ percent: 100, detail: `Saved ${profile.fileName}` });
   const untouchedSheets = profile.sheets
     .filter((s) => !touchedPaths.has(s.xmlPath))
@@ -2649,10 +2676,11 @@ export async function downloadExcelBuffer(buffer: ArrayBuffer, fileName: string)
   const a = document.createElement("a");
   a.href = url;
   a.download = safeName;
+  a.style.display = "none";
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 15000);
 }
 
 export interface ExcelDataCellSnapshot {

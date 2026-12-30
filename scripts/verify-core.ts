@@ -396,6 +396,7 @@ import { fillWorkbookSurgically } from "../src/utils/workbookSurgicalFill";
 import { extractAllApplicantsFromDocument, buildJointSeparatePackets } from "../src/utils/jointExtractor";
 import { renderWorkbookFormsPreview, buildPrintableDocumentHtml } from "../src/utils/formPdfRenderer";
 import { extractWorkbookVisuals } from "../src/utils/xlsxStyleReader";
+import { buildPacketZipBytes } from "../src/utils/packetFolderExport";
 
 const aofTemplate = DEFAULT_TEMPLATES.find((t) => t.id === "tpl-bank-aof")!;
 const bilingualTemplate = DEFAULT_TEMPLATES.find((t) => t.id === "tpl-bilingual")!;
@@ -862,7 +863,56 @@ async function runAsyncSuites() {
     "Dependent joint holder must link source_of_income to funds provider"
   );
 
-  console.log("ALL_CORE_TESTS_PASSED (11 suites)");
+  // 12. Packet ZIP integrity, filename collision safety, XML 1.0 control-char stripping & self-closing cell safety
+  const longApplicant = "MUHAMMAD_" + "A".repeat(140) + ".xlsx";
+  const packetZip = await buildPacketZipBytes("4520247838 - REHANA KOUSAR", [
+    { fileName: longApplicant, data: fillRes.buffer },
+    { fileName: longApplicant, data: fillRes.buffer },
+    { fileName: "CON.html", data: "<html><body>CON reserved name check</body></html>" },
+  ]);
+  assert.equal(packetZip.bytes[0], 0x50, "ZIP must start with P");
+  assert.equal(packetZip.bytes[1], 0x4b, "ZIP must start with K");
+  assert.equal(packetZip.fileCount, 3, "ZIP must include all 3 files without overwriting duplicates");
+  const reloadedPacketZip = await JSZip.loadAsync(packetZip.bytes);
+  const zipPaths = Object.keys(reloadedPacketZip.files).filter((k) => !reloadedPacketZip.files[k].dir);
+  assert.equal(zipPaths.length, 3, "Reloaded ZIP must contain 3 distinct files");
+  assert.ok(zipPaths.every((p) => p.endsWith(".xlsx") || p.endsWith(".html")), "Extensions must be preserved even on long names");
+  assert.ok(zipPaths.some((p) => p.endsWith("/_CON.html")), "Windows reserved names like CON must be safely prefixed");
+
+  // Self-closing <c r="A3" s="1"/> immediately before <c r="B3" t="s"><f>Data!E4</f><v>0</v></c> + invalid XML control chars
+  const edgeZip = await JSZip.loadAsync(wbFixture.buffer);
+  edgeZip.file(
+    "xl/sharedStrings.xml",
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><t>OLD TITLE</t></si></sst>`
+  );
+  const edgeFormXml = (await edgeZip.file("xl/worksheets/sheet2.xml")!.async("string")).replace(
+    `<c r="A3" t="inlineStr"><is><t>Title of Account</t></is></c>\n      <c r="B3" t="str"><f>Data!E4</f><v>OLD TITLE</v></c>`,
+    `<c r="A3" s="1"/><c r="B3" t="s"><f>Data!E4</f><v>0</v></c>`
+  );
+  edgeZip.file("xl/worksheets/sheet2.xml", edgeFormXml);
+  const edgeBuf = await edgeZip.generateAsync({ type: "arraybuffer", compression: "DEFLATE", platform: "DOS" });
+  const edgeAnalyzed = await analyzeExcelWorkbook("Edge_Test.xlsx", edgeBuf, effectiveTemplate);
+  const edgeFill = await fillWorkbookSurgically({
+    profile: edgeAnalyzed,
+    sourceBuffer: edgeBuf,
+    extractedValues: {
+      ...aofExt.rowValues,
+      title_of_account: "TANZEELA\x00\x0B\x1F RANI",
+    },
+    mode: "update",
+    template: effectiveTemplate,
+  });
+  const edgeOutZip = await JSZip.loadAsync(edgeFill.buffer);
+  const edgeOutSheet1 = await edgeOutZip.file("xl/worksheets/sheet1.xml")!.async("string");
+  const edgeOutSheet2 = await edgeOutZip.file("xl/worksheets/sheet2.xml")!.async("string");
+  assert.ok(!/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(edgeOutSheet1), "XML 1.0 control characters must be stripped from filled .xlsx XML");
+  assert.ok(edgeOutSheet1.includes("TANZEELA RANI"), "Sanitized account title must be written cleanly into sheet1.xml");
+  assert.ok(
+    edgeOutSheet2.includes(`<c r="A3" s="1"/><c r="B3"><f>Data!E4</f></c>`),
+    `Self-closing cell A3 must remain intact and t="s" + stale <v> must be stripped cleanly from B3; meta=${JSON.stringify({ updated: edgeFill.updatedCells, sheet: edgeFill.sheetName, master: edgeAnalyzed.masterSheetName, sheets: edgeAnalyzed.sheets.map((s) => [s.name, s.xmlPath]) })} got: ${edgeOutSheet2}`
+  );
+
+  console.log("ALL_CORE_TESTS_PASSED (12 suites)");
 }
 
 runAsyncSuites().catch((err) => {

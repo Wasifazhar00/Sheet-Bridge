@@ -2022,12 +2022,15 @@ export async function analyzeExcelWorkbook(
     await yieldUi();
     const rawXml = (await zip.file(sp.xmlPath)?.async("string")) || "";
     const cellFormulaMap = new Map<string, string>();
-    const fCellRe = /<c\b[^>]*\br="([A-Z]+\d+)"[^>]*>([\s\S]*?)<\/c>/gi;
+    const fCellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gi;
     let fm: RegExpExecArray | null;
     while ((fm = fCellRe.exec(rawXml)) !== null) {
+      if (!fm[2]) continue;
+      const refM = fm[1].match(/\br="([A-Z]+\d+)"/i);
+      if (!refM) continue;
       const fMatch = fm[2].match(/<f\b[^>]*>([\s\S]*?)<\/f>/i);
       if (fMatch && fMatch[1].trim()) {
-        cellFormulaMap.set(fm[1].toUpperCase(), decodeXmlEntities(fMatch[1].trim()));
+        cellFormulaMap.set(refM[1].toUpperCase(), decodeXmlEntities(fMatch[1].trim()));
       }
     }
     formulasBySheet.set(sp.name, cellFormulaMap);
@@ -2136,9 +2139,10 @@ export async function analyzeExcelWorkbook(
     });
     await yieldUi();
     const ws = wb.Sheets[sp.name];
-    if (!ws) continue;
-    const { headerRow, rowCount, colCount } = getHeaderInfo(sp.name, ws);
-    const hasMergedCells = (ws["!merges"]?.length ?? 0) > 0;
+    const { headerRow, rowCount, colCount } = ws
+      ? getHeaderInfo(sp.name, ws)
+      : { headerRow: 1, rowCount: 0, colCount: 0 };
+    const hasMergedCells = ws ? (ws["!merges"]?.length ?? 0) > 0 : false;
     const hasDrawings = await sheetHasDrawingsOrMedia(zip, sp.xmlPath);
     const formulaCount = formulaCountsBySheet.get(sp.name) ?? 0;
 
@@ -2153,7 +2157,7 @@ export async function analyzeExcelWorkbook(
           }
         }
       }
-      if (!linkedToMaster) {
+      if (!linkedToMaster && ws) {
         for (const key of Object.keys(ws)) {
           if (key.startsWith("!")) continue;
           const cell = ws[key] as XLSX.CellObject | undefined;
@@ -2179,18 +2183,18 @@ export async function analyzeExcelWorkbook(
     }
 
     const verticalInfo =
-      role === "master"
+      role === "master" && ws
         ? getVerticalInfo(sp.name, ws, headerRow)
         : { isVertical: false, columns: [], labelColCount: 0 };
     const layoutKind = role === "master" ? (verticalInfo.isVertical ? "vertical-kv" : "horizontal-table") : undefined;
     const columns =
-      role === "master"
+      role === "master" && ws
         ? verticalInfo.isVertical
           ? verticalInfo.columns
           : getHorizColumns(sp.name, ws, headerRow)
         : [];
-    const formSlots = role === "form" ? extractFormSlots(ws, template, bestMasterName, customSynonyms) : [];
-    const formContext = role === "form" ? analyzeFormSheetContext(sp.name, ws) : undefined;
+    const formSlots = role === "form" && ws ? extractFormSlots(ws, template, bestMasterName, customSynonyms) : [];
+    const formContext = role === "form" && ws ? analyzeFormSheetContext(sp.name, ws) : undefined;
 
     sheets.push({
       name: sp.name,

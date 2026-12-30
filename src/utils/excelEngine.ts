@@ -163,10 +163,11 @@ export function exportMasterCsv(template: SheetTemplate, rows: MasterRow[]): voi
   const now = new Date();
   const dateStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   a.download = `${safeName}_${dateStamp}.csv`;
+  a.style.display = "none";
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 15000);
 }
 
 export interface ImportedSheetResult {

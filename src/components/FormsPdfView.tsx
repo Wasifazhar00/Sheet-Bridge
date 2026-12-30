@@ -1366,13 +1366,18 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
 
       if (targets.length === 0) {
         const base = sanitizePathSegment(activeProfile.fileName.replace(/\.xlsx$/i, ""), 48);
+        const rawBytes = new Uint8Array(workbookBuffer.slice(0));
+        if (rawBytes.byteLength === 0) {
+          throw new Error("Workbook buffer is empty — please reload the Excel workbook first.");
+        }
         excelJobs.push({
-          data: new Uint8Array(workbookBuffer),
+          data: rawBytes,
           xlsxFileName: `${base}_Filled.xlsx`,
           pdfFileName: `${base}_Forms.pdf`,
           sheetNames: defaultSheetNames,
         });
       } else {
+        const usedBases = new Set<string>();
         for (let i = 0; i < targets.length; i++) {
           const rec = targets[i];
           const { buffer } = await buildFilledCopyForNativeExcel(rec);
@@ -1388,9 +1393,21 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 ? "_Provider"
                 : `_Holder${i + 1}`
               : "";
-          const baseName = `${personTag}${roleTag}`;
+          let baseName = `${personTag}${roleTag}`;
+          if (usedBases.has(baseName.toLowerCase())) {
+            let suffix = i + 1;
+            while (usedBases.has(`${baseName}_${suffix}`.toLowerCase())) {
+              suffix += 1;
+            }
+            baseName = `${baseName}_${suffix}`;
+          }
+          usedBases.add(baseName.toLowerCase());
+          const jobBytes = new Uint8Array(buffer.slice(0));
+          if (jobBytes.byteLength === 0) {
+            throw new Error(`Filled Excel copy for "${personTag}" was empty.`);
+          }
           excelJobs.push({
-            data: new Uint8Array(buffer),
+            data: jobBytes,
             xlsxFileName: `${baseName}.xlsx`,
             pdfFileName: `${baseName}_Forms.pdf`,
             sheetNames: recSheetNames,

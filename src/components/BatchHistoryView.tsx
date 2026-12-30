@@ -86,10 +86,11 @@ function downloadCsvFile(fileName: string, headers: string[], rows: string[][]):
   const a = document.createElement("a");
   a.href = url;
   a.download = fileName;
+  a.style.display = "none";
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 15000);
 }
 
 export const BatchHistoryView: React.FC<BatchHistoryViewProps> = ({
