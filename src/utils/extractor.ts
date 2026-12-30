@@ -242,6 +242,17 @@ function trySmartTableMatch(
       totalScore += scoreValuePlausibility(pair.value, rule);
     }
 
+    // Small affinity tie-breaker when PDF label shares words directly with rule.label (e.g. Excel column header)
+    const ruleTokens = normalizeForMatching(rule.label).split(/\s+/).filter((t) => t.length >= 3);
+    const pairNormStr = normalizeForMatching(pair.label);
+    if (ruleTokens.length > 0 && pairNormStr) {
+      let directOverlap = 0;
+      for (const rt of ruleTokens) {
+        if (pairNormStr.includes(rt)) directOverlap += 1;
+      }
+      totalScore += Math.min(8, directOverlap * 3);
+    }
+
     if (totalScore > bestScore) {
       bestScore = totalScore;
       bestPair = pair;
@@ -935,9 +946,13 @@ export function extractFieldsFromDocument(
 
   // Fallback: scan doc.pairs & doc.lines directly for "Branch | 1894 - CHOWK AZAM-LAYYAH ROAD"
   // even when the Excel template has only branch_code / branch_name (no combined `branch` field).
+  const stripTrailingUrdu = (s: string) =>
+    s.replace(/\s*(?:\/|\-)?\s*[\u0600-\u06FF][\u0600-\u06FF\s()\-]{0,36}$/, "").trim();
+
   if ((!cleanCode || !cleanName) && doc.pairs && doc.pairs.length > 0) {
     for (const p of doc.pairs) {
-      const lbl = (p.label || "").trim();
+      const lblRaw = (p.label || "").trim();
+      const lbl = stripTrailingUrdu(lblRaw) || lblRaw;
       const val = (p.value || "").trim();
       if (!val || !lbl) continue;
       if (/\b(address|adress|addr|officer|manager|date|iban|swift|phone|contact|email|form)\b/i.test(lbl)) continue;
@@ -973,20 +988,29 @@ export function extractFieldsFromDocument(
   if ((!cleanCode || !cleanName) && doc.lines && doc.lines.length > 0) {
     for (const ln of doc.lines) {
       const txt = (ln.text || "").trim();
-      const m = txt.match(/^(?:opening\s+)?(?:branch|br\.?)\s*[:\-]?\s*(\d{3,5}[A-Za-z]?\s*[-:/|,]\s*[A-Za-z][A-Za-z0-9\s\-/.,()]{2,60}?)(?:\s+Date\b|\s+\d{2}[-/]\d{2}[-/]\d{4}|$)/i);
+      const m = txt.match(/(?:^|\s)(?:opening\s+)?(?:branch|br\.?)(?:\s*(?:\/|\-)?\s*برانچ)?\s*[:\-]?\s*(\d{3,5}[A-Za-z]?\s*[-:/|,]\s*[A-Za-z][A-Za-z0-9\s\-/.,()]{2,60}?)(?:\s+Date\b|\s+تاریخ\b|\s+\d{2}[-/]\d{2}[-/]\d{4}|$)/i);
       if (!m) continue;
       const sp = splitBranchCodeAndName(m[1].trim());
       if (sp.code && sp.name) {
         if (!cleanCode) cleanCode = sp.code;
         if (!cleanName) cleanName = sp.name;
-        fallbackBranchMeta = { sourceLabel: "Branch", page: ln.page, raw: m[1].trim() };
+        const dim = doc.pageDimensions?.[ln.page] || { width: 612, height: 792 };
+        fallbackBranchMeta = {
+          sourceLabel: "Branch",
+          page: ln.page,
+          normX: Math.round(((ln.x || 36) / (dim.width || 612)) * 1000) / 1000,
+          normY: Math.round((1 - (ln.y || 700) / (dim.height || 792)) * 1000) / 1000,
+          normW: 0.32,
+          normH: 0.026,
+          raw: m[1].trim(),
+        };
         break;
       }
     }
   }
 
   const cleanBranchSourceLabel = (lbl?: string): string => {
-    const t = (lbl || "").trim();
+    const t = stripTrailingUrdu((lbl || "").trim()) || (lbl || "").trim();
     if (!t || /\b(account\s+opening\s+form|customer\s+information\s+form)\b/i.test(t)) return "Branch";
     return t;
   };

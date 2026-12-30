@@ -318,7 +318,11 @@ export function buildExcelAwareTemplate(
     if (/^profession\s*\/\s*occupation$/i.test(low)) {
       return "occupation";
     }
-    if (/^expected\s+monthly\s+turnover(\s*\(pkr\))?$/i.test(low) || /^monthly\s+income$/i.test(low)) {
+    if (
+      /^(?:expected|estimated|projected|anticipated)?\s*monthly\s+turnover(?:\s*\(pkr\)|\s*amount)?$/i.test(low) ||
+      /^expected\s+turnover(?:\s*\(pkr\))?$/i.test(low) ||
+      /^monthly\s+income$/i.test(low)
+    ) {
       return "monthly_income";
     }
     if (/^public\s+servant\s+bs\s+grade$/i.test(low)) {

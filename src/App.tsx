@@ -1295,6 +1295,78 @@ export default function App() {
     );
   };
 
+  const handleTeachExcelRowMapping = (
+    fieldKey: string,
+    sourceLabel: string,
+    value: string,
+    meta?: {
+      section?: string;
+      occurrence?: number;
+      page?: number;
+      normX?: number;
+      normY?: number;
+      normW?: number;
+      normH?: number;
+    }
+  ) => {
+    const cleanLabel = (sourceLabel || "").trim();
+    const cleanVal = (value || "").trim();
+    const tplField = effectiveTemplate.fields.find((f) => f.key === fieldKey);
+    const targetLabel = tplField?.label || fieldKey.replace(/_/g, " ");
+
+    handleUpdateFieldValue(fieldKey, cleanVal, {
+      sourceLabel: cleanLabel,
+      section: meta?.section,
+      occurrence: meta?.occurrence,
+      page: meta?.page,
+      normX: meta?.normX,
+      normY: meta?.normY,
+      normW: meta?.normW,
+      normH: meta?.normH,
+      matchedLine: cleanLabel ? `${cleanLabel}: ${cleanVal}` : cleanVal,
+    });
+
+    setSelectedFieldKeys((prev) => new Set([...prev, fieldKey]));
+
+    if (cleanLabel) {
+      setLearnedRules((prev) =>
+        upsertLearnedRule(prev, {
+          templateId: activeTemplate.id,
+          fieldKey,
+          fieldLabel: targetLabel,
+          sourceLabel: cleanLabel,
+          section: meta?.section || "",
+          occurrence: meta?.occurrence,
+          page: meta?.page,
+          normX: meta?.normX,
+          normY: meta?.normY,
+          sampleValue: cleanVal,
+        })
+      );
+      promoteAnchorIntoTemplate(activeTemplate.id, fieldKey, cleanLabel);
+      setCustomSynonyms((prev) =>
+        upsertCustomSynonym(prev, {
+          phrase: cleanLabel,
+          targetKey: fieldKey,
+          targetLabel,
+          origin: "manual",
+        }).list
+      );
+    }
+
+    setActivityLog((prev) =>
+      appendActivity(
+        prev,
+        "rule-learned",
+        `Taught "${cleanLabel || "custom value"}" → "${targetLabel}"`,
+        activeTemplate.name
+      )
+    );
+    setBatchNotice(
+      `Saved & mapped "${cleanLabel || "value"}" to "${targetLabel}" (${cleanVal || "blank"}).`
+    );
+  };
+
   // --- 100% Offline Embedded AI Mini Tools (zero internet, zero cloud calls) ---
   const handleAiReadForm = () => {
     if (!currentPdf || !currentExtraction) return;
@@ -3824,6 +3896,7 @@ export default function App() {
               onFilesSelected={processPdfFiles}
               onUpdateFieldValue={handleUpdateFieldValue}
               onTeachField={handleTeachField}
+              onTeachExcelRowMapping={handleTeachExcelRowMapping}
               onCommitCurrentRow={handleCommitCurrentRow}
               onUpdateExistingRow={handleUpdateExistingRow}
               onOpenSheet={() => setView("sheet")}

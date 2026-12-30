@@ -1008,8 +1008,8 @@ const SHARED_STRICT_EXPLICIT_LABEL_KEYS: Record<string, RegExp> = {
   next_of_kin_relation: /\b(relat|relation|relationship|rishta)\b/i,
   next_of_kin_contact: /(next\s*of\s*kin|\bnok\b|nominee|waris|emergency\s*contact|وارث)/i,
   employer_name: /(employer|business|company|firm|shop|organization|organisation|office\s*name|آجر|ادارہ|کاروبار)/i,
-  country_of_birth: /\bcountry\b.*\bbirth\b|\bbirth\s*country\b|\bcob\b/i,
-  country_of_residence: /\bcountry\b.*\b(residen\w*|stay|tax\s*res\w*)\b|\b(residen\w*|stay|tax\s*res\w*)\s*country\b|\bjurisdiction\s+of\s+(?:tax\s+)?residence\b/i,
+  country_of_birth: /\bcountry\b.*\bbirth\b|\bbirth\s*country\b|\bcob\b|ملک\s*پیدائش/i,
+  country_of_residence: /\bcountry\b.*\b(residen\w*|stay|tax\s*res\w*)\b|\b(residen\w*|stay|tax\s*res\w*)\s*country\b|\bjurisdiction\s+of\s+(?:tax\s+)?residence\b|\bcrs\s+country\b|رہائش\s*کا\s*ملک/i,
   cnic_issue_date: /(issue|issued|issuance|\bdoi\b|\bd\.o\.i\.?\b|id\s*issue|تاریخ\s*اجراء|اجراء)/i,
   cnic_expiry_date: /(expir|\bexp\b|valid\s*(?:till|upto|until)|validity|\bdoe\b|\bd\.o\.e\.?\b|id\s*exp|تاریخ\s*تنسیخ|میعاد)/i,
   date_of_birth: /(date\s*of\s*birth|\bd\.?\s*o\.?\s*b\.?\b|birth\s*date|birthday|پیدائش)/i,
@@ -1017,8 +1017,8 @@ const SHARED_STRICT_EXPLICIT_LABEL_KEYS: Record<string, RegExp> = {
   religion: /\b(religion|faith|mazhab|sect)\b|مذہب/i,
   currency: /\b(currency|ccy|curr|denomination|monetary)\b|کرنسی/i,
   residence_status: /\b(residen\w*\s+status|residency|resident\s+type|r\.?\s*status|residential\s+status)\b|رہائشی\s*حیثیت/i,
-  branch_code: /(branch|br\.?)\s*(code|cd|no\.?|number|#)|برانچ\s*کوڈ|^(?:opening\s+)?(?:branch|br\.?)(?:\s*(?:code\s*(?:&|and|\/)\s*name|name\s*(?:&|and|\/)\s*code|details?))?$/i,
-  branch_name: /(branch|br\.?)\s*name|opening\s+branch|name\s+of\s+branch|برانچ\s*کا\s*نام|^(?:opening\s+)?(?:branch|br\.?)(?:\s*(?:code\s*(?:&|and|\/)\s*name|name\s*(?:&|and|\/)\s*code|details?))?$/i,
+  branch_code: /(branch|br\.?)\s*(code|cd|no\.?|number|#)|برانچ\s*کوڈ|^(?:opening\s+)?(?:branch|br\.?)(?:\s*(?:\/|\-)?\s*برانچ)?(?:\s*(?:code\s*(?:&|and|\/)\s*name|name\s*(?:&|and|\/)\s*code|details?))?$/i,
+  branch_name: /(branch|br\.?)\s*name|opening\s+branch|name\s+of\s+branch|برانچ\s*کا\s*نام|^(?:opening\s+)?(?:branch|br\.?)(?:\s*(?:\/|\-)?\s*برانچ)?(?:\s*(?:code\s*(?:&|and|\/)\s*name|name\s*(?:&|and|\/)\s*code|details?))?$/i,
   alternate_mobile_no: /\b(other|alternate|alt|secondary|additional|2nd|second|extra)\b/i,
   residence_phone: /\b(residence|res\.?|home|landline|ptcl)\b/i,
   office_phone: /\b(office|work|off\.?|business)\b/i,
@@ -1180,6 +1180,17 @@ export function isPairAllowedForRule(
     }
     if (pairValue && /\d/.test(pairValue)) return false;
   }
+  if (
+    (fk === "monthly_income" ||
+      fk === "expected_monthly_debit" ||
+      fk === "expected_monthly_credit" ||
+      (/\b(turnover|income|salary|amount)\b/.test(ruleDescriptor) && !/\b(transactions?|txns?|count|no\.?\s+of)\b/.test(ruleDescriptor))) &&
+    (/\b(?:no\.?|number|count)\s+of\s+(?:credit|debit|cr\.?|dr\.?|txn|txns|transactions?)\b/i.test(labelLow) ||
+      /\b(?:transactions?|txns?)\b/i.test(labelLow)) &&
+    !/\b(amount|turnover|income|salary)\b/i.test(labelLow)
+  ) {
+    return false;
+  }
   if (fk === "currency") {
     if (/\b(primary|id|identity|document|doc|cnic|snic|nic|passport|license|licence|ntn|tin|address|name)\b/i.test(labelLow)) {
       return false;
@@ -1254,7 +1265,7 @@ export function isPairAllowedForRule(
 
   // Strict Branch Code vs Branch Name vs Branch Address separation
   const isFormTitleBanner = /\b(account\s+opening\s+form|customer\s+information\s+form|opening\s+application|asaan\s+account\s+opening)\b/i.test(labelClean);
-  const isBareBranchLbl = /^(?:opening\s+)?(?:branch|br\.?)(?:\s*(?:code\s*(?:&|and|\/)\s*name|name\s*(?:&|and|\/)\s*code|details?))?$/i.test(labelClean);
+  const isBareBranchLbl = /^(?:opening\s+)?(?:branch|br\.?)(?:\s*(?:\/|\-)?\s*برانچ)?(?:\s*(?:code\s*(?:&|and|\/)\s*name|name\s*(?:&|and|\/)\s*code|details?))?$/i.test(labelClean);
   if (fk === "branch_code") {
     if (isFormTitleBanner || /\b(address|adress|addr|title|officer|manager|date|iban|swift)\b/i.test(labelClean)) return false;
     if (/\bname\b/i.test(labelClean) && !/\b(code|cd|no\.?|number|#)\b/i.test(labelClean)) return false;

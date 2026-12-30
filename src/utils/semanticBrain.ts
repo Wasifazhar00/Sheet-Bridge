@@ -145,7 +145,7 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
     "place of birth", "pob", "birth place", "birthplace", "city of birth", "jagah paidaish", "جائے پیدائش",
   ],
   country_of_birth: [
-    "country of birth", "birth country", "country birth", "cob", "country (birth)",
+    "country of birth", "birth country", "country birth", "cob", "country (birth)", "place / country of birth", "ملک پیدائش",
   ],
   cnic_issue_date: [
     "cnic issue date", "cnic issue", "issue date", "date of issue", "issued on", "issuance date",
@@ -194,7 +194,12 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
   marital_status: ["marital status", "married", "civil status", "izdawaji haisiyat", "ازدواجی حیثیت"],
   nationality: ["nationality", "citizenship", "country of citizenship", "shehriyat", "شہریت"],
   residence_status: ["residence status", "residency", "resident status", "residential status", "رہائشی حیثیت"],
-  country_of_residence: ["country of residence", "residence country", "country of stay", "residing country", "country of tax residence", "tax residence country", "jurisdiction of residence"],
+  country_of_residence: [
+    "country of residence", "residence country", "country of stay", "residing country",
+    "country of tax residence", "country of tax residency", "tax residence country",
+    "tax residency country", "jurisdiction of residence", "jurisdiction of tax residence",
+    "crs country", "residential country", "رہائش کا ملک",
+  ],
   occupation: [
     "occupation", "occ", "profession", "job", "employment type", "vocation",
     "nature of business", "nature of customer business", "nature of customer's business", "pesha", "پیشہ",
@@ -211,7 +216,13 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
   public_servant_bs_grade: ["public servant bs grade", "bs grade", "bps grade", "bps", "pay scale"],
   monthly_income: [
     "monthly income", "income", "salary", "monthly salary", "gross income", "annual income",
-    "estimated income", "expected monthly turnover", "expected turnover", "monthly turnover",
+    "estimated income", "expected monthly turnover", "expected monthly turnover (pkr)",
+    "expected turnover", "monthly turnover", "monthly turnover amount",
+    "estimated monthly turnover", "projected monthly turnover", "anticipated monthly turnover",
+    "expected monthly debit amount", "expected monthly debit", "expected monthly debit turnover",
+    "monthly debit amount", "monthly debit", "monthly debit turnover", "expected debit amount", "expected debit",
+    "expected monthly credit amount", "expected monthly credit", "expected monthly credit turnover",
+    "monthly credit amount", "monthly credit", "monthly credit turnover", "expected credit amount", "expected credit",
     "remuneration", "emoluments", "earnings", "mahana amadni", "tankhwa", "آمدنی",
   ],
   business_address: [
@@ -277,7 +288,7 @@ export const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["mobile", "cell", "phone", "tel", "telephone", "fax", "contact"], ["email", "mail", "cnic", "nic", "passport", "iban", "ntn", "tin"]],
   [["swift", "bic"], ["iban", "account", "cnic", "mobile", "phone"]],
   [["ntn", "tin"], ["iban", "account", "mobile", "phone", "cnic", "passport"]],
-  [["residency", "resident", "residential"], ["country", "nationality", "citizenship"]],
+  [["residency", "resident", "residential"], ["nationality", "citizenship"]],
   [["cnic", "nic", "snic", "nicop", "identity", "shanakhti"], ["gender", "sex", "jins", "marital", "religion"]],
   [["signature", "sign", "thumb", "stamp", "witness"], ["account", "title", "name", "type", "branch", "iban", "cnic"]],
   [["business", "company", "firm", "shop", "employer", "organization", "org"], ["title", "father", "mother", "kin", "nominee"]],
@@ -300,7 +311,7 @@ export const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["email", "mail"], ["branch", "employer", "business", "office", "present", "permanent", "residential", "home"]],
   [["product", "scheme", "plan"], ["occupation", "job", "employment", "profession", "designation", "employer"]],
   [["branch", "bank", "br"], ["email", "mail", "swift", "bic"]],
-  [["card", "debit", "atm"], ["account", "branch", "email", "address"]],
+  [["card", "atm"], ["account", "branch", "email", "address"]],
   [["valid", "validity", "upto", "till", "until", "exp", "expir", "expiry", "expired", "expiration", "issue", "issued", "issuance", "doi", "doe"], ["name", "title"]],
   [["title", "titl"], ["opening", "opened", "date", "dated", "branch", "br", "code", "cd", "cif", "cnic", "nic", "iban", "mobile", "phone", "email", "address", "type", "currency", "ccy", "status", "purpose", "mandate", "operating", "instructions", "mode"]],
   [["mandate", "operating", "instructions", "mode"], ["title", "titl", "name", "holder", "applicant", "customer", "cnic", "number", "opening"]],
@@ -318,6 +329,7 @@ export const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["religion", "faith", "mazhab"], ["expected", "credit", "debit", "transaction", "transactions", "turnover", "count", "no", "number", "limit", "amount", "monthly", "annual", "income", "salary", "balance"]],
   [["currency", "ccy", "curr"], ["primary", "id", "identity", "document", "doc", "cnic", "snic", "nic", "passport", "license", "licence", "ntn", "tin", "address", "name"]],
   [["status", "residency"], ["address", "adress", "addr", "street", "pata", "mailing", "postal"]],
+  [["transactions", "transaction", "txn", "txns"], ["turnover", "income", "salary", "amount"]],
 ];
 
 const GENERIC_HEAD_TOKENS = new Set([
@@ -1183,13 +1195,14 @@ function getFieldEvalPlan(
 export function explainFieldToLabel(
   fieldKey: string,
   fieldLabel: string,
-  anchors: string[],
-  pdfLabel: string,
+  anchors: string[] = [],
+  pdfLabel = "",
   customSynonyms: CustomSynonymEntry[] = [],
   mode: AiMiniToolsConfig["matchingMode"] = "balanced"
 ): SemanticMatchResult {
-  const canPdf = canonicalizePhrase(pdfLabel);
-  const lowRaw = pdfLabel.replace(/[:：=?\s]+$/g, "").trim().toLowerCase();
+  const safePdf = pdfLabel || "";
+  const canPdf = canonicalizePhrase(safePdf);
+  const lowRaw = safePdf.replace(/[:：=?\s]+$/g, "").trim().toLowerCase();
   if (
     fieldKey === "name_as_per_cnic" &&
     /\b(account|a\/?c|acct)\s+holder(\s+name)?\b/.test(lowRaw) &&

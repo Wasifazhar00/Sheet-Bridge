@@ -912,7 +912,71 @@ async function runAsyncSuites() {
     `Self-closing cell A3 must remain intact and t="s" + stale <v> must be stripped cleanly from B3; meta=${JSON.stringify({ updated: edgeFill.updatedCells, sheet: edgeFill.sheetName, master: edgeAnalyzed.masterSheetName, sheets: edgeAnalyzed.sheets.map((s) => [s.name, s.xmlPath]) })} got: ${edgeOutSheet2}`
   );
 
-  console.log("ALL_CORE_TESTS_PASSED (12 suites)");
+  // Suite 13: Differing banking labels (Expected Monthly Debit Amount <-> Expected Monthly Turnover), bilingual Branch, Transaction Count rejection
+  const debitAmountMatch = explainFieldToLabel(
+    "monthly_income",
+    "Expected Monthly Turnover",
+    ["expected monthly turnover", "turnover", "monthly income"],
+    "Expected Monthly Debit Amount"
+  );
+  assert.ok(
+    debitAmountMatch.score >= 70,
+    `Expected Monthly Debit Amount must match monthly_income / turnover with high confidence; got score ${debitAmountMatch.score}`
+  );
+
+  const creditTurnoverMatch = explainFieldToLabel(
+    "monthly_income",
+    "Expected Monthly Turnover",
+    ["expected monthly turnover", "turnover", "monthly income"],
+    "Expected Monthly Credit Turnover"
+  );
+  assert.ok(
+    creditTurnoverMatch.score >= 70,
+    `Expected Monthly Credit Turnover must match monthly_income / turnover; got score ${creditTurnoverMatch.score}`
+  );
+
+  // Transaction count (e.g. Expected No. of Credit Transactions: 13) must NEVER match monthly_income, religion, or other fields
+  assert.equal(
+    isPairAllowedForRule("monthly_income", "Expected No. of Credit Transactions", "13", "FINANCIAL"),
+    false,
+    "Transaction count label must never match monthly_income / turnover"
+  );
+  assert.equal(
+    isPairAllowedForRule("religion", "Expected No. of Credit Transactions", "13", "FINANCIAL"),
+    false,
+    "Transaction count label must never match religion"
+  );
+
+  // Bilingual Branch label "Branch برانچ" must match branch_code and branch_name
+  assert.equal(
+    isPairAllowedForRule("branch_code", "Branch برانچ", "1894 - CHOWK AZAM", "HEADER"),
+    true,
+    "Bilingual branch label must match branch_code"
+  );
+  assert.equal(
+    isPairAllowedForRule("branch_name", "Branch برانچ", "1894 - CHOWK AZAM", "HEADER"),
+    true,
+    "Bilingual branch label must match branch_name"
+  );
+
+  // Country of birth & Country of Residence / Tax Residency
+  const cobMatch = explainFieldToLabel(
+    "country_of_birth",
+    "Country of Birth",
+    ["country of birth", "cob"],
+    "Country of Birth"
+  );
+  assert.ok(cobMatch.score >= 80, `Country of Birth must match country_of_birth; got score ${cobMatch.score}`);
+
+  const corMatch = explainFieldToLabel(
+    "country_of_residence",
+    "Country of Residence",
+    ["country of residence", "residence country", "tax residency"],
+    "Country of Tax Residency"
+  );
+  assert.ok(corMatch.score >= 75, `Country of Tax Residency must match country_of_residence; got score ${corMatch.score}`);
+
+  console.log("ALL_CORE_TESTS_PASSED (13 suites)");
 }
 
 runAsyncSuites().catch((err) => {

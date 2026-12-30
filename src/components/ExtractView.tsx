@@ -109,6 +109,20 @@ interface ExtractViewProps {
     }
   ) => void;
   onTeachField: (field: ExtractedFieldValue) => void;
+  onTeachExcelRowMapping?: (
+    fieldKey: string,
+    sourceLabel: string,
+    value: string,
+    meta?: {
+      section?: string;
+      occurrence?: number;
+      page?: number;
+      normX?: number;
+      normY?: number;
+      normW?: number;
+      normH?: number;
+    }
+  ) => void;
   onCommitCurrentRow: () => void;
   onUpdateExistingRow: (rowId: string, selectedKeys: string[]) => void;
   onOpenSheet: () => void;
@@ -281,6 +295,22 @@ interface ExtractedFieldRowProps {
   isSharedFieldKey?: boolean;
   remapOptions?: { key: string; label: string }[];
   onRemapExcelColumn?: (cellRef: string, newFieldKey: string) => void;
+  pdfPairs?: FormKeyValuePair[];
+  onTeachExcelRowMapping?: (
+    fieldKey: string,
+    sourceLabel: string,
+    value: string,
+    meta?: {
+      section?: string;
+      occurrence?: number;
+      page?: number;
+      normX?: number;
+      normY?: number;
+      normW?: number;
+      normH?: number;
+    }
+  ) => void;
+  onStartTargetedGuidedTeach?: (fieldKey: string, excelHeader?: string, cellRef?: string) => void;
 }
 
 const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
@@ -314,7 +344,23 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
     isSharedFieldKey = false,
     remapOptions,
     onRemapExcelColumn,
+    pdfPairs,
+    onTeachExcelRowMapping,
+    onStartTargetedGuidedTeach,
   }) => {
+    const [showPicker, setShowPicker] = useState(false);
+    const [pickerFilter, setPickerFilter] = useState("");
+    const matchingPairs = useMemo(() => {
+      if (!pdfPairs || pdfPairs.length === 0) return [];
+      const q = pickerFilter.trim().toLowerCase();
+      if (!q) return pdfPairs;
+      return pdfPairs.filter(
+        (p) =>
+          p.label.toLowerCase().includes(q) ||
+          (p.value && p.value.toLowerCase().includes(q))
+      );
+    }, [pdfPairs, pickerFilter]);
+
     const isEdited = field.value !== (field.originalValue ?? "");
     const hasError = fieldIssues.some((i) => i.severity === "error");
     const hasWarning = fieldIssues.some((i) => i.severity === "warning");
@@ -535,6 +581,143 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
                 {field.page && <span>· p.{field.page}</span>}
                 {field.value && typeof field.confidence === "number" && field.confidence > 0 && (
                   <span>· {field.confidence}%</span>
+                )}
+              </div>
+
+              {/* Interactive Pick / Teach PDF Popover directly on this Excel row */}
+              <div className="relative mt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowPicker((v) => !v)}
+                  title={`Select or teach detected PDF label and value for "${excelSnapshot.header}"`}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium rounded transition-colors cursor-pointer border ${
+                    showPicker
+                      ? "bg-[#0C6B41] text-white border-[#0C6B41]"
+                      : "text-[#0C6B41] bg-[#EFF7F3] hover:bg-[#D7EEE2] border-[#CBE7D8]"
+                  }`}
+                >
+                  <Search className="w-2.5 h-2.5" />
+                  <span>Pick / Teach PDF ▾</span>
+                </button>
+
+                {showPicker && (
+                  <div
+                    className="absolute left-0 top-full mt-1.5 w-[320px] max-w-[90vw] z-40 bg-white border border-[#CBD5E1] rounded-lg shadow-xl p-2.5 text-left text-xs"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-[#E2E8F0]">
+                      <span className="font-semibold text-[#0F172A] truncate">
+                        Map to: {excelSnapshot.header} ({excelSnapshot.cellRef})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowPicker(false)}
+                        className="text-[#64748B] hover:text-[#0F172A] p-0.5 cursor-pointer"
+                        title="Close popover"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={pickerFilter}
+                      onChange={(e) => setPickerFilter(e.target.value)}
+                      placeholder="Search PDF labels or values..."
+                      className="w-full px-2 py-1 text-xs border border-[#CBD5E1] rounded focus:outline-none focus:ring-1 focus:ring-[#0C6B41] focus:border-[#0C6B41] mb-2"
+                      autoFocus
+                    />
+
+                    <div className="max-h-[160px] overflow-y-auto divide-y divide-[#F1F5F9] border border-[#E2E8F0] rounded mb-2">
+                      {matchingPairs.length === 0 ? (
+                        <div className="text-[11px] text-[#94A3B8] p-2 text-center">
+                          No matching PDF pairs found
+                        </div>
+                      ) : (
+                        matchingPairs.slice(0, 35).map((p) => (
+                          <button
+                            key={`pair-${p.id || p.label}-${p.page}`}
+                            type="button"
+                            onClick={() => {
+                              if (onTeachExcelRowMapping) {
+                                onTeachExcelRowMapping(field.key, p.label, p.value, {
+                                  section: p.section,
+                                  occurrence: p.occurrence,
+                                  page: p.page,
+                                  normX: p.normX,
+                                  normY: p.normY,
+                                  normW: p.normW,
+                                  normH: p.normH,
+                                });
+                              } else {
+                                onChangeValue(field.key, p.value);
+                              }
+                              setShowPicker(false);
+                            }}
+                            className="w-full text-left p-1.5 hover:bg-[#F0FDF4] transition-colors cursor-pointer group"
+                            title={`Map "${p.label}" to ${excelSnapshot.header}`}
+                          >
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-semibold text-[#0F172A] group-hover:text-[#0C6B41] truncate">
+                                {p.label}
+                              </span>
+                              <span className="text-[9.5px] text-[#64748B] shrink-0 ml-1">
+                                p.{p.page}
+                              </span>
+                            </div>
+                            <div
+                              dir="auto"
+                              className="font-mono text-[10.5px] text-[#334155] truncate mt-0.5"
+                            >
+                              {p.value || "(blank)"}
+                            </div>
+                          </button>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="flex flex-col gap-1 pt-1 border-t border-[#E2E8F0] text-[10.5px]">
+                      {onStartTargetedGuidedTeach && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowPicker(false);
+                            onStartTargetedGuidedTeach(
+                              field.key,
+                              excelSnapshot.header,
+                              excelSnapshot.cellRef
+                            );
+                          }}
+                          className="flex items-center gap-1.5 text-[#0C6B41] hover:bg-[#EFF7F3] p-1 rounded font-medium cursor-pointer"
+                        >
+                          <Crosshair className="w-3 h-3 shrink-0" />
+                          <span>Teach on PDF (Click Label & Value)</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowPicker(false);
+                          onDrawBox(field);
+                        }}
+                        className="flex items-center gap-1.5 text-[#334155] hover:bg-[#F1F5F9] p-1 rounded cursor-pointer"
+                      >
+                        <Crop className="w-3 h-3 shrink-0" />
+                        <span>Draw Selection Box on PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowPicker(false);
+                          onChangeValue(field.key, "");
+                        }}
+                        className="flex items-center gap-1.5 text-[#64748B] hover:bg-[#F1F5F9] p-1 rounded cursor-pointer"
+                      >
+                        <X className="w-3 h-3 shrink-0" />
+                        <span>Keep Blank in PDF</span>
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
@@ -1047,6 +1230,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   onFilesSelected,
   onUpdateFieldValue,
   onTeachField,
+  onTeachExcelRowMapping,
   onCommitCurrentRow,
   onUpdateExistingRow,
   onOpenSheet,
@@ -1162,6 +1346,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     normW?: number;
     normH?: number;
     targetFieldKey: string;
+    targetExcelHeader?: string;
+    targetCellRef?: string;
   } | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [isRenderingPage, setIsRenderingPage] = useState(false);
@@ -1398,28 +1584,45 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
 
   const handleConfirmDraftTeach = () => {
     if (!draftTeach || !draftTeach.targetFieldKey) return;
-    const targetField = currentExtraction?.fields.find((f) => f.key === draftTeach.targetFieldKey);
-    onUpdateFieldValue(draftTeach.targetFieldKey, draftTeach.value, {
-      sourceLabel: draftTeach.sourceLabel,
-      section: draftTeach.section,
-      occurrence: draftTeach.occurrence,
-      page: draftTeach.page,
-      normX: draftTeach.normX,
-      normY: draftTeach.normY,
-      matchedLine: `${draftTeach.sourceLabel}: ${draftTeach.value || "(blank)"}`,
-    });
-    if (targetField) {
-      onTeachField({
-        ...targetField,
-        value: draftTeach.value,
+    if (onTeachExcelRowMapping) {
+      onTeachExcelRowMapping(
+        draftTeach.targetFieldKey,
+        draftTeach.sourceLabel,
+        draftTeach.value,
+        {
+          section: draftTeach.section,
+          occurrence: draftTeach.occurrence,
+          page: draftTeach.page,
+          normX: draftTeach.normX,
+          normY: draftTeach.normY,
+          normW: draftTeach.normW,
+          normH: draftTeach.normH,
+        }
+      );
+    } else {
+      const targetField = currentExtraction?.fields.find((f) => f.key === draftTeach.targetFieldKey);
+      onUpdateFieldValue(draftTeach.targetFieldKey, draftTeach.value, {
         sourceLabel: draftTeach.sourceLabel,
         section: draftTeach.section,
         occurrence: draftTeach.occurrence,
         page: draftTeach.page,
         normX: draftTeach.normX,
         normY: draftTeach.normY,
+        matchedLine: `${draftTeach.sourceLabel}: ${draftTeach.value || "(blank)"}`,
       });
-      setTaughtKeys((prev) => new Set(prev).add(targetField.key));
+      if (targetField) {
+        onTeachField({
+          ...targetField,
+          value: draftTeach.value,
+          sourceLabel: draftTeach.sourceLabel,
+          section: draftTeach.section,
+          occurrence: draftTeach.occurrence,
+          page: draftTeach.page,
+          normX: draftTeach.normX,
+          normY: draftTeach.normY,
+        });
+        setTaughtKeys((prev) => new Set(prev).add(targetField.key));
+      }
     }
     setDraftTeach(null);
     setGuidedTeachStep("idle");
@@ -1650,6 +1853,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     onChangeSelectedFieldKeys,
     onUpdateFieldValue,
     onTeachField,
+    onTeachExcelRowMapping,
     onApplyFieldSuggestion,
     onDismissFieldSuggestion,
     currentPdf,
@@ -1660,6 +1864,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     onChangeSelectedFieldKeys,
     onUpdateFieldValue,
     onTeachField,
+    onTeachExcelRowMapping,
     onApplyFieldSuggestion,
     onDismissFieldSuggestion,
     currentPdf,
@@ -1878,6 +2083,56 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     rowDepsRef.current.onDismissFieldSuggestion(key);
   }, []);
 
+  const handleTeachExcelRowMappingCb = useCallback(
+    (
+      fieldKey: string,
+      sourceLabel: string,
+      value: string,
+      meta?: {
+        section?: string;
+        occurrence?: number;
+        page?: number;
+        normX?: number;
+        normY?: number;
+        normW?: number;
+        normH?: number;
+      }
+    ) => {
+      if (rowDepsRef.current.onTeachExcelRowMapping) {
+        rowDepsRef.current.onTeachExcelRowMapping(fieldKey, sourceLabel, value, meta);
+      } else {
+        rowDepsRef.current.onUpdateFieldValue(fieldKey, value, {
+          sourceLabel,
+          section: meta?.section,
+          occurrence: meta?.occurrence,
+          page: meta?.page,
+          normX: meta?.normX,
+          normY: meta?.normY,
+          normW: meta?.normW,
+          normH: meta?.normH,
+        });
+      }
+    },
+    []
+  );
+
+  const handleStartTargetedGuidedTeach = useCallback(
+    (fieldKey: string, excelHeader?: string, cellRef?: string) => {
+      setPickingFieldKey(null);
+      setDraftTeach({
+        sourceLabel: "",
+        value: "",
+        targetFieldKey: fieldKey,
+        targetExcelHeader: excelHeader,
+        targetCellRef: cellRef,
+      });
+      setGuidedTeachStep("pick-label");
+      const pdf = rowDepsRef.current.currentPdf;
+      setLeftTab(pdf && pdf.pairs.length > 0 ? "pairs" : "preview");
+    },
+    []
+  );
+
   const filteredPairs = useMemo(() => {
     if (!currentPdf) return [];
     const q = textFilter.trim().toLowerCase();
@@ -1954,7 +2209,17 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
       return {
         excelComparisonRows: [] as { snap: ExcelDataCellSnapshot; field: ExtractedFieldValue }[],
         remainingPdfFields: [] as ExtractedFieldValue[],
-        unmappedPdfPairs: [] as { label: string; value: string; section: string; page: number }[],
+        unmappedPdfPairs: [] as {
+          id?: string;
+          label: string;
+          value: string;
+          section: string;
+          page: number;
+          normX?: number;
+          normY?: number;
+          normW?: number;
+          normH?: number;
+        }[],
       };
     }
     const fieldByKey = new Map<string, ExtractedFieldValue>();
@@ -2001,7 +2266,17 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     }
     const remaining = currentExtraction.fields.filter((f) => !usedKeys.has(f.key));
 
-    const extraPairs: { label: string; value: string; section: string; page: number }[] = [];
+    const extraPairs: {
+      id?: string;
+      label: string;
+      value: string;
+      section: string;
+      page: number;
+      normX?: number;
+      normY?: number;
+      normW?: number;
+      normH?: number;
+    }[] = [];
     const seenExtra = new Set<string>();
     for (const p of currentPdf?.pairs ?? []) {
       const lbl = (p.label || "").trim();
@@ -2011,10 +2286,15 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
       if (coveredLabelValues.has(sig) || seenExtra.has(sig)) continue;
       seenExtra.add(sig);
       extraPairs.push({
+        id: p.id,
         label: lbl,
         value: val,
         section: p.section || "",
         page: p.page,
+        normX: p.normX,
+        normY: p.normY,
+        normW: p.normW,
+        normH: p.normH,
       });
     }
 
@@ -2729,13 +3009,18 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             {(guidedTeachStep === "pick-label" || guidedTeachStep === "pick-value") && (
               <div className="mx-4 mt-3 flex items-center justify-between gap-2 text-xs text-[#0C6B41] bg-[#EDF7F2] border border-[#CBEAD9] px-3 py-2 rounded-md">
                 <span>
+                  {draftTeach?.targetExcelHeader ? (
+                    <strong className="text-[#065F46] mr-1">
+                      Teaching Excel Field: {draftTeach.targetExcelHeader} ({draftTeach.targetCellRef || draftTeach.targetFieldKey}) —{" "}
+                    </strong>
+                  ) : null}
                   {guidedTeachStep === "pick-label"
                     ? leftTab === "pairs"
                       ? "Step 1: Click any Form Pair to capture its label and value"
                       : leftTab === "preview"
-                      ? "Step 1: Click any highlighted region on the PDF page"
+                      ? "Step 1: Click or draw a box around the label on the PDF"
                       : "Step 1: Click the Label line in the PDF"
-                    : `Step 2: Now click the Value for "${draftTeach?.sourceLabel}"`}
+                    : `Step 2: Now click or draw the Value for "${draftTeach?.sourceLabel}"`}
                 </span>
                 <button
                   type="button"
@@ -3638,19 +3923,25 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                   </div>
                   <div className="bg-white border border-[#D1FAE5] rounded px-2.5 py-1.5 min-w-0">
                     <span className="text-[10px] text-[#64748B] block">Save to field</span>
-                    <select
-                      value={draftTeach.targetFieldKey}
-                      onChange={(e) =>
-                        setDraftTeach({ ...draftTeach, targetFieldKey: e.target.value })
-                      }
-                      className="w-full text-xs font-medium text-[#0F172A] bg-transparent focus:outline-none"
-                    >
-                      {activeTemplate.fields.map((f) => (
-                        <option key={f.key} value={f.key}>
-                          {f.label}
-                        </option>
-                      ))}
-                    </select>
+                    {draftTeach.targetExcelHeader ? (
+                      <span className="font-semibold text-[#0C6B41] block truncate text-xs mt-0.5" title={`${draftTeach.targetExcelHeader} (${draftTeach.targetCellRef || draftTeach.targetFieldKey})`}>
+                        {draftTeach.targetExcelHeader} ({draftTeach.targetCellRef || draftTeach.targetFieldKey})
+                      </span>
+                    ) : (
+                      <select
+                        value={draftTeach.targetFieldKey}
+                        onChange={(e) =>
+                          setDraftTeach({ ...draftTeach, targetFieldKey: e.target.value })
+                        }
+                        className="w-full text-xs font-medium text-[#0F172A] bg-transparent focus:outline-none"
+                      >
+                        {activeTemplate.fields.map((f) => (
+                          <option key={f.key} value={f.key}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 </div>
                 <div className="flex justify-end">
@@ -3779,6 +4070,9 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                               }
                               remapOptions={remapFieldOptions}
                               onRemapExcelColumn={onRemapExcelColumn}
+                              pdfPairs={currentPdf?.pairs}
+                              onTeachExcelRowMapping={handleTeachExcelRowMappingCb}
+                              onStartTargetedGuidedTeach={handleStartTargetedGuidedTeach}
                               isTaught={taughtKeys.has(field.key)}
                               isCopied={copiedFieldKey === field.key}
                               isHighlighted={highlightField?.key === field.key && leftTab === "preview"}
@@ -3864,6 +4158,9 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                                     onPickToggle={handleStartPicking}
                                     onApplySuggestion={handleRowApplySuggestion}
                                     onDismissSuggestion={handleRowDismissSuggestion}
+                                    pdfPairs={currentPdf?.pairs}
+                                    onTeachExcelRowMapping={handleTeachExcelRowMappingCb}
+                                    onStartTargetedGuidedTeach={handleStartTargetedGuidedTeach}
                                     splitActionLabel={
                                       isAddrSplitCandidate
                                         ? "Split L1/L2"
@@ -3884,41 +4181,110 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                             </div>
                           )}
                           {unmappedPdfPairs.length > 0 && (
-                            <div className="border-t border-[#E2E8F0] px-4 py-2.5 bg-[#FAFBFD]">
-                              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#475569] mb-2">
-                                Additional Extracted PDF Labels ({unmappedPdfPairs.length})
+                            <div className="border-t border-[#E2E8F0] px-4 py-3 bg-[#FAFBFD]">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-2">
+                                <div className="text-[11px] font-bold uppercase tracking-wider text-[#334155]">
+                                  Additional Extracted PDF Labels & Values ({unmappedPdfPairs.length})
+                                </div>
+                                <span className="text-[10.5px] text-[#64748B]">
+                                  Detected fields not matched to Excel — pick an Excel row to assign & remember
+                                </span>
                               </div>
-                              <div className="divide-y divide-[#ECEFF4] bg-white border border-[#E2E8F0] rounded-md">
-                                {unmappedPdfPairs.map((pair, pIdx) => (
-                                  <div
-                                    key={`${pair.label}-${pair.page}-${pIdx}`}
-                                    className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-                                  >
-                                    <div className="min-w-0 flex-1">
-                                      <span className="font-semibold text-[#0F172A]">{pair.label}</span>
-                                      <span className="ml-1.5 text-[10px] text-[#64748B]">
-                                        p.{pair.page}{pair.section ? ` · ${pair.section}` : ""}
-                                      </span>
-                                    </div>
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      <span dir="auto" className="font-mono text-[#1E293B] break-all">
-                                        {pair.value}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleCopyFieldValue(`extra-${pIdx}`, pair.value)}
-                                        title={`Copy ${pair.label} value`}
-                                        className="p-1 rounded text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0C6B41] transition-colors shrink-0 cursor-pointer"
-                                      >
-                                        {copiedFieldKey === `extra-${pIdx}` ? (
-                                          <Check className="w-3.5 h-3.5 text-[#0C6B41]" />
-                                        ) : (
-                                          <Copy className="w-3.5 h-3.5" />
-                                        )}
-                                      </button>
-                                    </div>
-                                  </div>
-                                ))}
+                              <div className="border border-[#CBD5E1] rounded-lg overflow-x-auto bg-white shadow-sm">
+                                <table className="w-full text-left text-xs border-collapse">
+                                  <thead>
+                                    <tr className="bg-[#F8FAFC] border-b border-[#CBD5E1] text-[11px] font-semibold text-[#475569]">
+                                      <th className="px-3 py-2 w-[30%]">PDF Label</th>
+                                      <th className="px-3 py-2 w-[35%]">PDF Value</th>
+                                      <th className="px-3 py-2 w-[35%]">Map to Excel Row & Actions</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-[#ECEFF4]">
+                                    {unmappedPdfPairs.map((pair, pIdx) => (
+                                      <tr key={`${pair.label}-${pair.page}-${pIdx}`} className="hover:bg-[#F8FAFC] transition-colors">
+                                        <td className="px-3 py-2 align-middle">
+                                          <div className="font-semibold text-[#0F172A] leading-snug">{pair.label}</div>
+                                          <div className="text-[10px] text-[#64748B] mt-0.5">
+                                            p.{pair.page}{pair.section ? ` · ${pair.section}` : ""}
+                                          </div>
+                                        </td>
+                                        <td className="px-3 py-2 align-middle">
+                                          <div dir="auto" className="font-mono text-[12px] text-[#1E293B] break-words">
+                                            {pair.value}
+                                          </div>
+                                        </td>
+                                        <td className="px-3 py-2 align-middle">
+                                          <div className="flex items-center gap-1.5 flex-wrap">
+                                            <select
+                                              value=""
+                                              onChange={(e) => {
+                                                const targetKey = e.target.value;
+                                                if (!targetKey) return;
+                                                handleTeachExcelRowMappingCb(targetKey, pair.label, pair.value, {
+                                                  section: pair.section,
+                                                  page: pair.page,
+                                                  normX: pair.normX,
+                                                  normY: pair.normY,
+                                                  normW: pair.normW,
+                                                  normH: pair.normH,
+                                                });
+                                              }}
+                                              aria-label={`Map PDF label ${pair.label} to an Excel column`}
+                                              className="text-[11px] font-medium text-[#0C6B41] bg-[#EFF7F3] border border-[#B6DEC9] rounded px-2 py-1 hover:bg-[#D7EEE2] transition-colors cursor-pointer outline-none max-w-[200px]"
+                                            >
+                                              <option value="">Map to Excel row ▾</option>
+                                              {excelComparisonRows.map(({ snap }) => (
+                                                <option key={`opt-${snap.cellRef}-${snap.fieldKey}`} value={snap.fieldKey}>
+                                                  {snap.cellRef}: {snap.header}
+                                                </option>
+                                              ))}
+                                            </select>
+
+                                            {typeof pair.normY === "number" && (
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setHighlightField({
+                                                    fieldId: `extra-${pair.page}-${pair.normY}`,
+                                                    key: `extra-${pair.label}-${pIdx}`,
+                                                    label: pair.label,
+                                                    value: pair.value,
+                                                    type: "text",
+                                                    source: "heuristic",
+                                                    page: pair.page,
+                                                    normX: pair.normX,
+                                                    normY: pair.normY,
+                                                    normW: pair.normW,
+                                                    normH: pair.normH,
+                                                  });
+                                                  if (pair.page) setPageNumber(pair.page);
+                                                  setLeftTab("preview");
+                                                }}
+                                                title={`Show "${pair.label}" highlight on PDF page ${pair.page}`}
+                                                className="p-1 rounded text-[#64748B] hover:bg-[#EFF7F3] hover:text-[#0C6B41] transition-colors cursor-pointer"
+                                              >
+                                                <Eye className="w-3.5 h-3.5" />
+                                              </button>
+                                            )}
+
+                                            <button
+                                              type="button"
+                                              onClick={() => handleCopyFieldValue(`extra-${pIdx}`, pair.value)}
+                                              title={`Copy "${pair.label}" value to clipboard`}
+                                              className="p-1 rounded text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0C6B41] transition-colors cursor-pointer"
+                                            >
+                                              {copiedFieldKey === `extra-${pIdx}` ? (
+                                                <Check className="w-3.5 h-3.5 text-[#0C6B41]" />
+                                              ) : (
+                                                <Copy className="w-3.5 h-3.5" />
+                                              )}
+                                            </button>
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
                               </div>
                             </div>
                           )}
@@ -3958,6 +4324,9 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       onPickToggle={handleStartPicking}
                       onApplySuggestion={handleRowApplySuggestion}
                       onDismissSuggestion={handleRowDismissSuggestion}
+                      pdfPairs={currentPdf?.pairs}
+                      onTeachExcelRowMapping={handleTeachExcelRowMappingCb}
+                      onStartTargetedGuidedTeach={handleStartTargetedGuidedTeach}
                       splitActionLabel={
                         isAddrSplitCandidate
                           ? "Split L1/L2"
