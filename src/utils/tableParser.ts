@@ -93,26 +93,173 @@ function detectPageColumnBoundaries(rows: RawRow[], pageWidth: number): {
   rightValStart: number;
   hasFourColumns: boolean;
 } {
-  // Count tokens appearing near typical 4-column right-label zone (~45%–56% of width)
+  // Count tokens appearing near typical 4-column right-label zone (~44%–58% of width)
   const rightLabelHits = rows.filter((r) =>
-    r.tokens.some((t) => t.x >= pageWidth * 0.45 && t.x <= pageWidth * 0.56)
+    r.tokens.some((t) => t.x >= pageWidth * 0.44 && t.x <= pageWidth * 0.58)
   ).length;
   const rightValHits = rows.filter((r) =>
-    r.tokens.some((t) => t.x >= pageWidth * 0.70)
+    r.tokens.some((t) => t.x >= pageWidth * 0.60)
   ).length;
 
   const hasFourColumns = rightLabelHits >= 3 && rightValHits >= 2;
 
   return {
-    midX: pageWidth * 0.48,
+    midX: pageWidth * 0.47,
     leftValStart: pageWidth * 0.18,
-    rightValStart: pageWidth * 0.70,
+    rightValStart: pageWidth * 0.62,
     hasFourColumns,
   };
 }
 
 const BANKING_LABEL_TOKENS_RE =
   /\b(title|account|acct|acc|a\/?c|number|no\.?|num|holder|name|father|husband|mother|maiden|pob|cob|dob|birth|date|dated|opening|issue|issued|expiry|expired|valid|validity|doe|doi|cnic|nic|snic|identity|id|address|adress|present|permanent|current|residential|residence|resident|city|state|tehsil|district|zila|country|email|e-mail|mail|mobile|mob|cell|phone|contact|tel|res|off|office|work|fax|profession|occupation|income|salary|turnover|expected|annual|monthly|employer|business|company|dept|department|employee|cmc|grade|bs|bps|posting|product|choosen|chosen|mandate|currency|zakat|exempted|purpose|source|fund|funds|provider|capacity|relation|relationship|rishta|branch|br\.?|code|cd|cif|debit|card|cheque|book|fatca|crs|kin|nominee|nok|waris|remitter|remittance|sender|gender|sex|marital|religion|nationality|status|mode|type|details|information|instruction|customer|applicant)\b/i;
+
+const MERGED_TEXT_LABEL_PREFIXES: string[] = [
+  "Account Type / Product Choosen",
+  "Account Type / Product Chosen",
+  "Father's / Husband's Name",
+  "Father / Husband Name",
+  "Father/Husband Name",
+  "Father/ Husband Name",
+  "Father Husband Name",
+  "Primary ID Document Type",
+  "Country of Tax Residence",
+  "Jurisdiction of Residence",
+  "Present Dept / Posting",
+  "Expected Monthly Turnover (PKR)",
+  "Expected Monthly Turnover",
+  "Profession / Occupation",
+  "Account Holder Name",
+  "Mother's Maiden Name",
+  "Mother Maiden Name",
+  "Country of Residence",
+  "Operating Instructions",
+  "Title of the Account",
+  "Account Opening Officer",
+  "Account Opening Date",
+  "Next of Kin Contact",
+  "Next of Kin Name",
+  "Next of Kin CNIC",
+  "Contact No (Pakistan)",
+  "Contact No (Other)",
+  "Residential Status",
+  "Permanent Address",
+  "Name as per CNIC",
+  "Title of Account",
+  "Mandate of Account",
+  "Mode of Operation",
+  "CNIC Expiry Date",
+  "CNIC Issue Date",
+  "Country of Birth",
+  "Purpose of Account",
+  "Source of Income",
+  "Source of Funds",
+  "Residence Status",
+  "Present Address",
+  "Current Address",
+  "Business Address",
+  "Office Address",
+  "Tax Residence Country",
+  "Permanent City",
+  "Marital Status",
+  "Zakat Exempted",
+  "Account Number",
+  "Customer Type",
+  "Applicant Name",
+  "Customer Name",
+  "Account Title",
+  "Account Type",
+  "Type of Account",
+  "Product Choosen",
+  "Product Chosen",
+  "ID Document Type",
+  "Place of Birth",
+  "Date of Birth",
+  "Opening Branch",
+  "Opening Date",
+  "Mother's Name",
+  "Husband's Name",
+  "Father's Name",
+  "Present City",
+  "Email Address",
+  "Employer Name",
+  "Parent Department",
+  "Monthly Income",
+  "Identity Number",
+  "Document Type",
+  "Relationship",
+  "Nationality",
+  "Designation",
+  "Occupation",
+  "Profession",
+  "Department",
+  "Father Name",
+  "Husband Name",
+  "Mother Name",
+  "Branch Code",
+  "Branch Name",
+  "Account No",
+  "Identity No",
+  "CNIC Number",
+  "City / State",
+  "Expiry Date",
+  "Issue Date",
+  "Contact No",
+  "Mobile No",
+  "CIF Number",
+  "Full Name",
+  "A/c Title",
+  "A/c No",
+  "Currency",
+  "Religion",
+  "CNIC No",
+  "CIF No",
+  "Relation",
+  "Gender",
+  "Email",
+  "IBAN",
+].sort((a, b) => b.length - a.length);
+
+const MERGED_LABEL_PREFIX_RES = MERGED_TEXT_LABEL_PREFIXES.map((lbl) => ({
+  lbl,
+  re: new RegExp(
+    `^(${lbl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s*")})(?:[:\\-\\s]+)(.+)$`,
+    "i"
+  ),
+}));
+
+const INCOMPLETE_VAL_SUFFIX_RE =
+  /^(?:number|no\.?|num|code|cd|name|date|type|status|address|adress|instructions?|chosen|choosen|document|exempted|of\s+birth|of\s+residence|of\s+tax\s+residence|of\s+account|as\s+per\s+cnic|\(pakistan\)|\(other\)|\(pkr\)|\(optional\)|\/.+)$/i;
+
+function splitMergedLabelAndValue(text: string): { label: string; value: string } | null {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean || clean.length < 6) return null;
+
+  for (const { re } of MERGED_LABEL_PREFIX_RES) {
+    const m = clean.match(re);
+    if (!m) continue;
+    const label = m[1].trim();
+    const value = m[2].replace(/^[:\s]+/, "").trim();
+    if (!label || !value) continue;
+    if (INCOMPLETE_VAL_SUFFIX_RE.test(value)) continue;
+    // Skip bilingual English+Urdu header strings (not customer values)
+    const labelIsLatin = /^[A-Za-z0-9\s/&().\-]+$/.test(label);
+    const valIsShortUrduLabel =
+      /^[\u0600-\u06FF\s:：()/\-]+$/.test(value) && value.length <= 36 && URDU_KNOWN_LABEL_RE.test(value);
+    if (labelIsLatin && valIsShortUrduLabel) continue;
+    // Date/Branch single-word prefixes only split when value clearly looks like value (code/digits)
+    return { label, value };
+  }
+
+  // Handle "Branch 1894 - CHOWK AZAM" or "Date 29-12-2026"
+  const brDateMatch = clean.match(
+    /^(Branch|Date)\s+((?:\d{3,5}\s*[-:/]\s*[A-Za-z]{2,}.*|\d{1,4}[-/.\s]\d{1,2}[-/.\s]\d{2,4}))$/i
+  );
+  if (brDateMatch) {
+    return { label: brDateMatch[1].trim(), value: brDateMatch[2].trim() };
+  }
+  return null;
+}
 
 function partitionTokensIntoLabelAndValue(
   tokens: PdfTextToken[],
@@ -155,6 +302,15 @@ function partitionTokensIntoLabelAndValue(
   if (tokens.length === 1) {
     const single = tokens[0];
     const text = single.text.trim();
+    const merged = splitMergedLabelAndValue(text);
+    if (merged) {
+      return {
+        labelTokens: [{ ...single, text: merged.label }],
+        valTokens: [{ ...single, x: single.x + Math.min(120, Math.max(40, merged.label.length * 5.2)), text: merged.value }],
+        hasExplicitLabel: true,
+        hasExplicitValue: true,
+      };
+    }
     const isLabel =
       (BANKING_LABEL_TOKENS_RE.test(text) || URDU_KNOWN_LABEL_RE.test(text)) &&
       text.length <= 42 &&
@@ -181,11 +337,14 @@ function partitionTokensIntoLabelAndValue(
 
     let splitScore = gap;
     if (leftHasLabelWord) splitScore += 25;
-    if (/^(\d|mr\b|mrs\b|ms\b|syed|muhammad|house|flat|plot|shop|chak|tehsil|distt)/i.test(rightText)) {
+    const isStrongRightValue =
+      /^(\d|mr\b|mrs\b|ms\b|syed|muhammad|house|flat|plot|shop|chak|tehsil|distt|pk\d{2}|pkr\b|usd\b)/i.test(rightText);
+    if (isStrongRightValue) {
       splitScore += 20;
     }
 
-    if (gap >= 7 && splitScore > maxScore) {
+    const minGap = leftHasLabelWord && isStrongRightValue ? 4.2 : 7;
+    if (gap >= minGap && splitScore > maxScore) {
       maxScore = splitScore;
       bestSplit = i;
     }
@@ -201,6 +360,18 @@ function partitionTokensIntoLabelAndValue(
   }
 
   const allText = tokens.map((t) => t.text).join(" ").trim();
+  const mergedAll = splitMergedLabelAndValue(allText);
+  if (mergedAll) {
+    const firstTok = tokens[0];
+    const lastTok = tokens[tokens.length - 1];
+    return {
+      labelTokens: [{ ...firstTok, text: mergedAll.label }],
+      valTokens: [{ ...lastTok, x: Math.max(firstTok.x + 50, lastTok.x), text: mergedAll.value }],
+      hasExplicitLabel: true,
+      hasExplicitValue: true,
+    };
+  }
+
   const allLooksLikeLabel =
     (BANKING_LABEL_TOKENS_RE.test(allText) || URDU_KNOWN_LABEL_RE.test(allText)) &&
     allText.length <= 54 &&
@@ -211,7 +382,7 @@ function partitionTokensIntoLabelAndValue(
     return { labelTokens: tokens, valTokens: [], hasExplicitLabel: true, hasExplicitValue: false };
   }
 
-  const fallbackBoundary = isRightSide ? pageWidth * 0.70 : pageWidth * 0.22;
+  const fallbackBoundary = isRightSide ? pageWidth * 0.62 : pageWidth * 0.22;
   const lToks = tokens.filter((t) => t.x < fallbackBoundary);
   const vToks = tokens.filter((t) => t.x >= fallbackBoundary);
   return {
@@ -250,7 +421,7 @@ export function extractStructuredFormPairs(
     let label = stripCorruptedGlyphs(normalizeUrduText(rawLabel))
       .replace(/[:?]+$/, "")
       .trim();
-    const value = stripCorruptedGlyphs(normalizeUrduText(rawValue)).trim();
+    let value = stripCorruptedGlyphs(normalizeUrduText(rawValue)).trim();
     if (!label || label.length > 120) return;
     if (isUnderscoreLine(label) || IGNORE_EXACT.has(label)) return;
     // Skip legal numbered paragraphs on declaration pages
@@ -261,6 +432,24 @@ export function extractStructuredFormPairs(
         label = "Branch";
       } else {
         return;
+      }
+    }
+    // Rescue tight-gap labels where a numeric OR text value bled into the end of the label
+    const bleedMatch = label.match(
+      /^(branch(?:\s+code|\s+name)?|account\s+(?:number|no\.?|num|#)|a\/?c\s+(?:number|no\.?|num|#)|cif\s*(?:no\.?|num|number|#)?|iban|cnic\s*(?:no\.?|number|#)?|nic\s*(?:no\.?|number|#)?|date|opening\s+date|date\s+of\s+birth|dob|cnic\s+issue\s+date|cnic\s+expiry\s+date|issue\s+date|expiry\s+date|mobile\s*(?:no\.?|number|#)?|contact\s*(?:no\.?|number|#)?)\s+([0-9][0-9A-Za-z\-/:.\s,]*|PK\d{2}[A-Z0-9]{10,})$/i
+    );
+    if (bleedMatch) {
+      const cleanLbl = bleedMatch[1].trim();
+      const bledVal = bleedMatch[2].trim();
+      if (bledVal && (/\d{2,}/.test(bledVal) || /^PK\d{2}/i.test(bledVal))) {
+        label = cleanLbl;
+        value = value ? `${bledVal} ${value}`.trim() : bledVal;
+      }
+    } else {
+      const mergedText = splitMergedLabelAndValue(label);
+      if (mergedText) {
+        label = mergedText.label;
+        value = value ? `${mergedText.value} ${value}`.trim() : mergedText.value;
       }
     }
 
@@ -422,11 +611,15 @@ export function extractStructuredFormPairs(
           }
         }
 
-        const isTightWrap = yGap <= 14.5;
+        const isTightWrap = yGap <= 15.0;
         const leftParts = partitionTokensIntoLabelAndValue(workingLeft, false, pageWidth);
         const rightParts = partitionTokensIntoLabelAndValue(workingRight, true, pageWidth);
+        const isIncompleteLabelTail = (lbl: string): boolean =>
+          /\b(of|for|in|as|per|to|by|and|&|\/|tax|expected|monthly|annual|estimated|primary|operating|document|mode|mandate|source|purpose|place|country|date|title|next|cnic|br\.?)$/i.test(
+            lbl.trim()
+          );
 
-        // Continuation lines for wrapped label or value
+        // Continuation lines for wrapped label or value (when other side is empty)
         if (
           isTightWrap &&
           !leftParts.hasExplicitLabel &&
@@ -464,47 +657,106 @@ export function extractStructuredFormPairs(
           continue;
         }
 
-        // Standard left pair (Label1 | Value1)
+        // Standard left pair (Label1 | Value1), or wrapped 2nd-line label continuation on left column
         let newLeftIdx: number | null = null;
         if (leftParts.hasExplicitLabel) {
           const lText = joinCluster(leftParts.labelTokens);
-          let vText = joinCluster(leftParts.valTokens);
+          const vText = joinCluster(leftParts.valTokens);
 
-          if (/^Next\s+of\s+Kin\s+Name$/i.test(lText)) {
-            currentSection = "NEXT OF KIN";
-          } else if (/^PEP\s+Exposed$/i.test(lText)) {
-            currentSection = "PEP";
-          } else if (/^Employer\s+Name$/i.test(lText)) {
-            currentSection = "EMPLOYER";
+          if (
+            isTightWrap &&
+            lastLeftPairIdx !== null &&
+            isIncompleteLabelTail(pairs[lastLeftPairIdx].label) &&
+            lText.length <= 36 &&
+            (!pairs[lastLeftPairIdx].value || !vText)
+          ) {
+            const combinedRaw = `${pairs[lastLeftPairIdx].label} ${lText}`.trim();
+            const splitCombined = splitMergedLabelAndValue(combinedRaw);
+            const finalLbl = splitCombined ? splitCombined.label : combinedRaw;
+            const extraVal = splitCombined ? splitCombined.value : "";
+            const normCombined = normalizeForMatching(finalLbl);
+            const occ = (labelOccurrences.get(normCombined) ?? 0) + 1;
+            labelOccurrences.set(normCombined, occ);
+            pairs[lastLeftPairIdx].label = finalLbl;
+            pairs[lastLeftPairIdx].occurrence = occ;
+            const mergedVal = [pairs[lastLeftPairIdx].value, extraVal, vText].filter(Boolean).join(" ").trim();
+            if (mergedVal) {
+              pairs[lastLeftPairIdx].value = mergedVal;
+            }
+            newLeftIdx = lastLeftPairIdx;
+          } else {
+            if (/^Next\s+of\s+Kin\s+Name$/i.test(lText)) {
+              currentSection = "NEXT OF KIN";
+            } else if (/^PEP\s+Exposed$/i.test(lText)) {
+              currentSection = "PEP";
+            } else if (/^Employer\s+Name$/i.test(lText)) {
+              currentSection = "EMPLOYER";
+            }
+
+            const lX = leftParts.labelTokens[0]?.x ?? 36;
+            const vX = leftParts.valTokens[0]?.x ?? (cols.midX * 0.45);
+
+            const before = pairs.length;
+            pushPair(page, currentSection, lText, vText, lX, vX, row.y, pageWidth, pageHeight);
+            if (pairs.length > before) {
+              newLeftIdx = pairs.length - 1;
+            }
           }
-
-          const lX = leftParts.labelTokens[0]?.x ?? 36;
-          const vX = leftParts.valTokens[0]?.x ?? (cols.midX * 0.45);
-
-          const before = pairs.length;
-          pushPair(page, currentSection, lText, vText, lX, vX, row.y, pageWidth, pageHeight);
-          if (pairs.length > before) {
-            newLeftIdx = pairs.length - 1;
+        } else if (
+          !leftParts.hasExplicitLabel &&
+          leftParts.hasExplicitValue &&
+          lastLeftPairIdx !== null &&
+          isTightWrap
+        ) {
+          const contText = joinCluster(leftParts.valTokens);
+          const parentLabel = pairs[lastLeftPairIdx].label;
+          if (
+            contText &&
+            !/^[A-Z]\.\s+/.test(contText) &&
+            contText.replace(/[()]/g, "").trim().toLowerCase() !== parentLabel.toLowerCase()
+          ) {
+            pairs[lastLeftPairIdx].value = `${pairs[lastLeftPairIdx].value} ${contText}`.trim();
           }
         }
 
-        // Standard right pair (Label2 | Value2)
+        // Standard right pair (Label2 | Value2), or wrapped 2nd-line label continuation on right column
         let newRightIdx: number | null = null;
         if (rightParts.hasExplicitLabel) {
           const rLabel = joinCluster(rightParts.labelTokens);
           const rVal = joinCluster(rightParts.valTokens);
-          const rX = rightParts.labelTokens[0]?.x ?? cols.midX;
-          const rvX = rightParts.valTokens[0]?.x ?? cols.rightValStart;
 
-          const before = pairs.length;
-          pushPair(page, currentSection, rLabel, rVal, rX, rvX, row.y, pageWidth, pageHeight);
-          if (pairs.length > before) {
-            newRightIdx = pairs.length - 1;
+          if (
+            isTightWrap &&
+            lastRightPairIdx !== null &&
+            isIncompleteLabelTail(pairs[lastRightPairIdx].label) &&
+            rLabel.length <= 36 &&
+            (!pairs[lastRightPairIdx].value || !rVal)
+          ) {
+            const combinedRaw = `${pairs[lastRightPairIdx].label} ${rLabel}`.trim();
+            const splitCombined = splitMergedLabelAndValue(combinedRaw);
+            const finalLbl = splitCombined ? splitCombined.label : combinedRaw;
+            const extraVal = splitCombined ? splitCombined.value : "";
+            const normCombined = normalizeForMatching(finalLbl);
+            const occ = (labelOccurrences.get(normCombined) ?? 0) + 1;
+            labelOccurrences.set(normCombined, occ);
+            pairs[lastRightPairIdx].label = finalLbl;
+            pairs[lastRightPairIdx].occurrence = occ;
+            const mergedVal = [pairs[lastRightPairIdx].value, extraVal, rVal].filter(Boolean).join(" ").trim();
+            if (mergedVal) {
+              pairs[lastRightPairIdx].value = mergedVal;
+            }
+            newRightIdx = lastRightPairIdx;
+          } else {
+            const rX = rightParts.labelTokens[0]?.x ?? cols.midX;
+            const rvX = rightParts.valTokens[0]?.x ?? cols.rightValStart;
+
+            const before = pairs.length;
+            pushPair(page, currentSection, rLabel, rVal, rX, rvX, row.y, pageWidth, pageHeight);
+            if (pairs.length > before) {
+              newRightIdx = pairs.length - 1;
+            }
           }
-        }
-
-        // Handle mixed wrap where left is new pair AND right only has wrapped value
-        if (
+        } else if (
           !rightParts.hasExplicitLabel &&
           rightParts.hasExplicitValue &&
           lastRightPairIdx !== null &&

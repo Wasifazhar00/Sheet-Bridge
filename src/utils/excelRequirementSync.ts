@@ -348,6 +348,21 @@ export function buildExcelAwareTemplate(
     if (/^cnic\s+expiry\s+date$/i.test(low) || /^expiry\s+date$/i.test(low)) {
       return "cnic_expiry_date";
     }
+    if (/^iban(?:\s*(?:no\.?|number))?$/i.test(low)) {
+      return "iban";
+    }
+    if (/^(?:residence|res\.?|home|landline|ptcl)\s*(?:phone|tel|no\.?)?$/i.test(low)) {
+      return "residence_phone";
+    }
+    if (/^(?:office|off\.?|work)\s*(?:phone|tel)\s*(?:no\.?)?$/i.test(low)) {
+      return "office_phone";
+    }
+    if (/^(?:pep|pep\s*exposed|politically\s*exposed(?:\s*person)?)$/i.test(low)) {
+      return "pep_exposed";
+    }
+    if (/^name\s+on\s+(?:debit\s+)?card$/i.test(low)) {
+      return "name_on_debit_card";
+    }
 
     return existingKey;
   };

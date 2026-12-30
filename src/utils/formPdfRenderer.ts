@@ -38,6 +38,7 @@ export interface PrintableApplicantRecord {
   fundsProviderSource?: string;
   selectedFieldKeys?: Set<string>;
   lockedExcelCellRefs?: Set<string>;
+  excludedPdfCellRefs?: Set<string>;
 }
 
 export interface RenderedSheetCell {
@@ -336,7 +337,9 @@ function buildInjectedMasterValues(
   masterSheetInfo: AnalyzedSheetInfo | undefined,
   record: PrintableApplicantRecord | null,
   fallbackSelectedFieldKeys?: Set<string>,
-  fallbackLockedExcelCellRefs?: Set<string>
+  fallbackLockedExcelCellRefs?: Set<string>,
+  fallbackExcludedPdfCellRefs?: Set<string>,
+  targetRowNumber?: number
 ): { cols: Map<number, string>; cells: Map<string, string>; isVerticalKv: boolean; preservedCols: Set<number> } {
   const cols = new Map<number, string>();
   const cells = new Map<string, string>();
@@ -346,25 +349,47 @@ function buildInjectedMasterValues(
 
   const activeSelection = record.selectedFieldKeys ?? fallbackSelectedFieldKeys;
   const activeLocked = record.lockedExcelCellRefs ?? fallbackLockedExcelCellRefs;
+  const activeExcluded = record.excludedPdfCellRefs ?? fallbackExcludedPdfCellRefs;
 
   for (const col of masterSheetInfo.columns) {
     if (col.isFormulaColumn) continue;
     const effectiveKey = resolvePreviewColumnKey(col);
     if (!effectiveKey) continue;
 
-    // Explicit Excel-side checkbox lock keeps the existing cell value in Preview!
-    if (col.valueCellAddress && activeLocked?.has(col.valueCellAddress.toUpperCase())) {
+    const cellRefUpper = col.valueCellAddress
+      ? col.valueCellAddress.toUpperCase()
+      : targetRowNumber
+      ? `${col.letter}${targetRowNumber}`.toUpperCase()
+      : "";
+
+    // Explicit Excel-side checkbox lock or PDF-side exclusion keeps the existing cell value in Preview!
+    if (cellRefUpper && (activeLocked?.has(cellRefUpper) || activeExcluded?.has(cellRefUpper))) {
       preservedCols.add(col.index);
       continue;
     }
 
     // Unchecked labels keep their existing Excel sheet value in Preview!
     if (activeSelection) {
+      const isExplicitAddrLine =
+        effectiveKey === "present_address_1" ||
+        effectiveKey === "present_address_2" ||
+        effectiveKey === "excel_address_line_1" ||
+        effectiveKey === "excel_address_line_2";
+      const isAddrL1Header = !isExplicitAddrLine && isPresentAddressLine1Label(col.header);
+      const isAddrL2Header = !isExplicitAddrLine && isPresentAddressLine2Label(col.header);
       const isChecked =
         activeSelection.has(effectiveKey) ||
         (col.mappedFieldKey ? activeSelection.has(col.mappedFieldKey) : false) ||
         ((effectiveKey === "branch_code" || effectiveKey === "branch_name") &&
-          activeSelection.has("branch"));
+          activeSelection.has("branch")) ||
+        (isAddrL1Header &&
+          (activeSelection.has("present_address_1") ||
+            activeSelection.has("excel_address_line_1") ||
+            activeSelection.has("present_address"))) ||
+        (isAddrL2Header &&
+          (activeSelection.has("present_address_2") ||
+            activeSelection.has("excel_address_line_2") ||
+            activeSelection.has("present_address")));
       if (!isChecked) {
         preservedCols.add(col.index);
         continue;
@@ -1061,6 +1086,8 @@ export interface RenderFormsOptions {
   selectedFieldKeys?: Set<string>;
   /** Optional explicit Excel cell refs unchecked on the Excel side to keep original Excel values */
   lockedExcelCellRefs?: Set<string>;
+  /** Optional explicit cell refs unchecked on the PDF side for shared keys */
+  excludedPdfCellRefs?: Set<string>;
 }
 
 const parsedWorkbookCache = new WeakMap<ArrayBuffer, XLSX.WorkBook>();
@@ -1173,7 +1200,9 @@ export function renderWorkbookFormsPreview(opts: RenderFormsOptions): RenderedFo
       masterInfo,
       primaryRec,
       opts.selectedFieldKeys,
-      opts.lockedExcelCellRefs
+      opts.lockedExcelCellRefs,
+      opts.excludedPdfCellRefs,
+      injectedRowIdx !== null ? injectedRowIdx + 1 : undefined
     );
     // Isolate previewed form formulas to the single selected record so old workbook rows never mix with new extracted data!
     const evaluator = createFormulaEvaluator(
@@ -1660,18 +1689,24 @@ export function buildPrintableDocumentHtml(
         1,
         page.colWidths.reduce((acc, w) => acc + w, 0)
       );
-      const overflowsPrintable = totalWidthPx > printableWidthPx + 8;
+      const rawPrintZoom =
+        useExcelPrint && !ps?.fitToPage && ps?.scale && ps.scale !== 100
+          ? Math.max(0.45, Math.min(1.5, ps.scale / 100))
+          : 1;
+      const scaledTotalWidthPx = totalWidthPx * rawPrintZoom;
+      const overflowsPrintable = scaledTotalWidthPx > printableWidthPx + 8;
       // Preserve exact Excel column dimensions without artificial stretching unless sheet exceeds page margins
-      const requestedFitWidth = ps?.fitToPage ? (ps.fitToWidth ?? 1) > 0 : false;
-      const fitWidth = overflowsPrintable || (requestedFitWidth && totalWidthPx > printableWidthPx);
-      const widthScaleFactor =
-        overflowsPrintable && !requestedFitWidth ? Math.max(0.55, printableWidthPx / totalWidthPx) : 1;
+      const requestedFitWidth = useExcelPrint && ps?.fitToPage ? (ps.fitToWidth ?? 1) > 0 : false;
+      const fitWidth = overflowsPrintable || (requestedFitWidth && scaledTotalWidthPx > printableWidthPx);
+      const effectiveScale = fitWidth
+        ? Math.min(rawPrintZoom, Math.max(0.55, printableWidthPx / Math.max(1, totalWidthPx)))
+        : rawPrintZoom;
 
       const fontScale =
-        !ps?.fitToPage && ps?.scale && ps.scale !== 100
-          ? `${Math.max(4.5, Math.min(18, Math.round(11 * (ps.scale / 100) * 10) / 10))}pt`
-          : widthScaleFactor < 0.99
-          ? `${Math.max(6.5, Math.round(10 * widthScaleFactor * 10) / 10)}px`
+        rawPrintZoom !== 1
+          ? `${Math.max(4.5, Math.min(18, Math.round(11 * effectiveScale * 10) / 10))}pt`
+          : effectiveScale < 0.99
+          ? `${Math.max(6.5, Math.round(10 * effectiveScale * 10) / 10)}px`
           : overflowsPrintable
           ? "9.5px"
           : "10.5px";
@@ -1687,7 +1722,7 @@ export function buildPrintableDocumentHtml(
         .map((w) =>
           fitWidth
             ? `<col style="width:${((w / totalWidthPx) * 100).toFixed(4)}%;" />`
-            : `<col style="width:${w}px;" />`
+            : `<col style="width:${(w * rawPrintZoom).toFixed(2)}px;" />`
         )
         .join("")}</colgroup>`;
 
@@ -1698,17 +1733,24 @@ export function buildPrintableDocumentHtml(
             return "";
           }
           const rect = computeImageOffsetRect(img, page);
-          return `<img src="${escapeHtml(dataUrl)}" alt="" class="sheet-drawing" style="left:${rect.leftPct.toFixed(2)}%;top:${rect.topPx}px;width:${rect.widthPx}px;height:${rect.heightPx}px;" />`;
+          const topScaled = Math.round(rect.topPx * effectiveScale);
+          const widthScaled = Math.max(1, Math.round(rect.widthPx * effectiveScale));
+          const heightScaled = Math.max(1, Math.round(rect.heightPx * effectiveScale));
+          return `<img src="${escapeHtml(dataUrl)}" alt="" class="sheet-drawing" style="left:${rect.leftPct.toFixed(2)}%;top:${topScaled}px;width:${widthScaled}px;height:${heightScaled}px;" />`;
         })
         .join("");
 
       const rowsHtml = page.rows
         .map((row) => {
           const excelRowIdx = row[0]?.row;
-          const rowHt =
+          const rawRowHt =
             typeof excelRowIdx === "number"
               ? page.rowHeightsPt?.[excelRowIdx] ?? page.defaultRowHeightPt
               : page.defaultRowHeightPt;
+          const rowHt =
+            typeof rawRowHt === "number" && effectiveScale < 0.99
+              ? Math.max(6, Math.round(rawRowHt * effectiveScale * 10) / 10)
+              : rawRowHt;
           const hasManualBreak =
             typeof excelRowIdx === "number" && rowBreakSet.has(excelRowIdx);
           const trStyles: string[] = [];
@@ -1747,7 +1789,13 @@ export function buildPrintableDocumentHtml(
                   `font-family:"${escapeHtml(st.fontName)}","Segoe UI","Jameel Noori Nastaleeq","Noto Nastaliq Urdu",Tahoma,Arial,sans-serif`
                 );
               }
-              if (st?.fontSize) inlineStyles.push(`font-size:${Math.max(5, Math.min(28, st.fontSize))}pt`);
+              if (st?.fontSize) {
+                const scaledPt = Math.max(
+                  4.5,
+                  Math.min(28, Math.round(st.fontSize * (effectiveScale < 0.99 || rawPrintZoom !== 1 ? effectiveScale : 1) * 10) / 10)
+                );
+                inlineStyles.push(`font-size:${scaledPt}pt`);
+              }
               if (st?.verticalAlign) {
                 inlineStyles.push(`vertical-align:${st.verticalAlign}`);
               } else if (page.sheetHasOpenXmlStyles) {
@@ -1822,7 +1870,7 @@ export function buildPrintableDocumentHtml(
         : "";
 
       const tableCenterStyle = ps?.horizontalCentered ? "margin:0 auto;" : "";
-      const tableWidthStyle = fitWidth ? "width:100%;" : `width:${totalWidthPx}px;`;
+      const tableWidthStyle = fitWidth ? "width:100%;" : `width:${Math.round(scaledTotalWidthPx)}px;`;
       const tableInlineStyle = `font-size:${fontScale};${tableWidthStyle}table-layout:fixed;${tableCenterStyle}`;
 
       const sectionInline = previewMode

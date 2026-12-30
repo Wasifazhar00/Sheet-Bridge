@@ -9,6 +9,7 @@ import {
   Crop,
   Crosshair,
   Eye,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   GitCompare,
@@ -115,6 +116,8 @@ interface ExtractViewProps {
   onChangeSelectedFieldKeys: (next: Set<string>) => void;
   lockedExcelCellRefs?: Set<string>;
   onChangeLockedExcelCellRefs?: (next: Set<string>) => void;
+  excludedPdfCellRefs?: Set<string>;
+  onChangeExcludedPdfCellRefs?: (next: Set<string>) => void;
   onAiFixLabelsFromForms?: () => void;
   onRemapExcelColumn?: (cellRef: string, newFieldKey: string) => void;
   activeWorkbookName?: string | null;
@@ -273,6 +276,8 @@ interface ExtractedFieldRowProps {
   onSplitAction?: () => void;
   isExcelLocked?: boolean;
   onToggleExcelLock?: (cellRef: string) => void;
+  isPdfExcluded?: boolean;
+  onTogglePdfExclude?: (cellRef: string) => void;
   isSharedFieldKey?: boolean;
   remapOptions?: { key: string; label: string }[];
   onRemapExcelColumn?: (cellRef: string, newFieldKey: string) => void;
@@ -304,6 +309,8 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
     onSplitAction,
     isExcelLocked = false,
     onToggleExcelLock,
+    isPdfExcluded = false,
+    onTogglePdfExclude,
     isSharedFieldKey = false,
     remapOptions,
     onRemapExcelColumn,
@@ -343,7 +350,8 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
         isPdfCompatible && (pdfTrim || (field.sourceLabel && field.source === "missing"))
           ? (field.sourceLabel || "").trim() || (pdfTrim ? field.label : "")
           : "";
-      const willUpdate = !isExcelLocked && isSelected && Boolean(pdfTrim);
+      const isPdfChecked = isSharedFieldKey ? isSelected && !isPdfExcluded : isSelected;
+      const willUpdate = !isExcelLocked && isPdfChecked && Boolean(pdfTrim);
       const cellRefUpper = excelSnapshot.cellRef.toUpperCase();
       return (
         <tr
@@ -356,7 +364,7 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
               ? "bg-[#FEF2F2]/75"
               : hasWarning
               ? "bg-[#FFFBEB]/50"
-              : !isSelected
+              : !isPdfChecked
               ? "bg-[#FAFBFD] hover:bg-[#F3F6FA]"
               : "bg-white hover:bg-[#F8FAFC]"
           }`}
@@ -470,10 +478,10 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
               className={`text-[12.5px] font-mono leading-snug break-words ${
                 isExcelLocked
                   ? "text-[#0C6B41] font-semibold"
-                  : !isSelected
+                  : !isPdfChecked
                   ? "text-[#334155]"
                   : willUpdate && excelTrim && !sameNorm
-                  ? "text-[#94A3B8] line-through"
+                  ? "text-[#64748B] line-through decoration-[#DC2626] decoration-[1.5px]"
                   : excelTrim
                   ? "text-[#1E293B] font-medium"
                   : "text-[#94A3B8] font-sans"
@@ -481,11 +489,19 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
             >
               {excelTrim || "(blank)"}
             </div>
-            {(isExcelLocked || !isSelected) && (
+            {isExcelLocked ? (
               <span className="text-[10.5px] font-semibold text-[#0C6B41] block mt-0.5">
-                {isExcelLocked ? "Locked · kept" : "Kept as-is"}
+                Locked · kept
               </span>
-            )}
+            ) : !isPdfChecked ? (
+              <span className="text-[10.5px] font-semibold text-[#0C6B41] block mt-0.5">
+                Kept as-is
+              </span>
+            ) : willUpdate && excelTrim && !sameNorm ? (
+              <span className="text-[10px] font-semibold text-[#B45309] block mt-0.5">
+                Will replace
+              </span>
+            ) : null}
           </td>
 
           {/* 3. PDF -> Labels */}
@@ -530,24 +546,28 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
               <button
                 type="button"
                 onClick={() => {
-                  // If multiple Excel cells share this field key (e.g. custom duplicate headers),
-                  // toggle ONLY this specific Excel cell via lockedExcelCellRefs so siblings stay independent!
-                  if (isSharedFieldKey && onToggleExcelLock) {
-                    onToggleExcelLock(cellRefUpper);
+                  // Keep PDF checkbox strictly independent from Excel lock checkbox.
+                  // If multiple Excel cells share this field key, toggle ONLY this cell's PDF exclusion!
+                  if (isSharedFieldKey && onTogglePdfExclude) {
+                    onTogglePdfExclude(cellRefUpper);
                   } else {
                     onToggleSelect(field.key);
                   }
                 }}
                 title={
-                  (isSharedFieldKey ? !isExcelLocked : isSelected)
-                    ? `Checked — PDF value will replace Excel cell ${excelSnapshot.cellRef} independently when you click Fill Sheet.`
-                    : `Unchecked — click to overwrite ONLY ${excelSnapshot.cellRef} with PDF value. Leaving unchecked keeps Excel's current value.`
+                  isPdfChecked
+                    ? isExcelLocked
+                      ? `PDF value selected, but Excel cell ${excelSnapshot.cellRef} is locked — unlock the Excel checkbox to apply.`
+                      : `Checked — PDF value will replace Excel cell ${excelSnapshot.cellRef} when you click Fill Sheet.`
+                    : `Unchecked — click to apply this PDF value to ${excelSnapshot.cellRef}. Leaving unchecked keeps Excel's current value.`
                 }
                 aria-label={`Include ${excelSnapshot.header}`}
-                aria-pressed={isSharedFieldKey ? !isExcelLocked && isSelected : isSelected}
+                aria-pressed={isPdfChecked}
                 className={`w-[18px] h-[18px] rounded-[5px] shrink-0 flex items-center justify-center border-2 transition-colors cursor-pointer ${
-                  (isSharedFieldKey ? !isExcelLocked && isSelected : isSelected)
-                    ? "bg-[#0C6B41] border-[#0C6B41] text-white"
+                  isPdfChecked
+                    ? isExcelLocked
+                      ? "bg-[#94A3B8] border-[#94A3B8] text-white"
+                      : "bg-[#0C6B41] border-[#0C6B41] text-white"
                     : "bg-white border-[#94A3B8] text-transparent hover:border-[#0C6B41]"
                 }`}
               >
@@ -564,7 +584,7 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
                 className={`flex-1 min-w-[115px] px-2.5 py-1.5 text-[13px] font-mono font-medium border rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-[#0C6B41]/25 focus:border-[#0C6B41] ${
                   hasError
                     ? "border-[#FCA5A5] bg-[#FEF2F2] text-[#7F1D1D]"
-                    : !isExcelLocked && isSelected && pdfTrim
+                    : !isExcelLocked && isPdfChecked && pdfTrim
                     ? "border-[#86C8A8] bg-[#EFFAF4] text-[#0F172A]"
                     : "border-[#CBD5E1] bg-white text-[#0F172A] hover:border-[#94A3B8]"
                 } ${
@@ -634,16 +654,21 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
                 {canHighlight && (
                   <button
                     type="button"
-                    title={`Highlight where "${excelSnapshot.header}" was read on PDF page ${field.page}`}
+                    title={
+                      isHighlighted
+                        ? `Hide highlight box for "${excelSnapshot.header}" on PDF`
+                        : `Highlight where "${excelSnapshot.header}" was read on PDF page ${field.page}`
+                    }
                     onClick={() => onHighlight(field)}
+                    aria-pressed={isHighlighted}
                     className={`p-1 rounded transition-colors shrink-0 cursor-pointer ${
                       isHighlighted
-                        ? "bg-[#EDF7F2] text-[#0C6B41]"
+                        ? "bg-[#0C6B41] text-white hover:bg-[#095534]"
                         : "text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0C6B41]"
                     }`}
-                    aria-label={`Show ${excelSnapshot.header} on PDF`}
+                    aria-label={isHighlighted ? `Hide ${excelSnapshot.header} on PDF` : `Show ${excelSnapshot.header} on PDF`}
                   >
-                    <Eye className="w-3.5 h-3.5" />
+                    {isHighlighted ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
                 )}
 
@@ -898,16 +923,21 @@ const ExtractedFieldRow: React.FC<ExtractedFieldRowProps> = React.memo(
               {canHighlight && (
                 <button
                   type="button"
-                  title={`Highlight where "${field.label}" was read on PDF page ${field.page}`}
+                  title={
+                    isHighlighted
+                      ? `Hide highlight box for "${field.label}" on PDF`
+                      : `Highlight where "${field.label}" was read on PDF page ${field.page}`
+                  }
                   onClick={() => onHighlight(field)}
+                  aria-pressed={isHighlighted}
                   className={`p-1.5 rounded-lg transition-colors shrink-0 ${
                     isHighlighted
-                      ? "bg-[#EDF7F2] text-[#0C6B41]"
+                      ? "bg-[#0C6B41] text-white hover:bg-[#095534]"
                       : "text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0C6B41]"
                   }`}
-                  aria-label={`Show ${field.label} on PDF`}
+                  aria-label={isHighlighted ? `Hide ${field.label} on PDF` : `Show ${field.label} on PDF`}
                 >
-                  <Eye className="w-3.5 h-3.5" />
+                  {isHighlighted ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
               )}
 
@@ -1024,6 +1054,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   onChangeSelectedFieldKeys,
   lockedExcelCellRefs,
   onChangeLockedExcelCellRefs,
+  excludedPdfCellRefs,
+  onChangeExcludedPdfCellRefs,
   onAiFixLabelsFromForms,
   onRemapExcelColumn,
   activeWorkbookName,
@@ -1648,6 +1680,20 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     onChange(next);
   }, []);
 
+  const pdfExcludeDepsRef = useRef({ excludedPdfCellRefs, onChangeExcludedPdfCellRefs });
+  pdfExcludeDepsRef.current = { excludedPdfCellRefs, onChangeExcludedPdfCellRefs };
+
+  const handleTogglePdfExclude = useCallback((cellRef: string) => {
+    const { excludedPdfCellRefs: cur, onChangeExcludedPdfCellRefs: onChange } =
+      pdfExcludeDepsRef.current;
+    if (!onChange) return;
+    const upper = cellRef.toUpperCase();
+    const next = new Set(cur ?? []);
+    if (next.has(upper)) next.delete(upper);
+    else next.add(upper);
+    onChange(next);
+  }, []);
+
   const handleToggleSelectField = useCallback((key: string) => {
     const { selectedFieldKeys: cur, onChangeSelectedFieldKeys: onChange } = rowDepsRef.current;
     const next = new Set(cur);
@@ -1697,38 +1743,51 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     if (!currentExtraction) return;
     if (mode === "none") {
       onChangeSelectedFieldKeys(new Set());
+      onChangeExcludedPdfCellRefs?.(new Set());
       return;
     }
     if (mode === "all") {
       onChangeSelectedFieldKeys(new Set(currentExtraction.fields.map((f) => f.key)));
+      onChangeExcludedPdfCellRefs?.(new Set());
       return;
     }
     if (mode === "changes" && excelOrderedFields.length > 0) {
       const next = new Set<string>();
+      const nextExcluded = new Set<string>();
       for (const snap of excelOrderedFields) {
         if (packetType !== "remittance" && /^(remitter_|remittance_)/.test(snap.fieldKey)) continue;
         if (packetType !== "joint-minor-eos" && /^(funds_provider_|funds_from$)/.test(snap.fieldKey)) continue;
         const pdfVal = (currentExtraction.rowValues[snap.fieldKey] ?? "").trim();
         const excelVal = (snap.value ?? "").trim();
-        if (!pdfVal) continue;
+        if (!pdfVal) {
+          nextExcluded.add(snap.cellRef.toUpperCase());
+          continue;
+        }
         const cmp = compareExcelAndPdfValues(snap.fieldKey, snap.header, excelVal, pdfVal);
         if (!cmp.isEquivalent) {
           next.add(snap.fieldKey);
+        } else {
+          nextExcluded.add(snap.cellRef.toUpperCase());
         }
       }
       onChangeSelectedFieldKeys(next);
+      onChangeExcludedPdfCellRefs?.(nextExcluded);
       return;
     }
     if (mode === "blanks" && excelOrderedFields.length > 0) {
       const next = new Set<string>();
+      const nextExcluded = new Set<string>();
       for (const snap of excelOrderedFields) {
         const pdfVal = (currentExtraction.rowValues[snap.fieldKey] ?? "").trim();
         const excelVal = (snap.value ?? "").trim();
         if (pdfVal && !excelVal) {
           next.add(snap.fieldKey);
+        } else {
+          nextExcluded.add(snap.cellRef.toUpperCase());
         }
       }
       onChangeSelectedFieldKeys(next);
+      onChangeExcludedPdfCellRefs?.(nextExcluded);
       return;
     }
     if (mode === "excel" && (excelOrderedFields.length > 0 || (excelMappedKeys && excelMappedKeys.size > 0))) {
@@ -1741,12 +1800,14 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             .map((f) => f.key)
         )
       );
+      onChangeExcludedPdfCellRefs?.(new Set());
       return;
     }
     if (mode === "filled") {
       onChangeSelectedFieldKeys(
         new Set(currentExtraction.fields.filter((f) => f.value.trim() !== "").map((f) => f.key))
       );
+      onChangeExcludedPdfCellRefs?.(new Set());
       return;
     }
     const targetSet =
@@ -1759,6 +1820,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
       .filter((f) => targetSet.has(f.key))
       .map((f) => f.key);
     onChangeSelectedFieldKeys(new Set(matched));
+    onChangeExcludedPdfCellRefs?.(new Set());
   };
 
   const handleStartPicking = useCallback((fieldKey: string) => {
@@ -1778,11 +1840,9 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     setTaughtKeys((prev) => new Set(prev).add(field.key));
   }, []);
 
-  const handleRowFocusField = useCallback((field: ExtractedFieldValue) => {
-    if (typeof field.page === "number" && typeof field.normY === "number") {
-      setHighlightField(field);
-      setPageNumber(field.page);
-    }
+  const handleRowFocusField = useCallback((_field: ExtractedFieldValue) => {
+    // Do NOT force-enable the Eye highlight box when focusing an input;
+    // highlight visibility is controlled exclusively by the Eye toggle button.
   }, []);
 
   const handleRowChangeValue = useCallback((fieldKey: string, val: string) => {
@@ -1790,9 +1850,14 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   }, []);
 
   const handleRowHighlight = useCallback((field: ExtractedFieldValue) => {
-    setHighlightField(field);
-    if (field.page) setPageNumber(field.page);
-    setLeftTab("preview");
+    setHighlightField((prev) => {
+      if (prev?.key === field.key) {
+        return null;
+      }
+      if (field.page) setPageNumber(field.page);
+      setLeftTab("preview");
+      return field;
+    });
   }, []);
 
   const handleRowDrawBox = useCallback((field: ExtractedFieldValue) => {
@@ -2002,6 +2067,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
       }
     }
     onChangeSelectedFieldKeys(nextSelected);
+    onChangeExcludedPdfCellRefs?.(new Set());
     onChangeLockedExcelCellRefs?.(nextLocks);
   }, [
     excelComparisonRows,
@@ -2010,6 +2076,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     hasFundsProviderDataInPdf,
     lockedExcelCellRefs,
     onChangeSelectedFieldKeys,
+    onChangeExcludedPdfCellRefs,
     onChangeLockedExcelCellRefs,
   ]);
 
@@ -2576,7 +2643,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
           {/* Left Panel: Structured Form Pairs / Page View / Raw Lines */}
           {!(leftCollapsed && isSplitDesktop) && (
           <div
-            className="bg-white border border-[#E2E8F0] rounded-xl flex flex-col min-w-0 min-h-0 overflow-hidden shrink-0"
+            className="bg-white border border-[#E2E8F0] rounded-xl flex flex-col min-w-0 min-h-[460px] h-[72vh] lg:h-auto lg:min-h-0 overflow-hidden shrink-0"
             style={isSplitDesktop ? { width: `${splitLayout.leftPct}%` } : undefined}
           >
             <div className="px-4 py-3 border-b border-[#ECEFF4] flex flex-wrap items-center justify-between gap-2">
@@ -2685,7 +2752,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             )}
 
             {leftTab === "preview" ? (
-              <div className="flex-1 flex flex-col">
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                 <div className="px-4 py-2 border-b border-[#ECEFF4] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <div className="flex items-center gap-1">
                     <span className="text-[#64748B] mr-1">Zoom:</span>
@@ -2728,6 +2795,17 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                       <Crop className="w-3.5 h-3.5" aria-hidden="true" />
                       {boxSelectMode ? "Drawing box..." : "Draw Box on PDF"}
                     </button>
+                    {highlightField && (
+                      <button
+                        type="button"
+                        onClick={() => setHighlightField(null)}
+                        title="Hide the active highlight box from the PDF page"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border border-[#CBD5E1] bg-white text-[#475569] hover:text-[#0F172A] hover:bg-[#F8FAFC] whitespace-nowrap cursor-pointer"
+                      >
+                        <EyeOff className="w-3 h-3" aria-hidden="true" />
+                        Hide box
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -2870,11 +2948,12 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
 
                 <div
                   ref={previewScrollRef}
-                  className="flex-1 overflow-auto bg-[#F1F5F9] p-4 flex items-start justify-center min-h-[320px]"
+                  className="flex-1 min-h-0 overflow-scroll bg-[#F1F5F9] p-4 sb-pdf-scroll"
                 >
                   {renderError ? (
                     <div className="p-6 text-xs text-[#64748B] text-center">{renderError}</div>
                   ) : (
+                    <div className="min-w-full w-fit flex justify-center">
                     <div
                       ref={pageWrapRef}
                       onMouseDown={handleBoxPointerDown}
@@ -3001,15 +3080,30 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                                 height: `${heightPct.toFixed(2)}%`,
                               }}
                             >
-                              <span className="absolute -top-5 left-0 px-1.5 py-0.5 text-[10px] font-semibold bg-[#0C6B41] text-white rounded whitespace-nowrap shadow-sm tabular-nums">
-                                {highlightField.label}
-                                {typeof highlightField.ocrConfidence === "number"
-                                  ? ` · ${highlightField.ocrConfidence}% OCR`
-                                  : ""}
+                              <span className="pointer-events-auto absolute -top-5 left-0 inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-[#0C6B41] text-white rounded whitespace-nowrap shadow-sm tabular-nums">
+                                <span>
+                                  {highlightField.label}
+                                  {typeof highlightField.ocrConfidence === "number"
+                                    ? ` · ${highlightField.ocrConfidence}% OCR`
+                                    : ""}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setHighlightField(null);
+                                  }}
+                                  title="Hide highlight box"
+                                  aria-label="Hide highlight box"
+                                  className="hover:bg-white/20 rounded p-0.5 -mr-0.5 cursor-pointer"
+                                >
+                                  <X className="w-2.5 h-2.5" aria-hidden="true" />
+                                </button>
                               </span>
                             </div>
                           );
                         })()}
+                    </div>
                     </div>
                   )}
                 </div>
@@ -3044,7 +3138,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                 )}
               </div>
             ) : (
-              <div className="flex-1 flex flex-col min-h-[320px] min-w-0 overflow-hidden">
+              <div className="flex-1 min-h-0 flex flex-col min-w-0 overflow-hidden">
                 <div className="px-4 py-2.5 border-b border-[#ECEFF4] flex flex-wrap items-center gap-2">
                   <div className="relative flex-1 min-w-[140px]">
                     <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
@@ -3671,11 +3765,17 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
                               isExcelLocked={Boolean(
                                 lockedExcelCellRefs?.has(snap.cellRef.toUpperCase())
                               )}
+                              isPdfExcluded={Boolean(
+                                excludedPdfCellRefs?.has(snap.cellRef.toUpperCase())
+                              )}
                               isSharedFieldKey={
                                 (fieldKeyRowCounts.get(field.key) ?? 0) > 1
                               }
                               onToggleExcelLock={
                                 onChangeLockedExcelCellRefs ? handleToggleExcelLock : undefined
+                              }
+                              onTogglePdfExclude={
+                                onChangeExcludedPdfCellRefs ? handleTogglePdfExclude : undefined
                               }
                               remapOptions={remapFieldOptions}
                               onRemapExcelColumn={onRemapExcelColumn}

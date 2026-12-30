@@ -145,7 +145,7 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
     "place of birth", "pob", "birth place", "birthplace", "city of birth", "jagah paidaish", "جائے پیدائش",
   ],
   country_of_birth: [
-    "country of birth", "birth country", "country birth",
+    "country of birth", "birth country", "country birth", "cob", "country (birth)",
   ],
   cnic_issue_date: [
     "cnic issue date", "cnic issue", "issue date", "date of issue", "issued on", "issuance date",
@@ -190,11 +190,11 @@ const CORE_CONCEPT_CLUSTERS: Record<string, string[]> = {
   present_city: ["present city", "current city", "city / state", "city state", "city", "town", "municipality", "district", "tehsil", "shehar", "شہر", "ضلع", "تحصیل"],
   permanent_city: ["permanent city", "perm city", "home city"],
   gender: ["gender", "sex", "jins", "جنس"],
-  religion: ["religion", "faith", "creed", "mazhab", "مذہب"],
+  religion: ["religion", "faith", "mazhab", "مذہب"],
   marital_status: ["marital status", "married", "civil status", "izdawaji haisiyat", "ازدواجی حیثیت"],
   nationality: ["nationality", "citizenship", "country of citizenship", "shehriyat", "شہریت"],
   residence_status: ["residence status", "residency", "resident status", "residential status", "رہائشی حیثیت"],
-  country_of_residence: ["country of residence", "residence country", "country of stay", "residing country"],
+  country_of_residence: ["country of residence", "residence country", "country of stay", "residing country", "country of tax residence", "tax residence country", "jurisdiction of residence"],
   occupation: [
     "occupation", "occ", "profession", "job", "employment type", "vocation",
     "nature of business", "nature of customer business", "nature of customer's business", "pesha", "پیشہ",
@@ -315,6 +315,9 @@ export const CONFLICTING_TOKEN_PAIRS: [string[], string[]][] = [
   [["doe", "exp", "expiry", "expired", "expiration", "valid", "validity", "upto", "till", "until"], ["dob", "doi", "pob", "birth", "issue", "issued", "issuance"]],
   [["business", "bus", "company", "firm", "shop", "employer", "office", "work", "workplace", "factory", "commercial", "branch"], ["present", "permanent", "perm", "home", "residential", "res", "mailing", "current", "correspondence"]],
   [["undertaking", "undertakings", "declaration", "declarations", "disclaimer", "terms"], ["address", "adress", "addr", "provider", "funds", "remitter", "name", "father", "mother", "cnic", "mobile", "phone", "branch", "account"]],
+  [["religion", "faith", "mazhab"], ["expected", "credit", "debit", "transaction", "transactions", "turnover", "count", "no", "number", "limit", "amount", "monthly", "annual", "income", "salary", "balance"]],
+  [["currency", "ccy", "curr"], ["primary", "id", "identity", "document", "doc", "cnic", "snic", "nic", "passport", "license", "licence", "ntn", "tin", "address", "name"]],
+  [["status", "residency"], ["address", "adress", "addr", "street", "pata", "mailing", "postal"]],
 ];
 
 const GENERIC_HEAD_TOKENS = new Set([
@@ -1101,7 +1104,7 @@ function scoreCanonicalLabelPair(
     const vecB = embedPhrase(canB.meaningfulTokens, canB.normalized);
     if (vecA && vecB) {
       const semScore = vectorCosineScore(vecA, vecB);
-      const minCutoff = mode === "strict" ? 84 : mode === "broad" ? 68 : 76;
+      const minCutoff = mode === "strict" ? 88 : mode === "broad" ? 75 : 82;
       if (semScore >= minCutoff) {
         return {
           score: semScore,

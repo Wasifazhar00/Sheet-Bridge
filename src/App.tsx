@@ -316,6 +316,7 @@ export default function App() {
   const [currentExtraction, setCurrentExtraction] = useState<ExtractionResult | null>(null);
   const [selectedFieldKeys, setSelectedFieldKeys] = useState<Set<string>>(new Set());
   const [lockedExcelCellRefs, setLockedExcelCellRefs] = useState<Set<string>>(new Set());
+  const [excludedPdfCellRefs, setExcludedPdfCellRefs] = useState<Set<string>>(new Set());
   const [applicantRole, setApplicantRole] = useState<ApplicantRole>("Primary Applicant");
   const [currentBatchItemId, setCurrentBatchItemId] = useState<string | null>(null);
   const [batchItems, setBatchItems] = useState<BatchQueueItem[]>(() => loadBatchItems());
@@ -975,6 +976,7 @@ export default function App() {
               excelOrderedFields
             )
           );
+          setExcludedPdfCellRefs(new Set());
           setActiveTemplateId(lastTplId);
         }
 
@@ -2041,6 +2043,7 @@ export default function App() {
     setCurrentBatchItemId(null);
     setSelectedFieldKeys(new Set());
     setLockedExcelCellRefs(new Set());
+    setExcludedPdfCellRefs(new Set());
     setAiAuditResult(null);
     setWorkbookAuditResult(null);
     setWorkbookError(null);
@@ -2220,6 +2223,7 @@ export default function App() {
           activeFormSheetNames: activePacketFormSheetNames,
           blockedMappings: brainMemory.blockedMappings,
           lockedExcelCellRefs,
+          excludedPdfCellRefs,
         },
         (p) => {
           setTaskProgress({
@@ -2744,6 +2748,7 @@ export default function App() {
           excelOrderedFields
         )
       );
+      setExcludedPdfCellRefs(new Set());
       setView("extract");
     }
   };
@@ -3826,6 +3831,8 @@ export default function App() {
               onChangeSelectedFieldKeys={setSelectedFieldKeys}
               lockedExcelCellRefs={lockedExcelCellRefs}
               onChangeLockedExcelCellRefs={setLockedExcelCellRefs}
+              excludedPdfCellRefs={excludedPdfCellRefs}
+              onChangeExcludedPdfCellRefs={setExcludedPdfCellRefs}
               onAiFixLabelsFromForms={handleAiFixLabelsFromForms}
               onRemapExcelColumn={handleRemapExcelColumn}
               activeWorkbookName={effectiveWorkbook?.fileName || null}
@@ -3833,6 +3840,7 @@ export default function App() {
               activeWorkbook={effectiveWorkbook}
               onSelectWorkbook={(id) => {
                 setLockedExcelCellRefs(new Set());
+                setExcludedPdfCellRefs(new Set());
                 setActiveWorkbookId(id);
               }}
               onUploadWorkbook={handleUploadWorkbook}
@@ -3997,6 +4005,7 @@ export default function App() {
               onClearAllApplicants={handleClearAllApplicants}
               selectedFieldKeys={selectedFieldKeys}
               lockedExcelCellRefs={lockedExcelCellRefs}
+              excludedPdfCellRefs={excludedPdfCellRefs}
               activeFormSheetNames={activePacketFormSheetNames}
             />
           )}

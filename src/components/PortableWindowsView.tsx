@@ -316,6 +316,11 @@ export const PortableWindowsView: React.FC<PortableWindowsViewProps> = ({
         <div className="mt-3 divide-y divide-[#F1F5F9] text-xs">
           {[
             {
+              version: "v2.1.7",
+              notes:
+                "Fixed PDF Page vertical scrollbar, made the Eye highlight button a true ON/OFF toggle with Hide box dismiss buttons, decoupled Excel and PDF checkboxes with crisp red-line replacement strikethrough, added direct Branch Code/Name fallback splitting, stopped numeric value bleed into PDF labels, expanded Country of Birth/Residence matching, and blocked false Semantic AI matches on Residence Status, Religion, and Currency.",
+            },
+            {
               version: "v2.1.6",
               notes:
                 "Fixed Electron caching bug so upgrades always load the latest PDF worker immediately, switched portable Windows .exe packaging to maximum compression, and verified dual native-first + polyfill fallback support for PDF.js without bloating the build.",

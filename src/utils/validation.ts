@@ -1008,14 +1008,17 @@ const SHARED_STRICT_EXPLICIT_LABEL_KEYS: Record<string, RegExp> = {
   next_of_kin_relation: /\b(relat|relation|relationship|rishta)\b/i,
   next_of_kin_contact: /(next\s*of\s*kin|\bnok\b|nominee|waris|emergency\s*contact|وارث)/i,
   employer_name: /(employer|business|company|firm|shop|organization|organisation|office\s*name|آجر|ادارہ|کاروبار)/i,
-  country_of_birth: /\bcountry\b.*\bbirth\b|\bbirth\s*country\b/i,
-  country_of_residence: /\bcountry\b.*\b(residence|stay|residing)\b|\b(residence|residing)\s*country\b/i,
+  country_of_birth: /\bcountry\b.*\bbirth\b|\bbirth\s*country\b|\bcob\b/i,
+  country_of_residence: /\bcountry\b.*\b(residen\w*|stay|tax\s*res\w*)\b|\b(residen\w*|stay|tax\s*res\w*)\s*country\b|\bjurisdiction\s+of\s+(?:tax\s+)?residence\b/i,
   cnic_issue_date: /(issue|issued|issuance|\bdoi\b|\bd\.o\.i\.?\b|id\s*issue|تاریخ\s*اجراء|اجراء)/i,
   cnic_expiry_date: /(expir|\bexp\b|valid\s*(?:till|upto|until)|validity|\bdoe\b|\bd\.o\.e\.?\b|id\s*exp|تاریخ\s*تنسیخ|میعاد)/i,
   date_of_birth: /(date\s*of\s*birth|\bd\.?\s*o\.?\s*b\.?\b|birth\s*date|birthday|پیدائش)/i,
   gender: /\b(gender|sex|jins)\b|جنس/i,
-  branch_code: /(branch|br\.?)\s*(code|cd|no\.?|number|#)|برانچ\s*کوڈ/i,
-  branch_name: /(branch|br\.?)\s*name|opening\s+branch|name\s+of\s+branch|برانچ\s*کا\s*نام/i,
+  religion: /\b(religion|faith|mazhab|sect)\b|مذہب/i,
+  currency: /\b(currency|ccy|curr|denomination|monetary)\b|کرنسی/i,
+  residence_status: /\b(residen\w*\s+status|residency|resident\s+type|r\.?\s*status|residential\s+status)\b|رہائشی\s*حیثیت/i,
+  branch_code: /(branch|br\.?)\s*(code|cd|no\.?|number|#)|برانچ\s*کوڈ|^(?:opening\s+)?(?:branch|br\.?)(?:\s*(?:code\s*(?:&|and|\/)\s*name|name\s*(?:&|and|\/)\s*code|details?))?$/i,
+  branch_name: /(branch|br\.?)\s*name|opening\s+branch|name\s+of\s+branch|برانچ\s*کا\s*نام|^(?:opening\s+)?(?:branch|br\.?)(?:\s*(?:code\s*(?:&|and|\/)\s*name|name\s*(?:&|and|\/)\s*code|details?))?$/i,
   alternate_mobile_no: /\b(other|alternate|alt|secondary|additional|2nd|second|extra)\b/i,
   residence_phone: /\b(residence|res\.?|home|landline|ptcl)\b/i,
   office_phone: /\b(office|work|off\.?|business)\b/i,
@@ -1164,8 +1167,29 @@ export function isPairAllowedForRule(
   if (fk === "place_of_birth" && /\bcountry\b/i.test(labelLow)) {
     return false;
   }
-  if (fk === "residence_status" && /\bcountry\b/i.test(labelLow)) {
-    return false;
+  if (fk === "residence_status") {
+    if (/\b(country|address|adress|addr|street|city|postal|mailing|pata|پتہ)\b/i.test(labelLow)) return false;
+    if (pairValue) {
+      const pv = pairValue.trim();
+      if (/^(p\.?\s*o\.?|po\s*box|\d+)$/i.test(pv)) return false;
+    }
+  }
+  if (fk === "religion") {
+    if (/\b(expected|credit|debit|transaction|transactions|turnover|count|limit|amount|income|salary|address|phone|cnic|date)\b/i.test(labelLow)) {
+      return false;
+    }
+    if (pairValue && /\d/.test(pairValue)) return false;
+  }
+  if (fk === "currency") {
+    if (/\b(primary|id|identity|document|doc|cnic|snic|nic|passport|license|licence|ntn|tin|address|name)\b/i.test(labelLow)) {
+      return false;
+    }
+    if (pairValue) {
+      const pv = pairValue.trim();
+      if (!/^(PKR|USD|EUR|GBP|AED|SAR|JPY|CNY|CHF|CAD|AUD|KWD|QAR|BHD|OMR|RS\.?|PAK(?:ISTAN|I)?\s*RUPEES?|RUPEES?|US\s*DOLLARS?|EUROS?|POUNDS?|RIYALS?|DIRHAMS?|LOCAL|FOREIGN)(?:\s*[-/]\s*.+)?$/i.test(pv)) {
+        return false;
+      }
+    }
   }
   if (fk === "source_of_income" && /\bfunds?\s+from\b/i.test(labelLow)) {
     return false;
@@ -1230,12 +1254,17 @@ export function isPairAllowedForRule(
 
   // Strict Branch Code vs Branch Name vs Branch Address separation
   const isFormTitleBanner = /\b(account\s+opening\s+form|customer\s+information\s+form|opening\s+application|asaan\s+account\s+opening)\b/i.test(labelClean);
+  const isBareBranchLbl = /^(?:opening\s+)?(?:branch|br\.?)(?:\s*(?:code\s*(?:&|and|\/)\s*name|name\s*(?:&|and|\/)\s*code|details?))?$/i.test(labelClean);
   if (fk === "branch_code") {
-    if (isFormTitleBanner || /\b(name|address|adress|addr|title|officer|manager|date|iban|swift)\b/i.test(labelClean)) return false;
+    if (isFormTitleBanner || /\b(address|adress|addr|title|officer|manager|date|iban|swift)\b/i.test(labelClean)) return false;
+    if (/\bname\b/i.test(labelClean) && !/\b(code|cd|no\.?|number|#)\b/i.test(labelClean)) return false;
+    if (isBareBranchLbl && pairValue && !splitBranchCodeAndName(pairValue).code) return false;
     if (pairValue && !/\d/.test(pairValue)) return false;
   }
   if (fk === "branch_name") {
-    if (isFormTitleBanner || /\b(code|cd|no\.?|number|#|address|adress|addr|officer|manager|date|iban|swift|form)\b/i.test(labelClean)) return false;
+    if (isFormTitleBanner || /\b(address|adress|addr|officer|manager|date|iban|swift|form)\b/i.test(labelClean)) return false;
+    if (/\b(code|cd|no\.?|number|#)\b/i.test(labelClean) && !/\bname\b/i.test(labelClean)) return false;
+    if (isBareBranchLbl && pairValue && !splitBranchCodeAndName(pairValue).name) return false;
   }
   if (fk === "branch") {
     if (isFormTitleBanner || /\b(address|adress|addr|officer|manager|date|iban|swift|phone|contact|email|code|cd|form)\b/i.test(labelClean)) return false;

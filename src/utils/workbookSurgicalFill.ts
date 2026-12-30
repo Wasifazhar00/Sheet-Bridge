@@ -727,6 +727,8 @@ export interface SurgicalFillOptions {
   blockedMappings?: BrainBlockedMapping[];
   /** Optional explicit Excel cell references (e.g. "E46") unchecked on the Excel side to preserve untouched. */
   lockedExcelCellRefs?: Set<string>;
+  /** Optional explicit cell references (e.g. "E46") unchecked independently on the PDF side for shared keys. */
+  excludedPdfCellRefs?: Set<string>;
 }
 
 export interface SurgicalFillResult {
@@ -1258,6 +1260,7 @@ export async function fillWorkbookSurgically(
     packetType,
     activeFormSheetNames = null,
     lockedExcelCellRefs,
+    excludedPdfCellRefs,
   } = opts;
 
   const isRemittanceLabel = (lbl: string, fk?: string) =>
@@ -1685,9 +1688,10 @@ export async function fillWorkbookSurgically(
       }
 
       const isCheckedByUser =
-        !selectedFieldKeys ||
-        selectedFieldKeys.has(effectiveKey) ||
-        (col.mappedFieldKey ? selectedFieldKeys.has(col.mappedFieldKey) : false) ||
+        !(excludedPdfCellRefs && excludedPdfCellRefs.has(cellRef)) &&
+        (!selectedFieldKeys ||
+          selectedFieldKeys.has(effectiveKey) ||
+          (col.mappedFieldKey ? selectedFieldKeys.has(col.mappedFieldKey) : false) ||
         selectedFieldKeys.has(slotToken) ||
         ((slotToken === "branch_code" || slotToken === "branch_name") &&
           selectedFieldKeys.has("branch")) ||
@@ -1700,7 +1704,7 @@ export async function fillWorkbookSurgically(
           slotToken.endsWith("::line2") &&
           (selectedFieldKeys.has("present_address_2") ||
             selectedFieldKeys.has("excel_address_line_2") ||
-            selectedFieldKeys.has("present_address")));
+            selectedFieldKeys.has("present_address"))));
 
       // If user left a label unchecked/unselected, keep existing Excel sheet value untouched!
       if (!isCheckedByUser) {
@@ -1917,7 +1921,8 @@ export async function fillWorkbookSurgically(
       }
 
       const isCheckedByUser =
-        !selectedFieldKeys ||
+        !(excludedPdfCellRefs && excludedPdfCellRefs.has(cellRef)) &&
+        (!selectedFieldKeys ||
         selectedFieldKeys.has(effectiveKey) ||
         (col.mappedFieldKey ? selectedFieldKeys.has(col.mappedFieldKey) : false) ||
         selectedFieldKeys.has(slotToken) ||
@@ -1932,7 +1937,7 @@ export async function fillWorkbookSurgically(
           slotToken.endsWith("::line2") &&
           (selectedFieldKeys.has("present_address_2") ||
             selectedFieldKeys.has("excel_address_line_2") ||
-            selectedFieldKeys.has("present_address")));
+            selectedFieldKeys.has("present_address"))));
 
       if (!isCheckedByUser) {
         if (prev && prev.value.trim() !== "") {
@@ -2201,6 +2206,12 @@ export async function fillWorkbookSurgically(
         if (writtenFieldKeys.has(hitSlotToken) || step1MappedFieldKeys.has(hitSlotToken)) continue;
         if (isMappingBlockedByMemory(inline.label, hit.fieldKey, opts.blockedMappings)) continue;
 
+        if (
+          (lockedExcelCellRefs && lockedExcelCellRefs.has(sc.ref)) ||
+          (excludedPdfCellRefs && excludedPdfCellRefs.has(sc.ref))
+        ) {
+          continue;
+        }
         const hitIsCheckedByUser =
           !selectedFieldKeys ||
           selectedFieldKeys.has(hit.fieldKey) ||
@@ -2342,6 +2353,12 @@ export async function fillWorkbookSurgically(
         if (!target) continue;
         const { col: targetCol, ref: targetRef, existing: adj } = target;
         if (writtenCellRefs.has(targetRef) || verticalProtectedRefs.has(targetRef)) continue;
+        if (
+          (lockedExcelCellRefs && lockedExcelCellRefs.has(targetRef)) ||
+          (excludedPdfCellRefs && excludedPdfCellRefs.has(targetRef))
+        ) {
+          continue;
+        }
 
         const rawIncoming = resolveIncomingValueForHeader(labelText, hit.fieldKey, extractedValues);
         const incomingVal = rawIncoming;

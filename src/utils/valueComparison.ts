@@ -554,11 +554,10 @@ export function isFieldRequiredForAccountType(
 ): boolean {
   const fk = (fieldKey || "").toLowerCase();
   const lbl = normalizeSpacing(excelLabel).toLowerCase();
-  const combined = `${fk} ${lbl}`;
 
   // 1. Remittance fields belong strictly to Home Remittance / e-Remittance accounts
   if (/^(remitter_|remittance_)/.test(fk) || /\b(remitter|remittance|e[\s-]*remit)\b/.test(lbl)) {
-    return packetType === "remittance" || Boolean(packetType === "remittance" && context?.hasRemittanceDataInPdf);
+    return packetType === "remittance";
   }
 
   // 2. Funds Provider / Dependent source fields belong strictly to Joint / Minor / Dependent accounts
@@ -603,12 +602,12 @@ export function isFieldRequiredForAccountType(
     return false;
   }
 
-  // 6. Optional secondary phone ("Contact No. (Other)" / Landline / Office Phone) when not needed
+  // 6. Optional secondary phone ("Contact No. (Other)" / Landline / Office Phone) when present
   if (
     (fk === "alternate_mobile_no" || fk === "residence_phone" || fk === "office_phone") &&
     packetType === "asaan"
   ) {
-    return Boolean(combined); // Check if PDF actually has a non-empty differing value (caller already checks non-empty & diff)
+    return true;
   }
 
   return true;

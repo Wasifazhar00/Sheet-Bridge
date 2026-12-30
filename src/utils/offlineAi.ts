@@ -242,6 +242,9 @@ export const FIELD_ALIASES: Record<string, string[]> = {
     "account number", "account no", "acct no", "acc no", "a c no", "ac no", "acc#", "a c#",
     "bank account", "acnt no", "account id", "اکاؤنٹ نمبر", "کھاتہ نمبر",
   ],
+  iban: [
+    "iban", "iban no", "iban number", "international bank account number", "pk iban", "آئی بین",
+  ],
   cif_no: [
     "cif", "cif no", "cif number", "customer id", "cust id", "client id", "customer no", "سی آئی ایف",
   ],
@@ -269,7 +272,7 @@ export const FIELD_ALIASES: Record<string, string[]> = {
   ],
   date_of_birth: ["date of birth", "dob", "d.o.b", "birth date", "birthday", "تاریخ پیدائش"],
   place_of_birth: ["place of birth", "pob", "birth place", "birth city", "جائے پیدائش"],
-  country_of_birth: ["country of birth", "birth country"],
+  country_of_birth: ["country of birth", "birth country", "cob", "country (birth)"],
   mobile_no: [
     "mobile", "mobile no", "mobile number", "mob", "mob no", "mob#", "cell", "cell no",
     "phone", "phone no", "contact", "contact no", "contact no pakistan", "contact no (pakistan)", "tel", "telephone", "موبائل", "فون نمبر",
@@ -277,10 +280,22 @@ export const FIELD_ALIASES: Record<string, string[]> = {
   alternate_mobile_no: [
     "other phone", "alternate phone", "alt phone", "alt mobile", "other mobile", "contact no (other)", "contact no other", "secondary phone",
   ],
+  residence_phone: [
+    "residence phone", "res phone", "home phone", "landline", "landline no", "ptcl", "tel res", "گھر کا نمبر",
+  ],
+  office_phone: [
+    "office phone", "off phone", "work phone", "business phone", "tel off", "company phone", "دفتر کا نمبر",
+  ],
   email_address: ["email", "e mail", "email address", "mail id", "ای میل"],
   present_address: [
     "present address", "current address", "res addr", "residential address",
     "mailing address", "correspondence address", "address", "موجودہ پتہ", "پتہ",
+  ],
+  present_address_1: [
+    "address line 1", "present address line 1", "address 1", "present address 1",
+  ],
+  present_address_2: [
+    "address line 2", "present address line 2", "address 2", "present address 2",
   ],
   present_city: ["present city", "current city", "city / state", "city state", "city", "شہر"],
   permanent_address: ["permanent address", "perm addr", "home address", "مستقل پتہ"],
@@ -290,7 +305,7 @@ export const FIELD_ALIASES: Record<string, string[]> = {
   marital_status: ["marital status", "married", "civil status", "ازدواجی حیثیت"],
   nationality: ["nationality", "citizenship", "شہریت"],
   residence_status: ["residence status", "residency", "resident status", "رہائشی حیثیت"],
-  country_of_residence: ["country of residence", "residence country", "country of stay", "residing country"],
+  country_of_residence: ["country of residence", "residence country", "country of stay", "residing country", "country of tax residence", "tax residence country", "jurisdiction of residence"],
   occupation: ["occupation", "occ", "profession", "job", "employment", "nature of business", "nature of customer's business", "پیشہ"],
   employer_name: ["employer name", "employer", "emp", "name of customer's business", "business name", "name of business", "company", "organization", "org", "آجر کا نام"],
   employer_group: ["employer group", "sector", "emp group"],
@@ -326,6 +341,20 @@ export const FIELD_ALIASES: Record<string, string[]> = {
   next_of_kin_cnic: ["next of kin cnic", "nok cnic", "nominee cnic"],
   next_of_kin_relation: ["next of kin relation", "nok relation", "nok rel", "nominee relation", "rel", "relationship"],
   next_of_kin_contact: ["next of kin contact", "nok contact", "nok mobile", "nominee contact", "nominee mobile"],
+  remitter_name: ["remitter name", "name of remitter", "sender name", "remitter"],
+  remitter_cnic: ["remitter cnic", "cnic of remitter", "sender cnic", "remitter id"],
+  remitter_address: ["remitter address", "address of remitter", "sender address", "remitter adress"],
+  remitter_relationship: ["remitter relationship", "remitter relation", "relation with remitter", "relationship with remitter"],
+  remitter_country: ["remitter country", "sender country", "country of remittance", "sending country"],
+  remitter_contact: ["remitter contact", "remitter phone", "remitter mobile", "sender phone"],
+  funds_provider_name: ["name of funds provider", "funds provider name", "fund provider name", "provider name", "funds provider"],
+  funds_provider_cnic: ["cnic of funds provider", "funds provider cnic", "fund provider cnic", "provider cnic"],
+  funds_provider_father_name: ["father name of funds provider", "funds provider father name", "provider father name"],
+  funds_provider_address: ["address of funds provider", "adress of funds provider", "funds provider address", "provider address"],
+  funds_provider_mobile: ["mobile of funds provider", "phone of funds provider", "funds provider mobile", "funds provider phone"],
+  funds_provider_capacity: ["in capacity of", "capacity of funds provider", "provider capacity"],
+  funds_provider_relation: ["relation with funds provider", "relationship with funds provider", "funds provider relation", "funds provider relationship"],
+  funds_from: ["funds from", "fund from", "source of funds provider"],
   debit_card: ["debit card", "atm card", "atm", "card preference", "card type"],
   name_on_debit_card: ["name on debit card", "card name", "name on card"],
   cheque_book: ["cheque book", "check book", "chq book", "chq", "cheque book required"],
@@ -428,8 +457,16 @@ function scoreFieldForLabel(
 function matchesValueType(value: string, fieldKey: string, fieldType: string): boolean {
   const v = value.trim();
   if (!v) return false;
-  if (fieldKey === "identity_no" || fieldKey === "next_of_kin_cnic") {
+  if (
+    fieldKey === "identity_no" ||
+    fieldKey === "next_of_kin_cnic" ||
+    fieldKey === "funds_provider_cnic" ||
+    fieldKey === "remitter_cnic"
+  ) {
     return v.replace(/\D/g, "").length === 13;
+  }
+  if (fieldKey === "iban" || fieldKey === "excel_iban") {
+    return /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/i.test(v.replace(/\s+/g, ""));
   }
   if (
     fieldKey === "mobile_no" ||
@@ -476,6 +513,18 @@ function contradictsFieldType(value: string, fieldKey: string, fieldType: string
   }
   if (fieldKey === "gender") {
     return !/^(male|female|m|f|transgender|other|مرد|عورت)$/i.test(v);
+  }
+  if (fieldKey === "religion") {
+    return /\d/.test(v) || v.length > 32;
+  }
+  if (fieldKey === "currency") {
+    return !/^(PKR|USD|EUR|GBP|AED|SAR|JPY|CNY|CHF|CAD|AUD|KWD|QAR|BHD|OMR|RS\.?|PAK(?:ISTAN|I)?\s*RUPEES?|RUPEES?|US\s*DOLLARS?|EUROS?|POUNDS?|RIYALS?|DIRHAMS?|LOCAL|FOREIGN)(?:\s*[-/]\s*.+)?$/i.test(v);
+  }
+  if (fieldKey === "residence_status") {
+    return /^(p\.?\s*o\.?|po\s*box|\d+)$/i.test(v);
+  }
+  if (fieldKey === "iban" || fieldKey === "excel_iban") {
+    return !/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/i.test(v.replace(/\s+/g, ""));
   }
   if (fieldKey === "account_number" || fieldKey === "cif_no") {
     const clean = v.replace(/\s+/g, "");

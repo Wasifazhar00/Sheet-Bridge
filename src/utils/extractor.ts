@@ -48,7 +48,7 @@ const DATE_REGEX =
   /\b(\d{4}[-\/. ]\d{1,2}[-\/. ]\d{1,2}|\d{1,2}[-\/. ]\d{1,2}[-\/. ]\d{2,4}|\d{1,2}[-\/.,\s]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\/,.\s]+\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\/,.\s]+\d{1,2}[-\/,.\s]+\d{2,4}|[\d۰-۹]{1,2}\s+(?:جنوری|فروری|مارچ|اپریل|مئی|جون|جولائی|اگست|ستمبر|اکتوبر|نومبر|دسمبر)\s+[\d۰-۹]{2,4})\b/i;
 
 const CURRENCY_REGEX =
-  /(?:USD|EUR|GBP|CAD|AUD|INR|PKR|Rs\.?|روپے|AED|SAR|SGD|JPY|CHF|[$€£¥₹])?\s*(-?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})|-?\d+(?:\.\d{1,2}))/;
+  /(?:USD|EUR|GBP|CAD|AUD|INR|PKR|Rs\.?|روپے|AED|SAR|SGD|JPY|CHF|[$€£¥₹])?\s*(-?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|-?\d+(?:\.\d{1,2})?)/;
 
 const EMAIL_REGEX = /\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/;
 const PHONE_REGEX = /(\+?\d[\d\s().\-]{7,}\d)/;
@@ -694,26 +694,50 @@ export function extractFieldsFromDocument(
     "name_as_per_cnic",
     "full_name",
     "account_number",
+    "iban",
     "cif_no",
     "identity_no",
     "father_husband_name",
+    "mother_name",
     "cnic_issue_date",
     "cnic_expiry_date",
+    "date_of_birth",
+    "opening_date",
+    "place_of_birth",
+    "country_of_birth",
+    "country_of_residence",
+    "nationality",
+    "gender",
+    "religion",
+    "marital_status",
+    "residence_status",
     "present_address",
     "present_address_1",
     "present_address_2",
+    "present_city",
+    "permanent_address",
+    "permanent_city",
     "mobile_no",
     "alternate_mobile_no",
-    "date_of_birth",
+    "residence_phone",
+    "office_phone",
     "account_type",
     "branch_name",
     "branch_code",
+    "currency",
+    "zakat_exempted",
+    "fatca_status",
+    "purpose_of_account",
     "employer_name",
     "occupation",
     "business_address",
     "source_of_income",
     "mandate_of_account",
     "email_address",
+    "next_of_kin_name",
+    "next_of_kin_cnic",
+    "next_of_kin_relation",
+    "next_of_kin_contact",
     "funds_provider_name",
     "funds_provider_cnic",
     "funds_provider_father_name",
@@ -891,6 +915,7 @@ export function extractFieldsFromDocument(
 
   let cleanCode = rawCodeVal;
   let cleanName = rawNameVal;
+  let fallbackBranchMeta: { sourceLabel: string; page?: number; normX?: number; normY?: number; normW?: number; normH?: number; section?: string; raw: string } | null = null;
 
   if (rawCodeVal) {
     const sp = splitBranchCodeAndName(rawCodeVal);
@@ -908,6 +933,58 @@ export function extractFieldsFromDocument(
     if (!cleanName && sp.name) cleanName = sp.name;
   }
 
+  // Fallback: scan doc.pairs & doc.lines directly for "Branch | 1894 - CHOWK AZAM-LAYYAH ROAD"
+  // even when the Excel template has only branch_code / branch_name (no combined `branch` field).
+  if ((!cleanCode || !cleanName) && doc.pairs && doc.pairs.length > 0) {
+    for (const p of doc.pairs) {
+      const lbl = (p.label || "").trim();
+      const val = (p.value || "").trim();
+      if (!val || !lbl) continue;
+      if (/\b(address|adress|addr|officer|manager|date|iban|swift|phone|contact|email|form)\b/i.test(lbl)) continue;
+      if (!/^(?:opening\s+)?(?:branch|br\.?)(?:\s*(?:code\s*(?:&|and|\/)\s*name|name\s*(?:&|and|\/)\s*code|details?|name|code|cd))?$/i.test(lbl)) {
+        continue;
+      }
+      const sp = splitBranchCodeAndName(val);
+      if (sp.code && sp.name) {
+        if (!cleanCode) cleanCode = sp.code;
+        if (!cleanName) cleanName = sp.name;
+        fallbackBranchMeta = {
+          sourceLabel: lbl,
+          page: p.page,
+          normX: p.normX,
+          normY: p.normY,
+          normW: p.normW,
+          normH: p.normH,
+          section: p.section,
+          raw: val,
+        };
+        break;
+      }
+      if (!cleanCode && sp.code && /\b(code|cd)\b/i.test(lbl)) {
+        cleanCode = sp.code;
+        fallbackBranchMeta = fallbackBranchMeta ?? { sourceLabel: lbl, page: p.page, normX: p.normX, normY: p.normY, normW: p.normW, normH: p.normH, section: p.section, raw: val };
+      }
+      if (!cleanName && sp.name && /\bname\b/i.test(lbl)) {
+        cleanName = sp.name;
+        fallbackBranchMeta = fallbackBranchMeta ?? { sourceLabel: lbl, page: p.page, normX: p.normX, normY: p.normY, normW: p.normW, normH: p.normH, section: p.section, raw: val };
+      }
+    }
+  }
+  if ((!cleanCode || !cleanName) && doc.lines && doc.lines.length > 0) {
+    for (const ln of doc.lines) {
+      const txt = (ln.text || "").trim();
+      const m = txt.match(/^(?:opening\s+)?(?:branch|br\.?)\s*[:\-]?\s*(\d{3,5}[A-Za-z]?\s*[-:/|,]\s*[A-Za-z][A-Za-z0-9\s\-/.,()]{2,60}?)(?:\s+Date\b|\s+\d{2}[-/]\d{2}[-/]\d{4}|$)/i);
+      if (!m) continue;
+      const sp = splitBranchCodeAndName(m[1].trim());
+      if (sp.code && sp.name) {
+        if (!cleanCode) cleanCode = sp.code;
+        if (!cleanName) cleanName = sp.name;
+        fallbackBranchMeta = { sourceLabel: "Branch", page: ln.page, raw: m[1].trim() };
+        break;
+      }
+    }
+  }
+
   const cleanBranchSourceLabel = (lbl?: string): string => {
     const t = (lbl || "").trim();
     if (!t || /\b(account\s+opening\s+form|customer\s+information\s+form)\b/i.test(t)) return "Branch";
@@ -922,11 +999,16 @@ export function extractFieldsFromDocument(
           ? {
               ...f,
               value: cleanCode,
-              source: f.value ? f.source : (combinedField?.source || nameField?.source || "heuristic"),
-              sourceLabel: cleanBranchSourceLabel(f.sourceLabel || combinedField?.sourceLabel || nameField?.sourceLabel),
-              page: f.page ?? combinedField?.page ?? nameField?.page,
-              confidence: f.confidence || combinedField?.confidence || nameField?.confidence || 88,
-              aiReason: `Separated Branch Code from "${rawCodeVal || rawBranchVal || rawNameVal}"`,
+              source: f.value ? f.source : (combinedField?.source || nameField?.source || (fallbackBranchMeta ? "smart-table" : "heuristic")),
+              sourceLabel: cleanBranchSourceLabel(f.sourceLabel || combinedField?.sourceLabel || nameField?.sourceLabel || fallbackBranchMeta?.sourceLabel),
+              section: f.section || fallbackBranchMeta?.section,
+              page: f.page ?? combinedField?.page ?? nameField?.page ?? fallbackBranchMeta?.page,
+              normX: f.normX ?? combinedField?.normX ?? nameField?.normX ?? fallbackBranchMeta?.normX,
+              normY: f.normY ?? combinedField?.normY ?? nameField?.normY ?? fallbackBranchMeta?.normY,
+              normW: f.normW ?? combinedField?.normW ?? nameField?.normW ?? fallbackBranchMeta?.normW,
+              normH: f.normH ?? combinedField?.normH ?? nameField?.normH ?? fallbackBranchMeta?.normH,
+              confidence: f.confidence || combinedField?.confidence || nameField?.confidence || 92,
+              aiReason: `Separated Branch Code from "${rawCodeVal || rawBranchVal || rawNameVal || fallbackBranchMeta?.raw}"`,
               originalValue: cleanCode,
             }
           : f
@@ -941,11 +1023,16 @@ export function extractFieldsFromDocument(
           ? {
               ...f,
               value: cleanName,
-              source: f.value ? f.source : (combinedField?.source || codeField?.source || "heuristic"),
-              sourceLabel: cleanBranchSourceLabel(f.sourceLabel || combinedField?.sourceLabel || codeField?.sourceLabel),
-              page: f.page ?? combinedField?.page ?? codeField?.page,
-              confidence: f.confidence || combinedField?.confidence || codeField?.confidence || 88,
-              aiReason: `Separated Branch Name from "${rawNameVal || rawBranchVal || rawCodeVal}"`,
+              source: f.value ? f.source : (combinedField?.source || codeField?.source || (fallbackBranchMeta ? "smart-table" : "heuristic")),
+              sourceLabel: cleanBranchSourceLabel(f.sourceLabel || combinedField?.sourceLabel || codeField?.sourceLabel || fallbackBranchMeta?.sourceLabel),
+              section: f.section || fallbackBranchMeta?.section,
+              page: f.page ?? combinedField?.page ?? codeField?.page ?? fallbackBranchMeta?.page,
+              normX: f.normX ?? combinedField?.normX ?? codeField?.normX ?? fallbackBranchMeta?.normX,
+              normY: f.normY ?? combinedField?.normY ?? codeField?.normY ?? fallbackBranchMeta?.normY,
+              normW: f.normW ?? combinedField?.normW ?? codeField?.normW ?? fallbackBranchMeta?.normW,
+              normH: f.normH ?? combinedField?.normH ?? codeField?.normH ?? fallbackBranchMeta?.normH,
+              confidence: f.confidence || combinedField?.confidence || codeField?.confidence || 92,
+              aiReason: `Separated Branch Name from "${rawNameVal || rawBranchVal || rawCodeVal || fallbackBranchMeta?.raw}"`,
               originalValue: cleanName,
             }
           : f

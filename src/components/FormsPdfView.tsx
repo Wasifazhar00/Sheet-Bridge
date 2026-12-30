@@ -120,6 +120,7 @@ interface FormsPdfViewProps {
   onClearAllApplicants?: () => void;
   selectedFieldKeys?: Set<string>;
   lockedExcelCellRefs?: Set<string>;
+  excludedPdfCellRefs?: Set<string>;
   activeFormSheetNames?: Set<string> | null;
   blockedMappings?: BrainBlockedMapping[];
 }
@@ -222,6 +223,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
   onClearAllApplicants,
   selectedFieldKeys,
   lockedExcelCellRefs,
+  excludedPdfCellRefs,
   activeFormSheetNames,
   blockedMappings,
 }) => {
@@ -364,7 +366,17 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     if (nativePreviewUrlRef.current) {
       setNativePreviewDirty(true);
     }
-  }, [selectedSheets, selectedRecordIds, excludedPageIds, targetRowInput, currentExtraction, packetType]);
+  }, [
+    selectedSheets,
+    selectedRecordIds,
+    excludedPageIds,
+    targetRowInput,
+    currentExtraction,
+    packetType,
+    selectedFieldKeys,
+    lockedExcelCellRefs,
+    excludedPdfCellRefs,
+  ]);
 
   // Build available applicant records / files list (Current PDF, Batch Queue, Master Sheet rows)
   const availableRecords = useMemo<PrintableApplicantRecord[]>(() => {
@@ -385,6 +397,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         incomeStatus: classifyApplicantIncomeStatus(currentExtraction.rowValues),
         selectedFieldKeys,
         lockedExcelCellRefs,
+        excludedPdfCellRefs,
       });
     }
     for (const item of batchItems) {
@@ -424,7 +437,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       });
     }
     return list;
-  }, [currentExtraction, currentPdfName, currentRole, batchItems, masterRows, activeTemplateId, selectedFieldKeys, lockedExcelCellRefs]);
+  }, [currentExtraction, currentPdfName, currentRole, batchItems, masterRows, activeTemplateId, selectedFieldKeys, lockedExcelCellRefs, excludedPdfCellRefs]);
 
   const prevProfileIdRef = useRef<string | null>(null);
 
@@ -754,6 +767,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     targetRow?: number;
     selectedKeysRef?: Set<string>;
     lockedRefsRef?: Set<string>;
+    excludedPdfRefsRef?: Set<string>;
     bySheet: Map<string, RenderedFormPage[]>;
   }>({
     wb: null,
@@ -793,6 +807,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
           targetRowOverride: effectiveTargetRow,
           selectedFieldKeys,
           lockedExcelCellRefs,
+          excludedPdfCellRefs,
         });
       }
 
@@ -808,7 +823,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         c.visualsRef === visualsBySheet &&
         c.targetRow === effectiveTargetRow &&
         c.selectedKeysRef === selectedFieldKeys &&
-        c.lockedRefsRef === lockedExcelCellRefs;
+        c.lockedRefsRef === lockedExcelCellRefs &&
+        c.excludedPdfRefsRef === excludedPdfCellRefs;
 
       if (!cacheValid) {
         c.wb = workbookBuffer;
@@ -822,6 +838,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
         c.targetRow = effectiveTargetRow;
         c.selectedKeysRef = selectedFieldKeys;
         c.lockedRefsRef = lockedExcelCellRefs;
+        c.excludedPdfRefsRef = excludedPdfCellRefs;
         c.bySheet = new Map();
       }
 
@@ -838,6 +855,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
           targetRowOverride: effectiveTargetRow,
           selectedFieldKeys,
           lockedExcelCellRefs,
+          excludedPdfCellRefs,
         });
         for (const name of missingSheets) {
           c.bySheet.set(name, []);
@@ -877,6 +895,7 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     effectiveTargetRow,
     selectedFieldKeys,
     lockedExcelCellRefs,
+    excludedPdfCellRefs,
   ]);
 
   // Extract unique inspectable fields per sheet from the first rendered page of that sheet
@@ -1154,11 +1173,12 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
     const packetSheets =
       activeFormSheetNames ??
       (resolvedPacket?.allSelectedSheets?.size ? resolvedPacket.allSelectedSheets : selectedSheets);
+    const isCurrentPdfRec = targetRec.id === "current-pdf";
     const filled = await fillWorkbookSurgically({
       profile: { ...activeProfile, formSheetsReadOnly: true, updateFormDirectSlots: false },
       sourceBuffer: workbookBuffer,
       extractedValues: targetRec.values,
-      selectedFieldKeys,
+      selectedFieldKeys: isCurrentPdfRec ? selectedFieldKeys : targetRec.selectedFieldKeys,
       mode: effectiveTargetRow ? "update" : "auto",
       targetRowOverride: effectiveTargetRow,
       allowFormSheetWrites: false,
@@ -1168,7 +1188,8 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
       packetType,
       activeFormSheetNames: packetSheets,
       blockedMappings,
-      lockedExcelCellRefs,
+      lockedExcelCellRefs: isCurrentPdfRec ? lockedExcelCellRefs : targetRec.lockedExcelCellRefs,
+      excludedPdfCellRefs: isCurrentPdfRec ? excludedPdfCellRefs : targetRec.excludedPdfCellRefs,
     });
     if (filled.updatedCells === 0 && targetRec) {
       setLoadError(
@@ -1387,11 +1408,13 @@ export const FormsPdfView: React.FC<FormsPdfViewProps> = ({
                 ? pagesToExport.filter((p) => p.recordId === rec.id || targets.length === 1)
                 : pagesToExport;
               const usePages = recPages.length > 0 ? recPages : pagesToExport;
+              const firstPs =
+                config.useExcelPrintSetup !== false ? usePages[0]?.printSetup : undefined;
               return {
                 html: buildPrintableDocumentHtml(usePages, config, activeProfile.fileName),
                 pdfFileName: job.pdfFileName,
-                paperSize: config.paperSize,
-                landscape: config.orientation === "landscape",
+                paperSize: firstPs?.paperSize || config.paperSize,
+                landscape: (firstPs?.orientation || config.orientation) === "landscape",
                 margins: config.margins,
                 preferCSSPageSize: config.useExcelPrintSetup !== false,
               };

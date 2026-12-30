@@ -3,7 +3,7 @@
   "description": "Offline-first portable PDF-to-Excel master sheet extractor supporting English, Urdu, and side-by-side bilingual flat PDFs.",
   "author": "SheetBridge",
   "private": true,
-  "version": "2.1.6",
+  "version": "2.1.7",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
